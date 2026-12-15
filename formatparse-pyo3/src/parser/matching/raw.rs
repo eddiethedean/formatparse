@@ -6,7 +6,7 @@ use super::capture::extract_capture;
 use super::FieldCaptureSlices;
 
 pub fn match_with_captures_raw(
-    captures: &Captures,
+    captures: &Captures<'_, str>,
     _string: &str,
     _match_start: usize,
     fields: &FieldCaptureSlices<'_>,
