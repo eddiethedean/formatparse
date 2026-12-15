@@ -372,6 +372,7 @@ impl FormatParser {
             return Ok(None);
         };
         let bound = obj.bind(py);
+        crate::result::normalize_python_result_spans(bound, slice)?;
         let pr = bound.cast::<ParseResult>().map_err(|_| {
             PyValueError::new_err("internal error: nested parse did not return ParseResult")
         })?;

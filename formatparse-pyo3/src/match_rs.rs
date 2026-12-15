@@ -1,7 +1,9 @@
 use crate::error;
 use crate::result::ParseResult;
 use crate::types::FieldSpec;
-use crate::unicode_offsets::byte_to_char_index;
+use crate::unicode_offsets::{
+    spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
+};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
@@ -31,7 +33,7 @@ pub struct Match {
     named_captures: HashMap<String, String>, // Raw captured strings by normalized name
     #[pyo3(get)]
     pub span: (usize, usize),
-    field_spans: HashMap<String, (usize, usize)>, // Spans by original field name
+    pub(crate) field_spans: HashMap<String, (usize, usize)>, // Spans by original field name
 }
 
 #[pymethods]
@@ -135,24 +137,15 @@ impl Match {
         self
     }
 
-    pub fn spans_as_char_indices(mut self, haystack: &str) -> Self {
-        self.span = (
-            byte_to_char_index(haystack, self.span.0),
-            byte_to_char_index(haystack, self.span.1),
-        );
-        self.field_spans = self
-            .field_spans
-            .into_iter()
-            .map(|(k, (start, end))| {
-                (
-                    k,
-                    (
-                        byte_to_char_index(haystack, start),
-                        byte_to_char_index(haystack, end),
-                    ),
-                )
-            })
-            .collect();
-        self
+    pub fn spans_as_char_indices(&mut self, haystack: &str) {
+        spans_as_char_indices(haystack, &mut self.span, &mut self.field_spans);
+    }
+
+    pub(crate) fn spans_as_char_indices_with_cursor(
+        &mut self,
+        haystack: &str,
+        cursor: &mut ByteCharIndexCursor,
+    ) {
+        spans_as_char_indices_with_cursor(haystack, &mut self.span, &mut self.field_spans, cursor);
     }
 }

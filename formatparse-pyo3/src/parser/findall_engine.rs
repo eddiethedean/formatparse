@@ -4,6 +4,7 @@ use crate::parser::format_parser::FormatParser;
 use crate::parser::matching::{
     match_with_captures, match_with_captures_raw, CapturedMatchContext, FieldCaptureSlices,
 };
+use crate::parser::raw_match::RawMatchData;
 use crate::results::Results;
 use formatparse_core::FieldType;
 use pyo3::prelude::*;
@@ -75,6 +76,7 @@ pub(crate) fn findall_matches(
 
         if !raw_path_failed {
             return Python::attach(|py| -> PyResult<Py<PyAny>> {
+                RawMatchData::spans_as_char_indices_all(&mut raw_results, string);
                 let results = Results::new(raw_results);
                 Py::new(py, results)?.into_py_any(py)
             });
@@ -123,6 +125,7 @@ pub(crate) fn findall_matches(
             }
         }
 
+        crate::result::normalize_python_results_spans(py, &results, string)?;
         let items: Vec<_> = results.iter().map(|obj| obj.bind(py)).collect();
         let results_list = PyList::new(py, items)?;
         Ok(results_list.into())

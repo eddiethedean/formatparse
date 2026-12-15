@@ -65,12 +65,15 @@ fn parse(
         })
     });
     match get_or_create_parser(pattern, extra_types_cloned) {
-        Ok(parser) => parser.parse_internal(
-            string,
-            case_sensitive,
-            extra_types.as_ref(),
-            evaluate_result,
-        ),
+        Ok(parser) => {
+            let result = parser.parse_internal(
+                string,
+                case_sensitive,
+                extra_types.as_ref(),
+                evaluate_result,
+            )?;
+            crate::result::normalize_optional_python_result_spans(result, string)
+        }
         Err(e) => Python::attach(|py| {
             if e.is_instance_of::<PyNotImplementedError>(py) {
                 return Err(e);
@@ -140,7 +143,10 @@ fn parse_batch(
         let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
         for s in &strings {
             match parser.parse_internal(s, case_sensitive, extra_types.as_ref(), evaluate_result)? {
-                Some(obj) => out.push(obj),
+                Some(obj) => {
+                    crate::result::normalize_python_result_spans(obj.bind(py), s)?;
+                    out.push(obj);
+                }
                 None => out.push(py.None().into_py_any(py)?),
             }
         }
@@ -193,18 +199,12 @@ fn search(
         // Adjust byte spans to absolute offsets, then expose character indices to Python.
         Python::attach(|py| {
             if let Ok(parse_result) = result.bind(py).cast::<ParseResult>() {
-                let result_value = parse_result.borrow();
-                let adjusted = result_value
-                    .clone()
-                    .with_offset(byte_start)
-                    .spans_as_char_indices(string);
+                let mut adjusted = parse_result.borrow().clone().with_offset(byte_start);
+                adjusted.spans_as_char_indices(string);
                 Ok(Some(Py::new(py, adjusted)?.into_py_any(py)?))
             } else if let Ok(match_obj) = result.bind(py).cast::<crate::match_rs::Match>() {
-                let adjusted = match_obj
-                    .borrow()
-                    .clone()
-                    .with_offset(byte_start)
-                    .spans_as_char_indices(string);
+                let mut adjusted = match_obj.borrow().clone().with_offset(byte_start);
+                adjusted.spans_as_char_indices(string);
                 Ok(Some(Py::new(py, adjusted)?.into_py_any(py)?))
             } else {
                 Ok(Some(result))

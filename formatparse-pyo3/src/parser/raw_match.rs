@@ -1,6 +1,7 @@
 //! Raw match data without Python objects (for batch processing).
 
 use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome};
+use crate::unicode_offsets::{spans_as_char_indices_with_cursor, ByteCharIndexCursor};
 use formatparse_core::FieldSpec;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -43,6 +44,26 @@ impl RawMatchData {
             span: (0, 0),
             field_spans: HashMap::with_capacity(field_count),
         }
+    }
+
+    /// Convert all spans in a findall batch using a single source scan.
+    pub fn spans_as_char_indices_all(matches: &mut [Self], haystack: &str) {
+        if haystack.is_ascii() || matches.is_empty() {
+            return;
+        }
+
+        let mut cursor = ByteCharIndexCursor::default();
+        for item in matches {
+            item.spans_as_char_indices_with_cursor(haystack, &mut cursor);
+        }
+    }
+
+    pub(crate) fn spans_as_char_indices_with_cursor(
+        &mut self,
+        haystack: &str,
+        cursor: &mut ByteCharIndexCursor,
+    ) {
+        spans_as_char_indices_with_cursor(haystack, &mut self.span, &mut self.field_spans, cursor);
     }
 }
 

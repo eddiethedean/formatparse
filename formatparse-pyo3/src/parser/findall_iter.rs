@@ -1,5 +1,6 @@
 use crate::parser::format_parser::FormatParser;
 use crate::parser::matching::{match_with_captures, match_with_captures_raw, CapturedMatchContext};
+use crate::unicode_offsets::ByteCharIndexCursor;
 use formatparse_core::FieldType;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -25,6 +26,8 @@ pub struct FindallIter {
     matches_emitted: usize,
     last_end: usize,
     search_pos: usize,
+    span_cursor: ByteCharIndexCursor,
+    ascii_haystack: bool,
 }
 
 impl FindallIter {
@@ -36,6 +39,7 @@ impl FindallIter {
         extra_types: HashMap<String, Py<PyAny>>,
         max_matches: Option<usize>,
     ) -> Self {
+        let ascii_haystack = haystack.is_ascii();
         let has_custom_converters = !extra_types.is_empty();
         let has_nested_dicts = parser.fields.has_nested_dict_fields.iter().any(|&b| b);
         let has_nested_format_fields = parser
@@ -58,6 +62,8 @@ impl FindallIter {
             matches_emitted: 0,
             last_end: 0,
             search_pos: 0,
+            span_cursor: ByteCharIndexCursor::default(),
+            ascii_haystack,
         }
     }
 
@@ -65,6 +71,28 @@ impl FindallIter {
         self.max_matches
             .map(|m| self.matches_emitted >= m)
             .unwrap_or(false)
+    }
+
+    fn normalize_item_spans(&mut self, result: &Bound<'_, PyAny>) -> PyResult<()> {
+        if !self.ascii_haystack {
+            crate::result::normalize_python_result_spans_with_cursor(
+                result,
+                &self.haystack,
+                &mut self.span_cursor,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn normalize_raw_item_spans(&mut self, result: &mut crate::parser::raw_match::RawMatchData) {
+        if !self.ascii_haystack {
+            let Self {
+                haystack,
+                span_cursor,
+                ..
+            } = self;
+            result.spans_as_char_indices_with_cursor(haystack, span_cursor);
+        }
     }
 }
 
@@ -106,13 +134,14 @@ impl FindallIter {
                 let slices = slf.parser.fields.capture_slices();
 
                 match match_with_captures_raw(&caps, &slf.haystack, match_start, &slices) {
-                    Ok(Some(raw_data)) => {
+                    Ok(Some(mut raw_data)) => {
                         slf.last_end = match_end;
                         if match_start == match_end {
                             slf.last_end += 1;
                         }
                         slf.search_pos = slf.last_end;
                         slf.matches_emitted += 1;
+                        slf.normalize_raw_item_spans(&mut raw_data);
                         let pr = raw_data.to_parse_result(py)?;
                         return Ok(Some(pr.into_py_any(py)?));
                     }
@@ -171,6 +200,7 @@ impl FindallIter {
                     }
                     slf.search_pos = slf.last_end;
                     slf.matches_emitted += 1;
+                    slf.normalize_item_spans(result.bind(py))?;
                     return Ok(Some(result));
                 }
                 None => {

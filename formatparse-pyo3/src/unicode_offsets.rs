@@ -1,4 +1,6 @@
-//! Map Python str character indices to UTF-8 byte offsets for search(pos/endpos).
+//! Map Python str character indices to UTF-8 byte offsets and back.
+
+use std::collections::HashMap;
 
 /// Number of Unicode scalar values in `s` (same as Python `len(s)`).
 pub(crate) fn char_len(s: &str) -> usize {
@@ -52,14 +54,67 @@ pub(crate) fn search_byte_range(
     Some((byte_start, byte_end))
 }
 
-/// Convert a byte offset (on a char boundary) to a Python character index.
-pub(crate) fn byte_to_char_index(s: &str, byte_offset: usize) -> usize {
-    if byte_offset == 0 {
-        return 0;
+/// Incremental mapping for non-overlapping result streams.
+///
+/// Each call converts offsets at or after the previous call's final byte
+/// offset. This lets findall paths traverse the source once without storing
+/// an index proportional to the input length.
+#[derive(Default)]
+pub(crate) struct ByteCharIndexCursor {
+    byte_offset: usize,
+    char_index: usize,
+}
+
+impl ByteCharIndexCursor {
+    fn convert_targets(&mut self, s: &str, targets: &mut [(usize, &mut usize)]) {
+        if s.is_ascii() || targets.is_empty() {
+            return;
+        }
+
+        targets.sort_unstable_by_key(|(byte_offset, _)| *byte_offset);
+        for (byte_offset, target) in targets {
+            assert!(
+                *byte_offset >= self.byte_offset,
+                "streamed regex spans must be non-overlapping and ordered"
+            );
+            let segment = s
+                .get(self.byte_offset..*byte_offset)
+                .expect("regex byte offsets must be UTF-8 character boundaries");
+            self.char_index += segment.chars().count();
+            self.byte_offset = *byte_offset;
+            **target = self.char_index;
+        }
     }
-    debug_assert!(byte_offset <= s.len());
-    debug_assert!(s.is_char_boundary(byte_offset));
-    s[..byte_offset].chars().count()
+}
+
+/// Convert a result's full-match and field spans together.
+pub(crate) fn spans_as_char_indices(
+    s: &str,
+    span: &mut (usize, usize),
+    field_spans: &mut HashMap<String, (usize, usize)>,
+) {
+    spans_as_char_indices_with_cursor(s, span, field_spans, &mut ByteCharIndexCursor::default());
+}
+
+/// Convert a full-match and field spans through a stream cursor.
+pub(crate) fn spans_as_char_indices_with_cursor(
+    s: &str,
+    span: &mut (usize, usize),
+    field_spans: &mut HashMap<String, (usize, usize)>,
+    cursor: &mut ByteCharIndexCursor,
+) {
+    if s.is_ascii() {
+        return;
+    }
+
+    let mut targets = Vec::with_capacity(2 + field_spans.len() * 2);
+    targets.push((span.0, &mut span.0));
+    targets.push((span.1, &mut span.1));
+    for field_span in field_spans.values_mut() {
+        targets.push((field_span.0, &mut field_span.0));
+        targets.push((field_span.1, &mut field_span.1));
+    }
+    cursor.convert_targets(s, &mut targets);
 }
 
 #[cfg(test)]
@@ -76,9 +131,51 @@ mod tests {
     }
 
     #[test]
-    fn byte_to_char_roundtrip() {
-        let s = "🚀ab";
-        assert_eq!(byte_to_char_index(s, 4), 1);
-        assert_eq!(byte_to_char_index(s, 0), 0);
+    fn converts_many_offsets_including_empty_and_repeated_spans() {
+        let s = "é雪🚀e\u{301}";
+        let mut span = (0, 12);
+        let mut fields = HashMap::from([
+            ("empty".to_string(), (2, 2)),
+            ("rocket".to_string(), (5, 9)),
+            ("combining".to_string(), (9, 12)),
+        ]);
+        spans_as_char_indices(s, &mut span, &mut fields);
+        assert_eq!(span, (0, 5));
+        assert_eq!(fields["empty"], (1, 1));
+        assert_eq!(fields["rocket"], (2, 3));
+        assert_eq!(fields["combining"], (3, 5));
+    }
+
+    #[test]
+    fn cursor_advances_across_ordered_results_and_unicode_gaps() {
+        let s = "éx 🚀y";
+        let mut cursor = ByteCharIndexCursor::default();
+        let mut first_span = (2, 3);
+        let mut first_fields = HashMap::from([("value".to_string(), (2, 3))]);
+        spans_as_char_indices_with_cursor(s, &mut first_span, &mut first_fields, &mut cursor);
+        let mut second_span = (8, 9);
+        let mut second_fields = HashMap::from([("value".to_string(), (8, 9))]);
+        spans_as_char_indices_with_cursor(s, &mut second_span, &mut second_fields, &mut cursor);
+        assert_eq!(first_span, (1, 2));
+        assert_eq!(first_fields["value"], (1, 2));
+        assert_eq!(second_span, (4, 5));
+        assert_eq!(second_fields["value"], (4, 5));
+    }
+
+    #[test]
+    fn ascii_offsets_are_unchanged() {
+        let mut span = (0, 6);
+        let mut fields = HashMap::from([("value".to_string(), (2, 5))]);
+        spans_as_char_indices("ascii!", &mut span, &mut fields);
+        assert_eq!(span, (0, 6));
+        assert_eq!(fields["value"], (2, 5));
+    }
+
+    #[test]
+    #[should_panic(expected = "regex byte offsets must be UTF-8 character boundaries")]
+    fn rejects_offsets_inside_a_utf8_character() {
+        let mut span = (1, 2);
+        let mut fields = HashMap::new();
+        spans_as_char_indices("éx", &mut span, &mut fields);
     }
 }
