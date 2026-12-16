@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import formatparse
 from formatparse import compile, parse, search, with_pattern
 
@@ -52,3 +54,40 @@ def test_compile_equivalent_extra_types_produces_consistent_results() -> None:
     r1 = p1.parse("7")
     r2 = p2.parse("7")
     assert r1 is not None and r2 is not None and r1.named["v"] == r2.named["v"] == 7
+
+
+@pytest.mark.parametrize(
+    "warm_with_parse", [False, True], ids=["compile-first", "parse-first"]
+)
+def test_compile_keeps_converters_with_matching_regex_metadata(
+    warm_with_parse: bool,
+) -> None:
+    @with_pattern(r"[0-9]+")
+    def units(text: str) -> int:
+        return int(text)
+
+    @with_pattern(r"[0-9]+")
+    def cents(text: str) -> int:
+        return 100 * int(text)
+
+    prefix = "Direct: " if warm_with_parse else "Compiled: "
+    pattern = prefix + "{v:Unit}"
+    text = prefix + "3"
+    if warm_with_parse:
+        warmed = parse(pattern, text, {"Unit": units})
+        assert warmed is not None and warmed.named["v"] == 3
+
+    first = compile(pattern, {"Unit": units})
+    second = compile(pattern, {"Unit": cents})
+    result = second.parse(text)
+    assert result is not None and result.named["v"] == 300
+    found = second.search("before " + text)
+    assert found is not None and found.named["v"] == 300
+    assert [r.named["v"] for r in second.findall_iter(f"{text} {text}")] == [300, 300]
+
+    overridden = second.parse(text, extra_types={"Unit": units})
+    assert overridden is not None and overridden.named["v"] == 3
+    result = second.parse(text)
+    assert result is not None and result.named["v"] == 300
+    original = first.parse(text)
+    assert original is not None and original.named["v"] == 3
