@@ -85,7 +85,7 @@ impl FindallIter {
                 }
                 let search_regex = slf.parser.get_search_regex(slf.case_sensitive);
                 let Some(caps) = search_regex
-                    .captures_from_pos(&slf.haystack, slf.search_pos)
+                    .captures_from_pos(slf.haystack.as_str(), slf.search_pos)
                     .map_err(crate::error::fancy_regex_match_error)?
                 else {
                     return Ok(None);
@@ -137,7 +137,7 @@ impl FindallIter {
             }
             let search_regex = slf.parser.get_search_regex(slf.case_sensitive);
             let Some(caps) = search_regex
-                .captures_from_pos(&slf.haystack, slf.search_pos)
+                .captures_from_pos(slf.haystack.as_str(), slf.search_pos)
                 .map_err(crate::error::fancy_regex_match_error)?
             else {
                 return Ok(None);

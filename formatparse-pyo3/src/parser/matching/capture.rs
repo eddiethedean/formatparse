@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::custom_type::validate_custom_type_pattern;
 
 pub fn extract_capture<'a>(
-    captures: &'a Captures<'a>,
+    captures: &'a Captures<'a, str>,
     field_index: usize,
     normalized_names: &'a [Option<String>],
     field_spec: &'a FieldSpec,

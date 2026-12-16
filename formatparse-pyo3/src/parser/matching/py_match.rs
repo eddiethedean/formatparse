@@ -18,7 +18,7 @@ fn py_objects_equal(py: Python<'_>, a: &Py<PyAny>, b: &Py<PyAny>) -> PyResult<bo
 }
 
 pub fn match_with_captures(
-    captures: &Captures,
+    captures: &Captures<'_, str>,
     ctx: &CapturedMatchContext<'_>,
 ) -> PyResult<Option<Py<PyAny>>> {
     let field_specs = ctx.fields.field_specs;
