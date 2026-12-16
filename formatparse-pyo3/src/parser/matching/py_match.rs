@@ -55,6 +55,7 @@ pub fn match_with_captures(
         HashMap::with_capacity(field_count.max(1));
     let mut captures_vec = Vec::with_capacity(field_count); // For Match object when evaluate_result=False
     let mut named_captures = HashMap::with_capacity(field_count); // For Match object when evaluate_result=False
+    let mut fixed_index = 0;
     let mut group_offset = 0;
     // Track the actual capture group index (accounts for both named and unnamed groups)
     let mut actual_capture_index = 1; // Start at 1 (group 0 is full match)
@@ -97,6 +98,15 @@ pub fn match_with_captures(
                         capture_string_for_match_storage(spec, value_str),
                     );
                 }
+                let span_key = if let Some(name) = field_names.get(i).and_then(|name| name.as_ref())
+                {
+                    name.clone()
+                } else {
+                    let index = fixed_index.to_string();
+                    fixed_index += 1;
+                    index
+                };
+                field_spans.insert(span_key, (field_start, field_end));
             }
             // For evaluate_result=True, we don't need to store raw captures, saving allocations
 

@@ -67,7 +67,7 @@ pub(crate) struct ByteCharIndexCursor {
 
 impl ByteCharIndexCursor {
     fn convert_targets(&mut self, s: &str, targets: &mut [(usize, &mut usize)]) {
-        if s.is_ascii() || targets.is_empty() {
+        if targets.is_empty() {
             return;
         }
 
@@ -93,6 +93,9 @@ pub(crate) fn spans_as_char_indices(
     span: &mut (usize, usize),
     field_spans: &mut HashMap<String, (usize, usize)>,
 ) {
+    if s.is_ascii() {
+        return;
+    }
     spans_as_char_indices_with_cursor(s, span, field_spans, &mut ByteCharIndexCursor::default());
 }
 
@@ -103,10 +106,6 @@ pub(crate) fn spans_as_char_indices_with_cursor(
     field_spans: &mut HashMap<String, (usize, usize)>,
     cursor: &mut ByteCharIndexCursor,
 ) {
-    if s.is_ascii() {
-        return;
-    }
-
     let mut targets = Vec::with_capacity(2 + field_spans.len() * 2);
     targets.push((span.0, &mut span.0));
     targets.push((span.1, &mut span.1));

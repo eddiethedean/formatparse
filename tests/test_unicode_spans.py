@@ -123,3 +123,32 @@ def test_findall_python_conversion_fallback_spans_use_character_indices():
     )
 
     assert [result.spans["value"] for result in results] == [(5, 6), (13, 14)]
+
+
+@pytest.mark.parametrize("api", ["module", "compiled"])
+@pytest.mark.parametrize(
+    ("pattern", "expected_key", "expected_spans"),
+    [
+        ("ID:{value:d}", "value", [(5, 6), (12, 14)]),
+        ("ID:{:d}", 0, [(5, 6), (12, 14)]),
+    ],
+    ids=["named", "positional"],
+)
+def test_deferred_findall_evaluation_preserves_unicode_capture_spans(
+    api, pattern, expected_key, expected_spans
+):
+    text = "🚀 ID:1 雪 ID:22"
+    if api == "module":
+        matches = findall(pattern, text, evaluate_result=False)
+    else:
+        matches = compile(pattern).findall_iter(text, evaluate_result=False)
+
+    matches = list(matches)
+    assert [match.span for match in matches] == [(2, 6), (9, 14)]
+    for match in matches:
+        first = match.evaluate_result()
+        second = match.evaluate_result()
+        assert first.spans[expected_key] == second.spans[expected_key]
+    assert [
+        match.evaluate_result().spans[expected_key] for match in matches
+    ] == expected_spans

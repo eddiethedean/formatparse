@@ -152,6 +152,9 @@ pub(crate) fn normalize_python_result_spans(
     result: &Bound<'_, PyAny>,
     haystack: &str,
 ) -> PyResult<()> {
+    if haystack.is_ascii() {
+        return Ok(());
+    }
     let mut cursor = ByteCharIndexCursor::default();
     normalize_python_result_spans_with_cursor(result, haystack, &mut cursor)
 }
@@ -161,9 +164,6 @@ pub(crate) fn normalize_python_result_spans_with_cursor(
     haystack: &str,
     cursor: &mut ByteCharIndexCursor,
 ) -> PyResult<()> {
-    if haystack.is_ascii() {
-        return Ok(());
-    }
     if let Ok(parse_result) = result.cast::<ParseResult>() {
         parse_result
             .borrow_mut()
