@@ -40,9 +40,15 @@ This will:
 The [Release (PyPI and crates.io)](.github/workflows/publish.yml) workflow runs on tag push and will:
 
 - Run security checks, then publish **`formatparse-core`** and **`formatparse-pyo3`** to [crates.io](https://crates.io/) using the repository secret **`CARGO_REGISTRY_TOKEN`** (crates.io API token with `publish-new` / `publish-update` scopes). `formatparse-core` is published first so the path dependency in `formatparse-pyo3` resolves on the registry.
-- Build wheels for Linux (manylinux), macOS, and Windows (including Intel and Windows 11 ARM where applicable).
+- Build wheels for Linux (manylinux) and Windows (x86-64 and Windows 11 ARM).
 - Build Python **3.8 through 3.14** wheels per the publish matrix (where `setup-python` / manylinux provide those interpreters).
 - Build an sdist, then publish to PyPI (trusted publishing).
+
+To publish macOS wheels for a version, manually run **Release (PyPI and crates.io)**
+from that version's tag with **Build and publish macOS wheels** enabled.
+The run builds Apple Silicon and Intel wheels and skips files already published.
+To run the macOS test matrix, manually run **CI** with **Run the macOS test matrix**
+enabled.
 
 **Wheel metadata:** `[tool.maturin] compatibility = "linux"` in `pyproject.toml` sets the manylinux / auditwheel policy for **Linux** wheels built during publish. It does not restrict wheels for other platforms or local `maturin develop`.
 

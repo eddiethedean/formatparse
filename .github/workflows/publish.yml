@@ -7,6 +7,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      run_macos:
+        description: Build and publish macOS wheels
+        type: boolean
+        default: false
 
 env:
   MATURIN_PROFILE: release
@@ -45,28 +50,6 @@ jobs:
           - os: ubuntu-latest
             python: "3.14"
             architecture: x86-64
-          # macOS latest (typically arm64/Apple Silicon)
-          - os: macos-latest
-            python: "3.8"
-            architecture: aarch64
-          - os: macos-latest
-            python: "3.9"
-            architecture: aarch64
-          - os: macos-latest
-            python: "3.10"
-            architecture: aarch64
-          - os: macos-latest
-            python: "3.11"
-            architecture: aarch64
-          - os: macos-latest
-            python: "3.12"
-            architecture: aarch64
-          - os: macos-latest
-            python: "3.13"
-            architecture: aarch64
-          - os: macos-latest
-            python: "3.14"
-            architecture: aarch64
           # Windows x86-64
           - os: windows-latest
             python: "3.8"
@@ -89,28 +72,6 @@ jobs:
           - os: windows-latest
             python: "3.14"
             architecture: x86-64
-          # macOS 15 Intel (x86-64)
-          - os: macos-15-intel
-            python: "3.8"
-            architecture: x86-64
-          - os: macos-15-intel
-            python: "3.9"
-            architecture: x86-64
-          - os: macos-15-intel
-            python: "3.10"
-            architecture: x86-64
-          - os: macos-15-intel
-            python: "3.11"
-            architecture: x86-64
-          - os: macos-15-intel
-            python: "3.12"
-            architecture: x86-64
-          - os: macos-15-intel
-            python: "3.13"
-            architecture: x86-64
-          - os: macos-15-intel
-            python: "3.14"
-            architecture: x86-64
           # Windows 11 ARM (aarch64) - Python 3.9 and 3.10 not available for Windows ARM
           - os: windows-11-arm
             python: "3.11"
@@ -124,7 +85,7 @@ jobs:
           - os: windows-11-arm
             python: "3.14"
             architecture: aarch64
-    steps:
+    steps: &build-wheels_steps
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -200,6 +161,60 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
           retention-days: 7
+
+  build-macos-wheels:
+    name: Build wheels (${{ matrix.os }} / ${{ matrix.architecture }} / py${{ matrix.python }})
+    if: github.event_name == 'workflow_dispatch' && inputs.run_macos
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS latest (typically arm64/Apple Silicon)
+          - os: macos-latest
+            python: "3.8"
+            architecture: aarch64
+          - os: macos-latest
+            python: "3.9"
+            architecture: aarch64
+          - os: macos-latest
+            python: "3.10"
+            architecture: aarch64
+          - os: macos-latest
+            python: "3.11"
+            architecture: aarch64
+          - os: macos-latest
+            python: "3.12"
+            architecture: aarch64
+          - os: macos-latest
+            python: "3.13"
+            architecture: aarch64
+          - os: macos-latest
+            python: "3.14"
+            architecture: aarch64
+          # macOS 15 Intel (x86-64)
+          - os: macos-15-intel
+            python: "3.8"
+            architecture: x86-64
+          - os: macos-15-intel
+            python: "3.9"
+            architecture: x86-64
+          - os: macos-15-intel
+            python: "3.10"
+            architecture: x86-64
+          - os: macos-15-intel
+            python: "3.11"
+            architecture: x86-64
+          - os: macos-15-intel
+            python: "3.12"
+            architecture: x86-64
+          - os: macos-15-intel
+            python: "3.13"
+            architecture: x86-64
+          - os: macos-15-intel
+            python: "3.14"
+            architecture: x86-64
+    steps: *build-wheels_steps
 
   build-sdist:
     name: Build source distribution
@@ -338,7 +353,14 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: [build-wheels, build-sdist, security-check, publish-crates]
+    needs: [build-wheels, build-macos-wheels, build-sdist, security-check, publish-crates]
+    if: >-
+      ${{ !cancelled()
+        && needs.build-wheels.result == 'success'
+        && needs.build-sdist.result == 'success'
+        && needs.security-check.result == 'success'
+        && needs.publish-crates.result == 'success'
+        && (needs.build-macos-wheels.result == 'success' || needs.build-macos-wheels.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
