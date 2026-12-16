@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 
 import formatparse
@@ -91,3 +94,37 @@ def test_compile_keeps_converters_with_matching_regex_metadata(
     assert result is not None and result.named["v"] == 300
     original = first.parse(text)
     assert original is not None and original.named["v"] == 3
+
+
+def test_concurrent_compile_keeps_each_workers_converter() -> None:
+    pattern = "worker={v:WorkerScale}"
+    text = "worker=3"
+    worker_count = 8
+    start = Barrier(worker_count, timeout=30)
+
+    @with_pattern(r"[0-9]+")
+    def identity(value: str) -> int:
+        return int(value)
+
+    # Populate the shared cache before starting the workers so they all hit it.
+    warmed = parse(pattern, text, {"WorkerScale": identity})
+    assert warmed is not None and warmed.named["v"] == 3
+
+    def parse_with_scale(scale: int) -> tuple[int, int, int]:
+        @with_pattern(r"[0-9]+")
+        def convert(value: str) -> int:
+            return scale * int(value)
+
+        start.wait()
+        parser = compile(pattern, {"WorkerScale": convert})
+        parsed = parser.parse(text)
+        found = parser.search("before " + text)
+        streamed = next(parser.findall_iter(text))
+        assert parsed is not None and found is not None and streamed is not None
+        return parsed.named["v"], found.named["v"], streamed.named["v"]
+
+    scales = range(1, worker_count + 1)
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        results = list(executor.map(parse_with_scale, scales))
+
+    assert results == [(3 * scale, 3 * scale, 3 * scale) for scale in scales]
