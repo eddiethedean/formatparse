@@ -132,12 +132,13 @@ impl FormatParser {
             });
             get_or_create_parser(&self.pattern, cache_et)
         })?;
-        parser.parse_internal(
+        let result = parser.parse_internal(
             string,
             case_sensitive,
             merged_extra_types.as_ref(),
             evaluate_result,
-        )
+        )?;
+        crate::result::normalize_optional_python_result_spans(result, string)
     }
 
     /// Get the list of named field names (returns normalized names for compatibility)
@@ -269,7 +270,9 @@ impl FormatParser {
             });
             get_or_create_parser(&self.pattern, cache_et)
         })?;
-        parser.search_pattern(string, case_sensitive, merged_extra_types, evaluate_result)
+        let result =
+            parser.search_pattern(string, case_sensitive, merged_extra_types, evaluate_result)?;
+        crate::result::normalize_optional_python_result_spans(result, string)
     }
 
     /// Yield non-overlapping matches from ``string`` one at a time.

@@ -1,4 +1,6 @@
-use crate::unicode_offsets::byte_to_char_index;
+use crate::unicode_offsets::{
+    spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
@@ -81,25 +83,16 @@ impl ParseResult {
     }
 
     /// Convert absolute byte spans in `haystack` to Python character indices.
-    pub fn spans_as_char_indices(mut self, haystack: &str) -> Self {
-        self.span = (
-            byte_to_char_index(haystack, self.span.0),
-            byte_to_char_index(haystack, self.span.1),
-        );
-        self.field_spans = self
-            .field_spans
-            .into_iter()
-            .map(|(k, (start, end))| {
-                (
-                    k,
-                    (
-                        byte_to_char_index(haystack, start),
-                        byte_to_char_index(haystack, end),
-                    ),
-                )
-            })
-            .collect();
-        self
+    pub fn spans_as_char_indices(&mut self, haystack: &str) {
+        spans_as_char_indices(haystack, &mut self.span, &mut self.field_spans);
+    }
+
+    pub(crate) fn spans_as_char_indices_with_cursor(
+        &mut self,
+        haystack: &str,
+        cursor: &mut ByteCharIndexCursor,
+    ) {
+        spans_as_char_indices_with_cursor(haystack, &mut self.span, &mut self.field_spans, cursor);
     }
 
     /// Rich but bounded string for `__repr__` / `__str__` (sorted `named` keys for stability).
@@ -152,6 +145,65 @@ impl ParseResult {
             self.span, named_display, fixed_display
         ))
     }
+}
+
+/// Convert the span data in one result at the Python API boundary.
+pub(crate) fn normalize_python_result_spans(
+    result: &Bound<'_, PyAny>,
+    haystack: &str,
+) -> PyResult<()> {
+    if haystack.is_ascii() {
+        return Ok(());
+    }
+    let mut cursor = ByteCharIndexCursor::default();
+    normalize_python_result_spans_with_cursor(result, haystack, &mut cursor)
+}
+
+pub(crate) fn normalize_python_result_spans_with_cursor(
+    result: &Bound<'_, PyAny>,
+    haystack: &str,
+    cursor: &mut ByteCharIndexCursor,
+) -> PyResult<()> {
+    if let Ok(parse_result) = result.cast::<ParseResult>() {
+        parse_result
+            .borrow_mut()
+            .spans_as_char_indices_with_cursor(haystack, cursor);
+    } else if let Ok(match_result) = result.cast::<crate::match_rs::Match>() {
+        match_result
+            .borrow_mut()
+            .spans_as_char_indices_with_cursor(haystack, cursor);
+    }
+    Ok(())
+}
+
+/// Convert a single optional result at the Python API boundary.
+pub(crate) fn normalize_optional_python_result_spans(
+    result: Option<Py<PyAny>>,
+    haystack: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    if !haystack.is_ascii() {
+        if let Some(result) = &result {
+            Python::attach(|py| normalize_python_result_spans(result.bind(py), haystack))?;
+        }
+    }
+    Ok(result)
+}
+
+/// Convert spans for ordered, non-overlapping results with one source cursor.
+pub(crate) fn normalize_python_results_spans(
+    py: Python<'_>,
+    results: &[Py<PyAny>],
+    haystack: &str,
+) -> PyResult<()> {
+    if haystack.is_ascii() || results.is_empty() {
+        return Ok(());
+    }
+
+    let mut cursor = ByteCharIndexCursor::default();
+    for result in results {
+        normalize_python_result_spans_with_cursor(result.bind(py), haystack, &mut cursor)?;
+    }
+    Ok(())
 }
 
 #[pymethods]

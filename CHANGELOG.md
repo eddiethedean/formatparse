@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Matching**: Python-facing full-match and field spans use Unicode character indices across parsing, searching, and `findall` APIs, including deferred `findall` results after `evaluate_result()`.
+- **Matching performance**: `findall` and `findall_iter` convert streamed Unicode spans without rescanning the full input for each result.
+
 ### Planned
 
 - Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
