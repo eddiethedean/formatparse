@@ -7,7 +7,7 @@ invariants that should hold for all valid inputs.
 from typing import Literal, Optional, Tuple
 
 import pytest
-from hypothesis import given, assume, strategies as st, settings
+from hypothesis import given, assume, example, strategies as st, settings
 from formatparse import (
     parse,
     search,
@@ -599,31 +599,18 @@ def test_findall_finds_all_matches(num_matches, value):
 
 @settings(max_examples=50)
 @given(
-    separator=simple_strings.filter(
-        lambda s: (
-            len(s) > 0
-            and not any(c.isdigit() for c in s)
-            and "I" not in s
-            and "D" not in s
-        )
-    ),  # Non-digit separator, also avoid 'I' and 'D' to prevent pattern confusion
+    separator=simple_strings.filter(lambda s: "id:" not in s.lower()),
     values=st.lists(st.integers(min_value=0, max_value=99), min_size=1, max_size=5),
 )
+@example(separator="XA", values=[0, 1])
 def test_findall_with_separators(separator, values):
-    """Property: findall() should handle various separators"""
-    pattern = "ID:{value:d}"
-    # Ensure separator doesn't create false matches by using a delimiter that won't be part of the pattern
-    # We need to avoid cases where separator characters could be interpreted as part of the match
-    text = separator.join([f"ID:{v}" for v in values])
+    """Property: findall() preserves values separated by delimited text."""
+    # A pipe ends each integer before separator text can extend it, as in 0XA.
+    delimiter = "|" + separator
+    text = delimiter.join(f"ID:{value}" for value in values)
 
-    results = findall(pattern, text)
-    # Check that all original values are found in the results (may find more due to separator edge cases)
-    found_values = [r.named["value"] for r in results]
-    # All original values should be present
-    for val in values:
-        assert val in found_values, (
-            f"Value {val} not found in {found_values} for text {text!r}"
-        )
+    results = findall("ID:{value:d}", text)
+    assert [result.named["value"] for result in results] == values
 
 
 @settings(max_examples=50)
