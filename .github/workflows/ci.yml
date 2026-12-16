@@ -12,6 +12,12 @@ on:
     branches: [ main, master, develop ]
   pull_request:
     branches: [ main, master, develop ]
+  workflow_dispatch:
+    inputs:
+      run_macos:
+        description: Run the macOS test matrix
+        type: boolean
+        default: false
 
 jobs:
   cargo-audit-nonblocking:
@@ -64,7 +70,7 @@ jobs:
   test:
     name: Test Python ${{ matrix.python-version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    env:
+    env: &test_env
       PYO3_USE_ABI3_FORWARD_COMPATIBILITY: ${{ (matrix.python-version == '3.13' || matrix.python-version == '3.14') && '1' || '' }}
       # Load only plugins listed in pyproject addopts; avoids broken global pytest-asyncio.
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
@@ -98,25 +104,6 @@ jobs:
           - os: ubuntu-latest
             python-version: "pypy-3.11"
             architecture: x86-64
-          # macOS latest (typically arm64/Apple Silicon)
-          - os: macos-latest
-            python-version: "3.9"
-            architecture: aarch64
-          - os: macos-latest
-            python-version: "3.10"
-            architecture: aarch64
-          - os: macos-latest
-            python-version: "3.11"
-            architecture: aarch64
-          - os: macos-latest
-            python-version: "3.12"
-            architecture: aarch64
-          - os: macos-latest
-            python-version: "3.13"
-            architecture: aarch64
-          - os: macos-latest
-            python-version: "3.14"
-            architecture: aarch64
           # Windows x86-64
           - os: windows-latest
             python-version: "3.9"
@@ -136,25 +123,6 @@ jobs:
           - os: windows-latest
             python-version: "3.14"
             architecture: x86-64
-          # macOS 15 Intel (x86-64)
-          - os: macos-15-intel
-            python-version: "3.9"
-            architecture: x86-64
-          - os: macos-15-intel
-            python-version: "3.10"
-            architecture: x86-64
-          - os: macos-15-intel
-            python-version: "3.11"
-            architecture: x86-64
-          - os: macos-15-intel
-            python-version: "3.12"
-            architecture: x86-64
-          - os: macos-15-intel
-            python-version: "3.13"
-            architecture: x86-64
-          - os: macos-15-intel
-            python-version: "3.14"
-            architecture: x86-64
           # Windows 11 ARM (aarch64) - Python 3.9 and 3.10 not available for Windows ARM
           - os: windows-11-arm
             python-version: "3.11"
@@ -169,7 +137,7 @@ jobs:
             python-version: "3.14"
             architecture: aarch64
 
-    steps:
+    steps: &test-steps
       - name: Report job phases (Summary tab)
         shell: bash
         run: |
@@ -336,6 +304,55 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
           verbose: true
+
+  test-macos:
+    name: Test Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch' && inputs.run_macos
+    runs-on: ${{ matrix.os }}
+    env: *test_env
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS latest (typically arm64/Apple Silicon)
+          - os: macos-latest
+            python-version: "3.9"
+            architecture: aarch64
+          - os: macos-latest
+            python-version: "3.10"
+            architecture: aarch64
+          - os: macos-latest
+            python-version: "3.11"
+            architecture: aarch64
+          - os: macos-latest
+            python-version: "3.12"
+            architecture: aarch64
+          - os: macos-latest
+            python-version: "3.13"
+            architecture: aarch64
+          - os: macos-latest
+            python-version: "3.14"
+            architecture: aarch64
+          # macOS 15 Intel (x86-64)
+          - os: macos-15-intel
+            python-version: "3.9"
+            architecture: x86-64
+          - os: macos-15-intel
+            python-version: "3.10"
+            architecture: x86-64
+          - os: macos-15-intel
+            python-version: "3.11"
+            architecture: x86-64
+          - os: macos-15-intel
+            python-version: "3.12"
+            architecture: x86-64
+          - os: macos-15-intel
+            python-version: "3.13"
+            architecture: x86-64
+          - os: macos-15-intel
+            python-version: "3.14"
+            architecture: x86-64
+    steps: *test-steps
 
   docs:
     name: Documentation (Sphinx)

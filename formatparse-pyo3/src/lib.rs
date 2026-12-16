@@ -314,7 +314,7 @@ fn findall_iter(
 /// Compile a pattern into a FormatParser for reuse.
 ///
 /// Uses the same LRU cache as the `parse`, `search`, and `findall` bindings:
-/// `compile` with the same pattern and equivalent `extra_types` keys avoids
+/// `compile` with the same pattern and equivalent converter metadata avoids
 /// rebuilding compiled regexes (see GitHub issue #29).
 #[pyfunction]
 #[pyo3(signature = (pattern, extra_types=None))]
@@ -330,7 +330,10 @@ fn compile(
         })
     });
     let arc = get_or_create_parser(pattern, extra_types_cloned)?;
-    Ok((*arc).clone())
+    let mut parser = (*arc).clone();
+    // The cache key captures regex metadata. Bind this caller's actual converters.
+    parser.stored_extra_types = extra_types;
+    Ok(parser)
 }
 
 /// Extract format specification components from a format string
