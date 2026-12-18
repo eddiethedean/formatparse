@@ -306,6 +306,19 @@ impl ParseResult {
     }
 
     #[getter]
+    fn field_spans(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let dict = pyo3::types::PyDict::new(py);
+        for (key, value) in &self.field_spans {
+            if key.parse::<usize>().is_ok() {
+                continue;
+            }
+            let py_value = PyTuple::new(py, [value.0, value.1])?;
+            dict.set_item(key, py_value)?;
+        }
+        dict.into_py_any(py)
+    }
+
+    #[getter]
     fn spans(&self) -> PyResult<Py<PyAny>> {
         Python::attach(|py| {
             let dict = pyo3::types::PyDict::new(py);
