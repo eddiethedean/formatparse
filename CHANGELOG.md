@@ -7,16 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Planned
+
+- Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
+- ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
+
+## [0.8.8] - 2026-12-19
+
+### Added
+
+- Expose `ParseResult.field_spans` as a read-only mapping of named fields to spans in Python character indices. [#199](https://github.com/eddiethedean/formatparse/pull/199)
+
+### Changed
+
+- Make the macOS CI matrix and release wheel builds opt-in. [#196](https://github.com/eddiethedean/formatparse/pull/196)
+- Bump `fancy-regex` to 0.19.2, `rand` to 0.10.3, and `lru` to 0.19.0. [#154](https://github.com/eddiethedean/formatparse/pull/154), [#155](https://github.com/eddiethedean/formatparse/pull/155), [#160](https://github.com/eddiethedean/formatparse/pull/160)
+
 ### Fixed
 
 - Aligned string fields now count Unicode characters in the value and padding when checking width and precision (#179).
 - **Matching**: Python-facing full-match and field spans use Unicode character indices across parsing, searching, and `findall` APIs, including deferred `findall` results after `evaluate_result()`.
 - **Matching performance**: `findall` and `findall_iter` convert streamed Unicode spans without rescanning the full input for each result.
-
-### Planned
-
-- Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
-- ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
+- Preserve each caller's custom converters when compiled patterns reuse cached regexes. [#196](https://github.com/eddiethedean/formatparse/pull/196)
 
 ## [0.8.7] - 2026-07-27
 
@@ -183,6 +195,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: load `pytest-cov` when `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`; bump `cargo-audit` in the main CI Ubuntu step for advisory DB compatibility.
 - Dependency updates (e.g. `lru` for RustSec advisories), formatting, and Clippy cleanups.
 
+[0.8.8]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.8
 [0.8.7]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.7
 [0.8.6]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.6
 [0.8.5]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.5
