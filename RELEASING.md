@@ -45,6 +45,11 @@ The [Release (PyPI and crates.io)](.github/workflows/publish.yml) workflow runs 
 To publish macOS wheels for a version, manually run **Release (PyPI and crates.io)**
 from that version's tag with **Build and publish macOS wheels** enabled.
 The run builds Apple Silicon and Intel wheels and skips files already published.
+If the publish workflow needs a fix after a release tag already exists, run **Release
+(PyPI and crates.io)** from `main` and set **Existing release tag to build from this
+workflow revision** to that tag. The workflow builds the tagged sources using the
+workflow on `main`.
+
 To run the macOS test matrix, manually run **CI** with **Run the macOS test matrix**
 enabled.
 
