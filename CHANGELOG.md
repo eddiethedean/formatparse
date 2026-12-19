@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Aligned string fields now count Unicode characters in the value and padding when checking width and precision (#179).
 - **Matching**: Python-facing full-match and field spans use Unicode character indices across parsing, searching, and `findall` APIs, including deferred `findall` results after `evaluate_result()`.
 - **Matching performance**: `findall` and `findall_iter` convert streamed Unicode spans without rescanning the full input for each result.
 
