@@ -193,30 +193,30 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.os }}" == "windows-latest" ] || [ "${{ matrix.os }}" == "windows-11-arm" ]; then
-            cd formatparse-pyo3 && ../.venv/Scripts/maturin build --out ../dist --release --features extension-module
+            .venv/Scripts/maturin build --out dist --release --features extension-module
           else
             source .venv/bin/activate
-            cd formatparse-pyo3 && maturin build --out ../dist --release --features extension-module
+            maturin build --out dist --release --features extension-module
           fi
 
       - name: Python · build — install wheel into venv (no test deps yet)
         shell: bash
         run: |
           if [ "${{ matrix.os }}" == "windows-latest" ] || [ "${{ matrix.os }}" == "windows-11-arm" ]; then
-            .venv/Scripts/python -m pip install --force-reinstall dist/formatparse*.whl
+            .venv/Scripts/python -m pip install --force-reinstall dist/formatparse-*.whl
           else
             source .venv/bin/activate
-            pip install --force-reinstall dist/formatparse*.whl
+            pip install --force-reinstall dist/formatparse-*.whl
           fi
 
       - name: Python · build — verify import (formatparse + _formatparse)
         shell: bash
         run: |
           if [ "${{ matrix.os }}" == "windows-latest" ] || [ "${{ matrix.os }}" == "windows-11-arm" ]; then
-            .venv/Scripts/python -c "import formatparse; import _formatparse; print('formatparse', getattr(formatparse, '__version__', ''))"
+            .venv/Scripts/python -c "import formatparse; import _formatparse; from importlib.metadata import version; assert formatparse.__version__ == version('formatparse'); print('formatparse', formatparse.__version__)"
           else
             source .venv/bin/activate
-            python -c "import formatparse; import _formatparse; print('formatparse', getattr(formatparse, '__version__', ''))"
+            python -c "import formatparse; import _formatparse; from importlib.metadata import version; assert formatparse.__version__ == version('formatparse'); print('formatparse', formatparse.__version__)"
           fi
 
       # Ubuntu CPython 3.11: finish Rust compiles before pytest so the job groups compile vs test phases.

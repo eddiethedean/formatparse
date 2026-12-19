@@ -12,6 +12,10 @@ on:
         description: Build and publish macOS wheels
         type: boolean
         default: false
+      release_tag:
+        description: Existing release tag to build from this workflow revision
+        type: string
+        default: ""
 
 env:
   MATURIN_PROFILE: release
@@ -88,6 +92,8 @@ jobs:
     steps: &build-wheels_steps
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
 
       - name: Build wheel (Linux - manylinux)
         if: matrix.os == 'ubuntu-latest'
@@ -115,8 +121,8 @@ jobs:
             curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain stable --profile minimal
             source \$HOME/.cargo/env
             /opt/python/\${PYTHON_TAG}-\${PYTHON_TAG}/bin/pip install '${{ env.MATURIN_PIP_SPEC }}'
-            cd formatparse-pyo3 && /opt/python/\${PYTHON_TAG}-\${PYTHON_TAG}/bin/python -m maturin build \
-              --out ../dist \
+            /opt/python/\${PYTHON_TAG}-\${PYTHON_TAG}/bin/python -m maturin build \
+              --out dist \
               --strip \
               --release \
               --features extension-module \
@@ -152,13 +158,13 @@ jobs:
         if: matrix.os != 'ubuntu-latest'
         env:
           PYO3_USE_ABI3_FORWARD_COMPATIBILITY: ${{ (matrix.python == '3.13' || matrix.python == '3.14') && '1' || '' }}
-        run: cd formatparse-pyo3 && maturin build --out ../dist --strip --release --features extension-module
+        run: maturin build --out dist --strip --release --features extension-module
 
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.architecture }}-py${{ matrix.python }}
-          path: dist/*.whl
+          path: dist/formatparse-*.whl
           if-no-files-found: error
           retention-days: 7
 
@@ -222,6 +228,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -272,6 +280,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -313,6 +323,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -416,8 +428,8 @@ jobs:
           echo "Wheels: $WHEEL_COUNT"
           echo "Source distributions: $SDIST_COUNT"
           
-          if [ "$WHEEL_COUNT" -eq 0 ] && [ "$SDIST_COUNT" -eq 0 ]; then
-            echo "ERROR: No distribution files found in dist/!"
+          if [ "$WHEEL_COUNT" -eq 0 ] || [ "$SDIST_COUNT" -ne 1 ]; then
+            echo "ERROR: Expected formatparse wheels and exactly one source distribution in dist/."
             echo "Checking artifacts directory:"
             find artifacts -type f 2>/dev/null || true
             exit 1
