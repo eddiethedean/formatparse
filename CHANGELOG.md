@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Make the macOS CI matrix and release wheel builds opt-in. [#196](https://github.com/eddiethedean/formatparse/pull/196)
 - Bump `fancy-regex` to 0.19.2, `rand` to 0.10.3, and `lru` to 0.19.0. [#154](https://github.com/eddiethedean/formatparse/pull/154), [#155](https://github.com/eddiethedean/formatparse/pull/155), [#160](https://github.com/eddiethedean/formatparse/pull/160)
+- Use non-yanked versions of `serde` (1.0.228) and `chacha20` (0.10.2) in `Cargo.lock`.
 
 ### Fixed
 
