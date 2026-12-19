@@ -7,7 +7,37 @@ padding cannot be distinguished from content, matching the original ``parse``
 library for those cases.
 """
 
-from formatparse import parse
+import pytest
+
+from formatparse import findall, parse
+
+
+@pytest.mark.parametrize(
+    "pattern, value, expected",
+    [
+        ("{s:>4.4s}", "é", "é"),
+        ("{s:>4.4s}", "🚀", "🚀"),
+        ("{s:>6.3s}", "e\u0301🚀!", "e\u0301🚀"),
+        ("{s:<4.4s}", "é", "é   "),
+        ("{s:^4.4s}", "🚀", "🚀"),
+        ("{s:界>4.4s}", "x", "x"),
+        ("{s:界<4.4s}", "x", "x界界界"),
+        ("{s:界^4.4s}", "x", "x"),
+        ("{s:界^4.4s}", "", ""),
+        ("{s:0>4.4s}", "é0", "00é0"),
+    ],
+)
+def test_named_alignment_counts_unicode_characters(pattern, value, expected):
+    """Width and precision count Python characters, including fill (#179)."""
+    text = pattern.format(s=value)
+    result = parse(pattern, text)
+    matches = findall(pattern, text)
+
+    assert result is not None
+    assert result.named["s"] == expected
+    assert [match.named["s"] for match in matches] == [expected]
+    assert result.field_spans == {"s": (0, len(text))}
+    assert matches[0].field_spans == {"s": matches[0].span}
 
 
 def test_issue40_zero_fill_right_align_width_precision():

@@ -205,6 +205,15 @@ You can combine alignment, width, and precision:
    >>> result.named['value']
    'Hello'
 
+For aligned string fields, width and precision count Unicode code points,
+just like Python's ``len()``. Each fill character counts toward the width.
+
+.. doctest::
+
+   >>> pattern = "{name:界>4.4s}"
+   >>> parse(pattern, pattern.format(name="é")).named["name"]
+   'é'
+
 Integer width and precision (``#82`` / ``parse#107``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -21,14 +21,12 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
         return true;
     }
     if let (Some(prec), Some(align)) = (spec.precision, spec.alignment) {
+        // Python format widths and precision count Unicode code points.
+        let value_len = value.chars().count();
         // When width == precision == captured length and the field is zero-filled
         // right-aligned, leading/trailing '0' cannot be distinguished from content
         // (GitHub issue #40; parse parity).
-        if align == '>'
-            && spec.fill == Some('0')
-            && spec.width == Some(prec)
-            && Some(value.len()) == spec.width
-        {
+        if align == '>' && spec.fill == Some('0') && spec.width == Some(prec) && value_len == prec {
             return true;
         }
 
@@ -39,17 +37,13 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
         // Count leading and trailing fill characters
         let leading_count = value.chars().take_while(|&c| c == fill_ch).count();
         let trailing_count = value.chars().rev().take_while(|&c| c == fill_ch).count();
-        // Avoid underflow: if all chars are fill, content_len is 0
-        let content_len = if leading_count + trailing_count >= value.len() {
-            0
-        } else {
-            value.len() - leading_count - trailing_count
-        };
+        // The two runs overlap when the entire field consists of fill characters.
+        let content_len = value_len.saturating_sub(leading_count + trailing_count);
 
         // Special case: if all chars are fill (content_len == 0), allow it if total length equals width
         if content_len == 0 {
             if let Some(width) = spec.width {
-                if value.len() == width {
+                if value_len == width {
                     return true; // Valid: empty content, all fill, total = width
                 }
             }
@@ -66,7 +60,7 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
                 // Reject if fill char on right (should only be on left), except for a fixed-width
                 // cell where width == precision == len: LTR parsing cannot separate trailing fill
                 // from content the way str.format output would (parse parity; GitHub issue #97).
-                if has_trailing_fill && !(spec.width == Some(prec) && value.len() == prec) {
+                if has_trailing_fill && !(spec.width == Some(prec) && value_len == prec) {
                     return false;
                 }
                 // Reject if content exceeds precision
@@ -76,14 +70,13 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
                 // Reject if width is specified and total width exceeds it
                 // When width is specified with precision, total should not exceed width
                 if let Some(width) = spec.width {
-                    if value.len() > width {
+                    if value_len > width {
                         return false;
                     }
                 } else {
                     // No width specified, but precision is: reject if fill enables extra content
-                    if has_leading_fill && value.len() > prec {
-                        let leading_count = value.chars().take_while(|&c| c == fill_ch).count();
-                        let content_len = value.len() - leading_count;
+                    if has_leading_fill && value_len > prec {
+                        let content_len = value_len - leading_count;
                         if content_len > prec {
                             return false;
                         }
@@ -102,15 +95,13 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
                 }
                 // Reject if width is specified and total width exceeds it
                 if let Some(width) = spec.width {
-                    if value.len() > width {
+                    if value_len > width {
                         return false;
                     }
                 } else {
                     // No width specified, but precision is: reject if fill enables extra content
-                    if has_trailing_fill && value.len() > prec {
-                        let trailing_count =
-                            value.chars().rev().take_while(|&c| c == fill_ch).count();
-                        let content_len = value.len() - trailing_count;
+                    if has_trailing_fill && value_len > prec {
+                        let content_len = value_len - trailing_count;
                         if content_len > prec {
                             return false;
                         }
@@ -124,7 +115,7 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
                 }
                 // Reject if width is specified and total width exceeds it
                 if let Some(width) = spec.width {
-                    if value.len() > width {
+                    if value_len > width {
                         return false;
                     }
                 } else {
@@ -176,7 +167,7 @@ pub(crate) fn trim_string_or_multiline_value<'a>(
         Some('>') => {
             if spec.fill == Some('0')
                 && spec.width == spec.precision
-                && spec.width == Some(value.len())
+                && spec.width == Some(value.chars().count())
             {
                 value
             } else if let Some(fill_ch) = spec.fill {
