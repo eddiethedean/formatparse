@@ -368,6 +368,50 @@ fn test_field_spec_datetime_iso() {
 }
 
 #[test]
+fn test_global_datetime_offset_in_substring() {
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::DateTimeGlobal;
+    let pattern = spec.to_regex_pattern(&HashMap::new(), None, false);
+    let regex = Regex::new(&pattern).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM";
+    for zone in [
+        "+10000", "+100:00", "-0530:45", "-05300", "+1:000", "+10:000",
+    ] {
+        let text = format!("on {stamp} {zone} end");
+        assert_eq!(regex.find(&text).unwrap().unwrap().as_str(), stamp);
+    }
+    for zone in ["+1000", "+100", "-5:30"] {
+        let expected = format!("{stamp} {zone}");
+        let text = format!("on {expected}, end");
+        assert_eq!(regex.find(&text).unwrap().unwrap().as_str(), expected);
+    }
+}
+
+#[test]
+fn test_global_datetime_before_digit_literal() {
+    let (pattern, ..) =
+        crate::parser::pattern::parse_pattern("{dt:tg}42", &HashMap::new(), true, 0).unwrap();
+    let regex = Regex::new(&pattern).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}42");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.name("dt").unwrap().as_str(), stamp);
+}
+
+#[test]
+fn test_global_datetime_before_numeric_field() {
+    let (pattern, ..) =
+        crate::parser::pattern::parse_pattern("{dt:tg}{id:2.2d}", &HashMap::new(), true, 0)
+            .unwrap();
+    let regex = Regex::new(&pattern).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}42");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.name("dt").unwrap().as_str(), stamp);
+    assert_eq!(captures.name("id").unwrap().as_str(), "42");
+}
+
+#[test]
 fn test_field_spec_datetime_strftime() {
     let mut spec = FieldSpec::new();
     spec.field_type = FieldType::DateTimeStrftime;

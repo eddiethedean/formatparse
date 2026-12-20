@@ -1,9 +1,10 @@
 //! Regex patterns for datetime fragment field types.
 
 use super::helpers::strftime_to_regex;
+use super::OffsetBoundary;
 use crate::types::definitions::{FieldSpec, FieldType};
 
-pub(crate) fn pattern(spec: &FieldSpec) -> String {
+pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> String {
     match &spec.field_type {
         FieldType::DateTimeISO => {
             // ISO 8601 format: YYYY-MM-DD, YYYY-MM-DDTHH:MM, YYYY-MM-DDTHH:MM:SS, etc.
@@ -16,7 +17,21 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
         }
         FieldType::DateTimeGlobal => {
             // Global format: 21/11/2011 10:21:36 AM +1000 or 21-Nov-2011 10:21:36 AM +1:00
-            r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-]\d{1,2}:?\d{2,4})?)?".to_string()
+            // A following literal or fixed-width decimal field can consume digits immediately after the offset.
+            // Otherwise reject partial offsets in +10000, +100:00 or +1:00.5.
+            let mut pattern = r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-]\d{1,2}:?[0-5][0-9]".to_string();
+            const END: &str = r"(?![.:]?\d)";
+            match offset_boundary {
+                OffsetBoundary::Strict => pattern.push_str(END),
+                OffsetBoundary::Literal => {}
+                // Integer fields also accept base prefixes. Only a complete decimal
+                // run may bypass the normal offset boundary.
+                OffsetBoundary::Decimal(width) => pattern.push_str(&format!(
+                    r"(?:{END}|(?=[0-9]{{{width}}}(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d){END}))"
+                )),
+            }
+            pattern.push_str(")?)?");
+            pattern
         }
         FieldType::DateTimeUS => {
             // US format: 11/21/2011 10:21:36 AM +1000 or 11-Nov-2011 10:21:36 AM +1000 or Nov-21-2011 10:21:36 AM +1000

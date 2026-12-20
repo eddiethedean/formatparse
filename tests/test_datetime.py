@@ -1,10 +1,10 @@
 """Comprehensive tests for datetime parsing formats"""
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 import pytest
 
-from formatparse import parse, FixedTzOffset
+from formatparse import FixedTzOffset, findall, findall_iter, parse, search
 
 
 def test_iso8601_basic():
@@ -214,14 +214,110 @@ def test_global_with_ampm():
     assert dt.hour == 10
 
 
-def test_global_with_timezone():
-    """Test global format with timezone"""
-    # Global format supports timezone
-    result = parse("{dt:tg}", "20/1/1972 10:21:36 AM +01:00")
+@pytest.mark.parametrize("day", ["20/1/1972", "20-Jan-1972"])
+@pytest.mark.parametrize(
+    "zone, minutes",
+    [
+        ("+1:00", 60),
+        ("-5:30", -330),
+        ("+100", 60),
+        ("+01:00", 60),
+        ("+10:30", 630),
+        ("+1000", 600),
+        ("+5:45", 345),
+        ("-1:59", -119),
+    ],
+)
+def test_global_with_timezone(day, zone, minutes):
+    result = parse("{dt:tg}", f"{day} 10:21:36 AM {zone}")
     assert result is not None
-    dt = result.named["dt"]
-    # Timezone might be parsed or not depending on format
-    assert dt is not None
+    assert result.named["dt"].utcoffset() == timedelta(minutes=minutes)
+
+
+@pytest.mark.parametrize("zone", ["+1:000", "-05300", "+1:99", "+10:99", "-1:60", "+160", "-1060"])
+def test_global_rejects_malformed_offset(zone):
+    assert parse("{:tg}", f"20/1/1972 10:21:36 AM {zone}") is None
+
+
+@pytest.mark.parametrize("api", [search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "zone", ["+10000", "+100:00", "-0530:45", "+1:00.5", "-0530.5", "+1:99", "+10:99", "-1060"]
+)
+def test_global_search_skips_malformed_offset(api, zone):
+    stamp = "20/1/1972 10:21:36 AM"
+    text = f"on {stamp} {zone} end"
+    matches = api("{dt:tg}", text)
+    (result,) = [matches] if api is search else matches
+    start, end = result.spans["dt"]
+    assert text[start:end] == stamp
+    assert result.named["dt"] == datetime(1972, 1, 20, 10, 21, 36)
+
+
+@pytest.mark.parametrize("zone", ["+10000", "+100:00", "+1:00.5", "+1060"])
+def test_global_malformed_offset_stays_in_tail(zone):
+    stamp = "20/1/1972 10:21:36 AM"
+    result = parse("{dt:tg}{tail}", f"{stamp} {zone}")
+    assert result is not None
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"] == datetime(1972, 1, 20, 10, 21, 36)
+    assert result.named["tail"] == f" {zone}"
+
+
+def test_global_offset_before_sentence_period():
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    result = search("{dt:tg}", f"{stamp}. Next")
+    assert result is not None
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+
+
+@pytest.mark.parametrize("zone", ["+01:00", "+100"])
+@pytest.mark.parametrize("literal", ["42", ".5"])
+def test_global_offset_before_literal(zone, literal):
+    stamp = f"20/1/1972 10:21:36 AM {zone}"
+    result = parse("{dt:tg}" + literal, f"{stamp}{literal}")
+    assert result is not None
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("field, digits", [("{id:2.2d}", "42"), ("{id:3.3d}", "123")])
+@pytest.mark.parametrize("suffix", ["", "oz", "xyl", "bar", "O8", "B2"])
+def test_global_offset_before_numeric_field(api, field, digits, suffix):
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    matches = api("{dt:tg}" + field + suffix, stamp + digits + suffix)
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == int(digits)
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "field, text",
+    [
+        ("{id:+1.1d}", "+1060"),
+        ("{id:2.2d}", "+1060xFF"),
+        ("{id:2.2d}", "+01:0042O7"),
+        ("{id:2.2d}", "+01:0042B1"),
+        ("{id:1.1d}", "+1060xF"),
+        ("{id:2.2d}", "+01:00423"),
+        ("{id:2.2d}", "+01:0042.5"),
+        ("{id:2.2d}", "+01:0042e3"),
+    ],
+)
+def test_global_offset_rejects_partial_numeric_field(api, field, text):
+    stamp = "20/1/1972 10:21:36 AM"
+    matches = api("{dt:tg}" + field, f"{stamp} {text}")
+    if api is parse:
+        assert matches is None
+        return
+    # Substring searches can match the date and the start of the hour.
+    for result in [matches] if api is search else matches:
+        if result is not None:
+            assert result.spans["id"][1] <= len(stamp)
 
 
 def test_time_only_basic():

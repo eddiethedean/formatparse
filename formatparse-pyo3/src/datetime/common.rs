@@ -11,7 +11,7 @@ pub(crate) static RE_TZ_COLON: Lazy<Regex> =
 pub(crate) static RE_TZ_4DIGIT: Lazy<Regex> = Lazy::new(|| Regex::new(r"([+-])(\d{4})").unwrap());
 
 pub(crate) static RE_TZ_IN_STRING: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\s+([+-]\d{2}:?\d{2})$").unwrap());
+    Lazy::new(|| Regex::new(r"\s+([+-]\d{1,2}:?[0-5][0-9])$").unwrap());
 
 pub(crate) static RE_TZ_IN_STRING_EXTENDED: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\s+([+-]\d{2}:?\d{2,4})$").unwrap());

@@ -2,6 +2,7 @@
 
 use crate::error::FormatParseError;
 use crate::types::definitions::{FieldSpec, FieldType};
+use crate::types::regex::OffsetBoundary;
 use regex;
 use std::collections::HashMap;
 
@@ -252,6 +253,7 @@ pub fn parse_pattern(
 
                 // Check if the next field (if any) is empty {} (non-greedy)
                 // This affects width-only string patterns: exact when followed by {}, greedy otherwise
+                let mut offset_boundary = OffsetBoundary::Strict;
                 let mut peek_chars = chars.clone();
                 let next_field_is_greedy = loop {
                     // Skip whitespace and consume the expected closing '}'
@@ -285,6 +287,12 @@ pub fn parse_pattern(
                         if peek_chars.peek() == Some(&'{') {
                             peek_chars.next();
                             continue; // Escaped brace, continue
+                        }
+                        if matches!(spec.field_type, FieldType::DateTimeGlobal) {
+                            let (next, _) = parse_field(&mut peek_chars.clone(), nesting_depth)?;
+                            if let Some(width) = next.fixed_decimal_width() {
+                                offset_boundary = OffsetBoundary::Decimal(width);
+                            }
                         }
                         // Found a field - check if it's empty {} or has precision
                         if peek_chars.peek() == Some(&'}') {
@@ -328,10 +336,15 @@ pub fn parse_pattern(
                 let allow_empty_delimited = allow_empty_delimited_default_string
                     && spec.is_default_unconstrained_string()
                     && (had_leading_literal || has_trailing_literal);
-                let pattern = spec.to_regex_pattern(
+                let pattern = spec.to_regex_pattern_with_context(
                     custom_patterns,
                     next_field_is_greedy,
                     allow_empty_delimited,
+                    if has_trailing_literal {
+                        OffsetBoundary::Literal
+                    } else {
+                        offset_boundary
+                    },
                 );
                 let la_raw = spec.regex_lookahead.as_deref().unwrap_or("");
                 let (lb_prefix, body, la_emit) =

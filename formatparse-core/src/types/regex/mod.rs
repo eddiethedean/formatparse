@@ -13,7 +13,24 @@ pub use helpers::strftime_to_regex;
 use crate::types::definitions::{FieldSpec, FieldType};
 use std::collections::HashMap;
 
+pub(crate) enum OffsetBoundary {
+    Strict,
+    Literal,
+    Decimal(usize),
+}
+
 impl FieldSpec {
+    pub(crate) fn fixed_decimal_width(&self) -> Option<usize> {
+        let width = self.width?;
+        (matches!(self.field_type, FieldType::Integer)
+            && matches!(self.original_type_char, Some('d' | 'i'))
+            && self.sign.is_none()
+            && self.alignment != Some('=')
+            && width > 0
+            && self.precision == Some(width))
+        .then_some(width)
+    }
+
     /// `allow_empty_delimited`: for default unconstrained string fields only (no width,
     /// precision, alignment), use `.*?` instead of `.+?` so an empty capture is allowed when
     /// the field is delimited by pattern literals (formatparse#83 / parse#136 remainder).
@@ -22,6 +39,21 @@ impl FieldSpec {
         custom_patterns: &HashMap<String, String>,
         next_field_is_greedy: Option<bool>,
         allow_empty_delimited: bool,
+    ) -> String {
+        self.to_regex_pattern_with_context(
+            custom_patterns,
+            next_field_is_greedy,
+            allow_empty_delimited,
+            OffsetBoundary::Strict,
+        )
+    }
+
+    pub(crate) fn to_regex_pattern_with_context(
+        &self,
+        custom_patterns: &HashMap<String, String>,
+        next_field_is_greedy: Option<bool>,
+        allow_empty_delimited: bool,
+        offset_boundary: OffsetBoundary,
     ) -> String {
         match &self.field_type {
             FieldType::String | FieldType::Multiline | FieldType::IndentBlock => {
@@ -46,7 +78,7 @@ impl FieldSpec {
             | FieldType::DateTimeHTTP
             | FieldType::DateTimeTime
             | FieldType::DateTimeSystem
-            | FieldType::DateTimeStrftime => datetime_fragment::pattern(self),
+            | FieldType::DateTimeStrftime => datetime_fragment::pattern(self, offset_boundary),
             FieldType::BracedContent
             | FieldType::Nested
             | FieldType::Boolean
