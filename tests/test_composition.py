@@ -146,3 +146,54 @@ def test_composed_type_offset_context_preserves_child_custom_types():
     assert event.named["dt"].utcoffset() == timedelta(hours=1)
     assert result.named["id"] == 42
     assert result.named["tail"] == "END"
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+def test_composed_type_uses_its_own_cached_offset_boundary(api):
+    child = compile("{dt:tg}")
+    plain = with_pattern(child.regex_subpattern, child.regex_capturing_group_count)(
+        lambda text: child.parse(text)
+    )
+    # Each API gets a distinct parser, warmed by a regex-only converter.
+    prefix = f"{api.__name__} "
+    pattern = prefix + "{stamp:Event}{id:2.2d}"
+    stamp = prefix + "20/1/1972 10:21:36 AM +01:00"
+    assert (
+        compile(pattern, extra_types={"Event": plain}).parse(stamp + " 42") is not None
+    )
+
+    matches = api(pattern, stamp + "42", extra_types={"Event": composed_type(child)})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.named["stamp"].named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == 42
+
+    # A warm composed entry must not change the regex of the plain converter either.
+    cached_plain = compile(pattern, extra_types={"Event": plain})
+    fresh_plain = compile(
+        pattern.replace(":Event", ":PlainEvent"), extra_types={"PlainEvent": plain}
+    )
+    assert cached_plain.regex_subpattern == fresh_plain.regex_subpattern
+
+
+def test_composed_type_cache_distinguishes_child_sources_with_equal_regexes():
+    leaf = compile("{dt:tg}")
+    plain = with_pattern(leaf.regex_subpattern, leaf.regex_capturing_group_count)(
+        lambda text: leaf.parse(text)
+    )
+    plain_child = compile("{stamp:Leaf}", extra_types={"Leaf": plain})
+    composed_child = compile("{stamp:Leaf}", extra_types={"Leaf": composed_type(leaf)})
+    assert plain_child.regex_subpattern == composed_child.regex_subpattern
+
+    pattern = "{event:Event}{id:2.2d}"
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    warm = compile(pattern, extra_types={"Event": composed_type(plain_child)})
+    assert warm.parse(stamp + " 42") is not None
+    result = parse(
+        pattern, stamp + "42", extra_types={"Event": composed_type(composed_child)}
+    )
+    assert result is not None
+    assert result.named["event"].named["stamp"].named["dt"].utcoffset() == timedelta(
+        hours=1
+    )
+    assert result.named["id"] == 42

@@ -1,4 +1,5 @@
 use crate::parser::matching::FieldCaptureSlices;
+use crate::pattern_cache::{extract_extra_types_identity, ExtraTypeIdentity};
 use crate::result::ParseResult;
 use fancy_regex::Regex;
 use formatparse_core::count_capturing_groups;
@@ -66,20 +67,27 @@ pub struct FormatParser {
 
 impl FormatParser {
     /// Returns true when this parser matches a cache lookup: same normalized pattern and
-    /// the same `extra_types` fingerprint as [`crate::extract_extra_types_identity`].
+    /// the same `extra_types` fingerprint as [`extract_extra_types_identity`].
     /// Used after an LRU hit on the hash key to rule out collisions.
     pub(crate) fn matches_pattern_cache_request(
         &self,
         py: Python<'_>,
         normalized_pattern: &str,
-        extra_types: &Option<HashMap<String, Py<PyAny>>>,
+        identity: &[ExtraTypeIdentity],
     ) -> bool {
         if self.pattern != normalized_pattern {
             return false;
         }
-        let requested = crate::extract_extra_types_identity(py, extra_types);
-        let stored = crate::extract_extra_types_identity(py, &self.stored_extra_types);
-        requested == stored
+        identity == extract_extra_types_identity(py, &self.stored_extra_types, Some(&self.source))
+    }
+
+    pub(crate) fn composition_source(
+        converter: &Bound<'_, PyAny>,
+        regex: &str,
+    ) -> Option<Arc<ComposedPattern>> {
+        let parser = converter.getattr("_formatparse_composed_parser").ok()?;
+        let child = parser.extract::<PyRef<'_, Self>>().ok()?;
+        (child.regex_str == regex).then(|| Arc::clone(&child.source))
     }
 
     pub fn new(pattern: &str) -> PyResult<Self> {
@@ -102,15 +110,10 @@ impl FormatParser {
                     let converter_ref = converter_obj.bind(py);
                     if let Ok(pattern_attr) = converter_ref.getattr("pattern") {
                         if let Ok(pattern_str) = pattern_attr.extract::<String>() {
-                            if let Ok(child) = converter_ref
-                                .getattr("_formatparse_composed_parser")
-                                .and_then(|child| Ok(child.extract::<PyRef<'_, FormatParser>>()?))
+                            if let Some(child) =
+                                Self::composition_source(converter_ref, &pattern_str)
                             {
-                                if child.regex_str == pattern_str {
-                                    source
-                                        .composed_types
-                                        .insert(name.clone(), Arc::clone(&child.source));
-                                }
+                                source.composed_types.insert(name.clone(), child);
                             }
                             source.custom_patterns.insert(name.clone(), pattern_str);
                         }

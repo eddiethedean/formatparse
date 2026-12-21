@@ -33,11 +33,19 @@ fn numeric_sign(sign: Option<char>) -> &'static str {
     }
 }
 
+/// With `=` alignment, padding goes between the optional sign and the digits.
+fn integer_padding(spec: &FieldSpec) -> String {
+    match (spec.alignment, spec.fill) {
+        (Some('='), Some(fill)) => format!("{}*", regex::escape(&fill.to_string())),
+        _ => String::new(),
+    }
+}
+
 /// Provide the bounded integer forms that can follow an offset.
 pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixField> {
     let (lower, upper) = int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)
         .or_else(|| spec.width.filter(|_| spec.zero_pad).map(|width| (1, width)))?;
-    if lower == 0 || lower > upper || spec.alignment == Some('=') {
+    if lower == 0 || lower > upper {
         return None;
     }
     let digit = match (spec.zero_pad, spec.original_type_char) {
@@ -46,6 +54,7 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
         (false, Some('b')) => BINARY_DIGIT,
         _ => DECIMAL_DIGIT,
     };
+    let padding = integer_padding(spec);
     let digits = format!("{digit}{{{lower},{upper}}}");
     let after_complete_offset = (!spec.zero_pad || spec.sign.is_some()).then(|| {
         let body = if spec.zero_pad {
@@ -53,11 +62,11 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
         } else {
             bounded_integer_body(spec.original_type_char, lower, upper)
         };
-        format!("{}{body}", numeric_sign(spec.sign))
+        format!("{}{padding}{body}", numeric_sign(spec.sign))
     });
     Some(OffsetSuffixField {
         // A sign specifier needs the full grammar after a complete offset.
-        bare: spec.sign.is_none().then_some(digits),
+        bare: spec.sign.is_none().then(|| format!("{padding}{digits}")),
         after_complete_offset,
     })
 }
@@ -66,18 +75,7 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::Integer => {
             let sign = numeric_sign(spec.sign);
-
-            // Handle fill character with alignment (e.g., {:x=5d})
-            // For '=' alignment, fill goes between sign and digits
-            // Pattern should match: [sign][fill*][digits]
-            let (fill_prefix, fill_suffix) =
-                if let (Some(fill_ch), Some('=')) = (spec.fill, spec.alignment) {
-                    // For '=' alignment with fill, match fill characters between sign and number
-                    let fill_escaped = regex::escape(&fill_ch.to_string());
-                    (format!("{}*", fill_escaped), String::new())
-                } else {
-                    (String::new(), String::new())
-                };
+            let padding = integer_padding(spec);
 
             let width_precision =
                 int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad);
@@ -85,48 +83,38 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
             let base_pattern = if spec.zero_pad {
                 if let Some((lo, hi)) = width_precision {
                     // Both width and precision: bounded digit count (formatparse#82 / parse#107).
-                    format!(
-                        "{}{}{}{DECIMAL_DIGIT}{{{},{}}}",
-                        sign, fill_prefix, fill_suffix, lo, hi
-                    )
+                    format!("{sign}{padding}{DECIMAL_DIGIT}{{{lo},{hi}}}")
                 } else if let Some(width) = spec.width {
                     // Zero-padded: if width is specified, match 1 to width digits
                     // This allows unpadded values (e.g., '9' for {c:02d}) but rejects values exceeding width
-                    format!("{}{}{}[0-9]{{1,{}}}", sign, fill_prefix, fill_suffix, width)
+                    format!("{sign}{padding}{DECIMAL_DIGIT}{{1,{width}}}")
                 } else {
-                    format!("{}{}{}[0-9]+", sign, fill_prefix, fill_suffix)
+                    format!("{sign}{padding}{DECIMAL_DIGIT}+")
                 }
             } else if let Some((lo, hi)) = width_precision {
                 let digits = bounded_integer_body(spec.original_type_char, lo, hi);
-                format!("{sign}{fill_prefix}{fill_suffix}{digits}")
+                format!("{sign}{padding}{digits}")
             } else {
                 // Check original type to determine what digits to match
                 match spec.original_type_char {
                     Some('x') | Some('X') => {
                         // Hex: match hex digits with or without 0x prefix
-                        format!(
-                            "{}{}{}(?:0[xX][0-9a-fA-F]+|[0-9a-fA-F]+)",
-                            sign, fill_prefix, fill_suffix
-                        )
+                        format!("{sign}{padding}(?:0[xX]{HEX_DIGIT}+|{HEX_DIGIT}+)")
                     }
                     Some('o') => {
                         // Octal: match octal digits with or without 0o prefix
-                        format!(
-                            "{}{}{}(?:0[oO][0-7]+|[0-7]+)",
-                            sign, fill_prefix, fill_suffix
-                        )
+                        format!("{sign}{padding}(?:0[oO]{OCTAL_DIGIT}+|{OCTAL_DIGIT}+)")
                     }
                     Some('b') => {
                         // Binary: match binary digits with or without 0b prefix
-                        format!("{}{}{}(?:0[bB][01]+|[01]+)", sign, fill_prefix, fill_suffix)
+                        format!("{sign}{padding}(?:0[bB]{BINARY_DIGIT}+|{BINARY_DIGIT}+)")
                     }
                     _ => {
                         // Decimal: optional leading whitespace before digits (parse#133 / #81)
                         // so values like "    0" match like str.format padding, without widening
                         // the 0x/0o/0b branches.
                         format!(
-                            "{}{}{}(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|[ \\t]*[0-9]+)",
-                            sign, fill_prefix, fill_suffix
+                            r"{sign}{padding}(?:0[xX]{HEX_DIGIT}+|0[oO]{OCTAL_DIGIT}+|0[bB]{BINARY_DIGIT}+|[ \t]*{DECIMAL_DIGIT}+)"
                         )
                     }
                 }
