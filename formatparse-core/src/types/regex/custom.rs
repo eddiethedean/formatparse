@@ -18,12 +18,11 @@ pub(crate) fn pattern(spec: &FieldSpec, custom_patterns: &HashMap<String, String
             "true|false|True|False|TRUE|FALSE|1|0|yes|no|Yes|No|YES|NO|on|off|On|Off|ON|OFF"
                 .to_string()
         }
-        FieldType::Custom(name) => {
-            custom_patterns
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| r"\S+".to_string()) // Default to non-whitespace for custom types without patterns
-        }
+        FieldType::Custom(name) => spec
+            .nested_regex_body
+            .clone()
+            .or_else(|| custom_patterns.get(name).cloned())
+            .unwrap_or_else(|| r"\S+".to_string()),
         _ => unreachable!("pattern() called with wrong field type"),
     }
 }

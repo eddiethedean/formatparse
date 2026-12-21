@@ -70,6 +70,10 @@ class ComposedType:
         self.pattern = parser.regex_subpattern
         self.regex_group_count = parser.regex_capturing_group_count
 
+    @property
+    def _formatparse_composed_parser(self) -> FormatParser:
+        return self._parser
+
     def __call__(self, text: str) -> ParseResult:
         result = self._parser.parse(text)
         if result is None:

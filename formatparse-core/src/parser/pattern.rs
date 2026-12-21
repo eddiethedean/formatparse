@@ -5,6 +5,7 @@ use crate::types::definitions::{FieldSpec, FieldType};
 use crate::types::regex::{OffsetBoundary, OffsetSuffixField};
 use regex;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Maximum recursive depth when compiling nested format patterns (GitHub issue #12).
 pub const MAX_NESTED_FORMAT_DEPTH: usize = 10;
@@ -24,6 +25,40 @@ pub type ParsedPatternParts = (
     HashMap<String, String>,
     bool,
 );
+
+/// Format and custom types belonging to a compiled parser used for composition.
+#[derive(Default)]
+pub struct ComposedPattern {
+    pub format: String,
+    pub custom_patterns: HashMap<String, String>,
+    pub composed_types: HashMap<String, Arc<ComposedPattern>>,
+}
+
+impl ComposedPattern {
+    pub fn compile(
+        &self,
+        allow_empty_delimited_default_string: bool,
+    ) -> Result<ParsedPatternParts, FormatParseError> {
+        parse_pattern_with_boundary(
+            &self.format,
+            &self.custom_patterns,
+            &self.composed_types,
+            allow_empty_delimited_default_string,
+            0,
+            &OffsetBoundary::Strict,
+        )
+    }
+}
+
+fn composed_child<'a>(
+    spec: &FieldSpec,
+    composed_types: &'a HashMap<String, Arc<ComposedPattern>>,
+) -> Option<&'a ComposedPattern> {
+    match &spec.field_type {
+        FieldType::Custom(name) => composed_types.get(name).map(Arc::as_ref),
+        _ => None,
+    }
+}
 
 /// True when `s` contains at least one non-whitespace character (trim is non-empty).
 fn literal_delimits_empty_field(s: &str) -> bool {
@@ -162,10 +197,11 @@ enum OffsetSuffixEnd {
     Other,
 }
 
-/// Walk adjacent fixed-width fields through the same nested formats used for matching.
+/// Walk adjacent bounded fields through nested or composed formats.
 fn collect_offset_suffix(
     mut chars: std::iter::Peekable<std::str::Chars>,
     nesting_depth: usize,
+    composed_types: &HashMap<String, Arc<ComposedPattern>>,
     fields: &mut Vec<OffsetSuffixField>,
 ) -> Result<OffsetSuffixEnd, FormatParseError> {
     loop {
@@ -183,15 +219,28 @@ fn collect_offset_suffix(
         if chars.next() != Some('}') {
             return Ok(OffsetSuffixEnd::Other);
         }
-        if let Some(inner) = next.nested_subpattern.as_deref() {
-            let end = collect_offset_suffix(inner.chars().peekable(), nesting_depth + 1, fields)?;
-            if !matches!(end, OffsetSuffixEnd::End) {
-                return Ok(end);
-            }
-        } else if let Some(field) = next.fixed_width_offset_suffix() {
+        let end = if let Some(child) = composed_child(&next, composed_types) {
+            collect_offset_suffix(
+                child.format.chars().peekable(),
+                0,
+                &child.composed_types,
+                fields,
+            )?
+        } else if let Some(inner) = next.nested_subpattern.as_deref() {
+            collect_offset_suffix(
+                inner.chars().peekable(),
+                nesting_depth + 1,
+                composed_types,
+                fields,
+            )?
+        } else if let Some(field) = next.bounded_offset_suffix() {
             fields.push(field);
+            OffsetSuffixEnd::End
         } else {
             return Ok(OffsetSuffixEnd::Other);
+        };
+        if !matches!(end, OffsetSuffixEnd::End) {
+            return Ok(end);
         }
     }
 }
@@ -199,20 +248,21 @@ fn collect_offset_suffix(
 fn global_offset_boundary(
     mut chars: std::iter::Peekable<std::str::Chars>,
     nesting_depth: usize,
+    composed_types: &HashMap<String, Arc<ComposedPattern>>,
     enclosing_boundary: &OffsetBoundary,
 ) -> Result<OffsetBoundary, FormatParseError> {
     if chars.next() != Some('}') {
         return Ok(OffsetBoundary::Strict);
     }
     let mut fields = Vec::new();
-    let literal = match collect_offset_suffix(chars, nesting_depth, &mut fields)? {
+    let literal = match collect_offset_suffix(chars, nesting_depth, composed_types, &mut fields)? {
         OffsetSuffixEnd::Literal(literal) => Some(literal),
         OffsetSuffixEnd::Other => None,
         OffsetSuffixEnd::End if fields.is_empty() => return Ok(enclosing_boundary.clone()),
         OffsetSuffixEnd::End => match enclosing_boundary {
             OffsetBoundary::Strict => None,
             OffsetBoundary::Literal(literal) => Some(literal.clone()),
-            OffsetBoundary::FixedWidth {
+            OffsetBoundary::BoundedFields {
                 fields: outer,
                 literal,
             } => {
@@ -224,7 +274,7 @@ fn global_offset_boundary(
     Ok(match (fields.is_empty(), literal) {
         (true, Some(literal)) => OffsetBoundary::Literal(literal),
         (true, None) => OffsetBoundary::Strict,
-        (false, literal) => OffsetBoundary::FixedWidth { fields, literal },
+        (false, literal) => OffsetBoundary::BoundedFields { fields, literal },
     })
 }
 
@@ -240,6 +290,7 @@ pub fn parse_pattern(
     parse_pattern_with_boundary(
         pattern,
         custom_patterns,
+        &HashMap::new(),
         allow_empty_delimited_default_string,
         nesting_depth,
         &OffsetBoundary::Strict,
@@ -249,6 +300,7 @@ pub fn parse_pattern(
 fn parse_pattern_with_boundary(
     pattern: &str,
     custom_patterns: &HashMap<String, String>,
+    composed_types: &HashMap<String, Arc<ComposedPattern>>,
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
     enclosing_boundary: &OffsetBoundary,
@@ -300,16 +352,37 @@ fn parse_pattern_with_boundary(
 
                 // Parse field specification
                 let (mut spec, name) = parse_field(&mut chars, nesting_depth)?;
-                let offset_boundary = if matches!(
-                    spec.field_type,
-                    FieldType::DateTimeGlobal | FieldType::Nested
-                ) {
-                    global_offset_boundary(chars.clone(), nesting_depth, enclosing_boundary)?
+                let child = composed_child(&spec, composed_types);
+                let offset_boundary = if child.is_some()
+                    || matches!(
+                        spec.field_type,
+                        FieldType::DateTimeGlobal | FieldType::Nested
+                    ) {
+                    global_offset_boundary(
+                        chars.clone(),
+                        nesting_depth,
+                        composed_types,
+                        enclosing_boundary,
+                    )?
                 } else {
                     OffsetBoundary::Strict
                 };
 
-                if matches!(spec.field_type, FieldType::Nested) {
+                spec.nested_regex_body = if let Some(child) =
+                    child.filter(|_| !matches!(offset_boundary, OffsetBoundary::Strict))
+                {
+                    Some(
+                        parse_pattern_with_boundary(
+                            &child.format,
+                            &child.custom_patterns,
+                            &child.composed_types,
+                            true,
+                            0,
+                            &offset_boundary,
+                        )?
+                        .1,
+                    )
+                } else if matches!(spec.field_type, FieldType::Nested) {
                     if nesting_depth >= MAX_NESTED_FORMAT_DEPTH {
                         return Err(FormatParseError::PatternError(
                             "Nested format patterns exceed max depth (10)".to_string(),
@@ -323,13 +396,15 @@ fn parse_pattern_with_boundary(
                     let (inner_anchored, _, _, _, _, _, _) = parse_pattern_with_boundary(
                         inner,
                         custom_patterns,
+                        composed_types,
                         allow_empty_delimited_default_string,
                         nesting_depth + 1,
                         &offset_boundary,
                     )?;
-                    spec.nested_regex_body = Some(strip_regex_anchors(&inner_anchored));
-                }
-
+                    Some(strip_regex_anchors(&inner_anchored))
+                } else {
+                    None
+                };
                 if !spec.is_default_unconstrained_string() {
                     allows_empty_default_string_match = false;
                 }

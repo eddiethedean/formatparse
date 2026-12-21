@@ -299,6 +299,11 @@ def test_global_offset_before_numeric_field(api, field, digits, suffix):
     "suffix_pattern, suffix, expected",
     [
         ("{id:2.2d}{seq:2.2d}", "4243", {"id": 42, "seq": 43}),
+        ("{id:2.3d}", "42", {"id": 42}),
+        ("{id:2.3d}", "427", {"id": 427}),
+        ("{id:02d}", "42", {"id": 42}),
+        ("{id:+2.2d}", "42", {"id": 42}),
+        ("{id:+2.2d}", "+42", {"id": 42}),
         ("{id:2.2d}{seq:2.2d}", "42+43", {"id": 42, "seq": 43}),
         ("{id:2.2d}7", "427", {"id": 42}),
         ("{id:2.2d}e3", "42e3", {"id": 42}),

@@ -15,32 +15,32 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 pub(crate) struct OffsetSuffixField {
-    bare: String,
-    with_radix_prefix: Option<String>,
+    bare: Option<String>,
+    after_complete_offset: Option<String>,
 }
 
 #[derive(Clone)]
 pub(crate) enum OffsetBoundary {
     Strict,
     Literal(String),
-    FixedWidth {
+    BoundedFields {
         fields: Vec<OffsetSuffixField>,
         literal: Option<String>,
     },
 }
 
 impl FieldSpec {
-    /// A fixed-width field body that can begin inside a digit run following an offset.
-    pub(crate) fn fixed_width_offset_suffix(&self) -> Option<OffsetSuffixField> {
+    /// A bounded field body that can begin inside a digit run following an offset.
+    pub(crate) fn bounded_offset_suffix(&self) -> Option<OffsetSuffixField> {
         match self.field_type {
             FieldType::String => {
                 let width = self.precision.filter(|&width| width > 0)?;
                 (self.alignment.is_none() || self.width == Some(width)).then(|| OffsetSuffixField {
-                    bare: string::pattern(self, None, false),
-                    with_radix_prefix: None,
+                    bare: Some(string::pattern(self, None, false)),
+                    after_complete_offset: None,
                 })
             }
-            FieldType::Integer => numeric::fixed_width_offset_suffix(self),
+            FieldType::Integer => numeric::bounded_offset_suffix(self),
             _ => None,
         }
     }

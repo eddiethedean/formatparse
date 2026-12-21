@@ -1,5 +1,8 @@
 """Composition MVP: embed compiled parsers via extra_types (GitHub issue #7)."""
 
+import pickle
+from datetime import timedelta
+
 import pytest
 
 from formatparse import (
@@ -8,7 +11,10 @@ from formatparse import (
     compile,
     composed_type,
     findall,
+    findall_iter,
+    parse,
     search,
+    with_pattern,
 )
 
 
@@ -89,3 +95,54 @@ def test_composed_type_via_findall():
     assert results[1].named["level"] == "WARN"
     assert results[0].named["ts"].named["month"] == 1
     assert results[1].named["ts"].named["month"] == 2
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("compose_datetime", [True, False])
+@pytest.mark.parametrize("restored", [False, True])
+def test_composed_type_at_global_offset_boundary(api, compose_datetime, restored):
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "42"
+    if compose_datetime:
+        pattern = "{event:Child}{id:2.3d}"
+        child = compile("{dt:tg}")
+    else:
+        pattern = "{dt:tg}{code:Child}"
+        child = compile("{id:+2.2d}")
+
+    if restored:
+        child = pickle.loads(pickle.dumps(child))
+    matches = api(pattern, text, extra_types={"Child": composed_type(child)})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    if compose_datetime:
+        datetime_fields = result.named["event"]
+        number_fields = result
+    else:
+        datetime_fields = result
+        number_fields = result.named["code"]
+    assert datetime_fields.named["dt"].utcoffset() == timedelta(hours=1)
+    assert number_fields.named["id"] == 42
+
+
+def test_composed_type_offset_context_preserves_child_custom_types():
+    inner = compile(
+        "{label:Code} {dt:tg}",
+        extra_types={"Code": with_pattern(r"[A-Z]+")(lambda text: text.lower())},
+    )
+    child = compile("{inner:Child}", extra_types={"Child": composed_type(inner)})
+    parser = compile(
+        "{event:Child}{id:2.2d} {tail:Code}",
+        extra_types={
+            "Child": composed_type(child),
+            "Code": with_pattern(r"[a-z]+")(lambda text: text.upper()),
+        },
+    )
+    result = parser.parse("LOG 20/1/1972 10:21:36 AM +01:0042 end")
+    assert result is not None
+    event = result.named["event"].named["inner"]
+    assert event.named["label"] == "log"
+    assert event.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == 42
+    assert result.named["tail"] == "END"

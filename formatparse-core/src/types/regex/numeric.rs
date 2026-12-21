@@ -24,10 +24,20 @@ fn bounded_integer_body(type_char: Option<char>, lo: usize, hi: usize) -> String
     }
 }
 
-/// Provide the bare and radix-prefixed forms of a bounded integer after an offset.
-pub(super) fn fixed_width_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixField> {
-    let (lower, upper) = int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)?;
-    if lower == 0 || lower != upper || spec.sign.is_some() || spec.alignment == Some('=') {
+fn numeric_sign(sign: Option<char>) -> &'static str {
+    match sign {
+        Some('+') => r"\+?",
+        Some('-') => "-?",
+        Some(' ') => "[- ]?",
+        _ => r"[+-]?",
+    }
+}
+
+/// Provide the bounded integer forms that can follow an offset.
+pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixField> {
+    let (lower, upper) = int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)
+        .or_else(|| spec.width.filter(|_| spec.zero_pad).map(|width| (1, width)))?;
+    if lower == 0 || lower > upper || spec.alignment == Some('=') {
         return None;
     }
     let digit = match (spec.zero_pad, spec.original_type_char) {
@@ -36,26 +46,26 @@ pub(super) fn fixed_width_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffix
         (false, Some('b')) => BINARY_DIGIT,
         _ => DECIMAL_DIGIT,
     };
+    let digits = format!("{digit}{{{lower},{upper}}}");
+    let after_complete_offset = (!spec.zero_pad || spec.sign.is_some()).then(|| {
+        let body = if spec.zero_pad {
+            digits.clone()
+        } else {
+            bounded_integer_body(spec.original_type_char, lower, upper)
+        };
+        format!("{}{body}", numeric_sign(spec.sign))
+    });
     Some(OffsetSuffixField {
-        bare: format!("{digit}{{{lower}}}"),
-        with_radix_prefix: (!spec.zero_pad)
-            .then(|| bounded_integer_body(spec.original_type_char, lower, upper)),
+        // A sign specifier needs the full grammar after a complete offset.
+        bare: spec.sign.is_none().then_some(digits),
+        after_complete_offset,
     })
 }
 
 pub(crate) fn pattern(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::Integer => {
-            let sign = spec
-                .sign
-                .as_ref()
-                .map(|s| match s {
-                    '+' => r"\+?",
-                    '-' => "-?",
-                    ' ' => r"[- ]?",
-                    _ => r"[+-]?", // Default: allow optional + or -
-                })
-                .unwrap_or(r"[+-]?"); // Default: allow optional + or -
+            let sign = numeric_sign(spec.sign);
 
             // Handle fill character with alignment (e.g., {:x=5d})
             // For '=' alignment, fill goes between sign and digits

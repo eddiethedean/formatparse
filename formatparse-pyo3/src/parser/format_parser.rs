@@ -2,6 +2,7 @@ use crate::parser::matching::FieldCaptureSlices;
 use crate::result::ParseResult;
 use fancy_regex::Regex;
 use formatparse_core::count_capturing_groups;
+use formatparse_core::parser::pattern::ComposedPattern;
 use formatparse_core::parser::MAX_FIELDS;
 use formatparse_core::{FieldSpec, FieldType};
 use pyo3::exceptions::PyValueError;
@@ -50,6 +51,7 @@ pub struct FormatParser {
     // Note: This field is actually used in __getstate__, format getter, and accessed from Python.
     // The dead_code warning is a false positive - the compiler doesn't recognize PyO3 getter usage.
     pub pattern: String,
+    pub(crate) source: Arc<ComposedPattern>,
     pub(crate) regex: Regex,
     pub(crate) regex_str: String, // Store the regex string for _expression property
     pub(crate) regex_case_insensitive: Option<Regex>,
@@ -89,21 +91,34 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Self> {
         let pattern_owned = crate::pattern_normalize::prepare_compiled_pattern(pattern)?;
-        let custom_patterns = Python::attach(|py| -> PyResult<HashMap<String, String>> {
-            let mut patterns = HashMap::new();
+        let source = Python::attach(|py| {
+            let mut source = ComposedPattern {
+                format: pattern_owned.clone(),
+                ..ComposedPattern::default()
+            };
             if let Some(ref extra_types_map) = extra_types {
                 for (name, converter_obj) in extra_types_map {
                     // Try to get the pattern attribute from the converter function
                     let converter_ref = converter_obj.bind(py);
                     if let Ok(pattern_attr) = converter_ref.getattr("pattern") {
                         if let Ok(pattern_str) = pattern_attr.extract::<String>() {
-                            patterns.insert(name.clone(), pattern_str);
+                            if let Ok(child) = converter_ref
+                                .getattr("_formatparse_composed_parser")
+                                .and_then(|child| Ok(child.extract::<PyRef<'_, FormatParser>>()?))
+                            {
+                                if child.regex_str == pattern_str {
+                                    source
+                                        .composed_types
+                                        .insert(name.clone(), Arc::clone(&child.source));
+                                }
+                            }
+                            source.custom_patterns.insert(name.clone(), pattern_str);
                         }
                     }
                 }
             }
-            Ok(patterns)
-        })?;
+            Arc::new(source)
+        });
 
         let (
             regex_str_with_anchors,
@@ -113,23 +128,14 @@ impl FormatParser {
             normalized_names,
             name_mapping,
             allows_empty_default_string_match,
-        ) = formatparse_core::parser::pattern::parse_pattern(
-            &pattern_owned,
-            &custom_patterns,
-            true,
-            0,
-        )
-        .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
+        ) = source
+            .compile(true)
+            .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Search/findall use a separate compile path without "empty delimited" `.*?` groups so
         // unanchored matching does not stop early (e.g. `{}, {}` on "Hello, World").
-        let (regex_str_search_anchored, _, _, _, _, _, _) =
-            formatparse_core::parser::pattern::parse_pattern(
-                &pattern_owned,
-                &custom_patterns,
-                false,
-                0,
-            )
+        let (regex_str_search_anchored, _, _, _, _, _, _) = source
+            .compile(false)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Validate field count
@@ -220,6 +226,7 @@ impl FormatParser {
         let field_count = field_specs.len();
         Ok(Self {
             pattern: pattern_owned,
+            source,
             regex,
             regex_str,
             regex_case_insensitive,
@@ -384,6 +391,7 @@ impl Clone for FormatParser {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             pattern: self.pattern.clone(),
+            source: Arc::clone(&self.source),
             regex: self.regex.clone(),
             regex_str: self.regex_str.clone(),
             regex_case_insensitive: self.regex_case_insensitive.clone(),
