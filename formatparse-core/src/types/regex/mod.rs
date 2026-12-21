@@ -13,25 +13,34 @@ pub use helpers::strftime_to_regex;
 use crate::types::definitions::{FieldSpec, FieldType};
 use std::collections::HashMap;
 
+#[derive(Clone)]
+pub(crate) struct OffsetSuffixField {
+    bare: String,
+    with_radix_prefix: Option<String>,
+}
+
+#[derive(Clone)]
 pub(crate) enum OffsetBoundary {
     Strict,
-    Literal,
+    Literal(String),
     FixedWidth {
-        fields: Vec<String>,
+        fields: Vec<OffsetSuffixField>,
         literal: Option<String>,
     },
 }
 
 impl FieldSpec {
     /// A fixed-width field body that can begin inside a digit run following an offset.
-    pub(crate) fn fixed_width_offset_suffix(&self) -> Option<String> {
+    pub(crate) fn fixed_width_offset_suffix(&self) -> Option<OffsetSuffixField> {
         match self.field_type {
             FieldType::String => {
                 let width = self.precision.filter(|&width| width > 0)?;
-                (self.alignment.is_none() || self.width == Some(width))
-                    .then(|| string::pattern(self, None, false))
+                (self.alignment.is_none() || self.width == Some(width)).then(|| OffsetSuffixField {
+                    bare: string::pattern(self, None, false),
+                    with_radix_prefix: None,
+                })
             }
-            FieldType::Integer => numeric::unprefixed_fixed_width_pattern(self),
+            FieldType::Integer => numeric::fixed_width_offset_suffix(self),
             _ => None,
         }
     }

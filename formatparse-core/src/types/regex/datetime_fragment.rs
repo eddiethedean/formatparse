@@ -1,8 +1,33 @@
 //! Regex patterns for datetime fragment field types.
 
 use super::helpers::strftime_to_regex;
-use super::OffsetBoundary;
+use super::{OffsetBoundary, OffsetSuffixField};
 use crate::types::definitions::{FieldSpec, FieldType};
+
+const OFFSET_END: &str = r"(?![.:]?\d)";
+const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
+
+fn offset_suffix_pattern(
+    fields: &[OffsetSuffixField],
+    literal: Option<&str>,
+    allow_radix_prefix: bool,
+) -> String {
+    let mut prefix = String::new();
+    let mut endings = Vec::new();
+    for field in fields {
+        let body = if allow_radix_prefix {
+            field.with_radix_prefix.as_deref().unwrap_or(&field.bare)
+        } else {
+            &field.bare
+        };
+        prefix.push_str(body);
+        endings.push(format!("{prefix}{DECIMAL_END}{OFFSET_END}"));
+    }
+    if let Some(literal) = literal {
+        endings.push(format!("{prefix}{literal}"));
+    }
+    endings.join("|")
+}
 
 pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> String {
     match &spec.field_type {
@@ -19,28 +44,24 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
             // Global format: 21/11/2011 10:21:36 AM +1000 or 21-Nov-2011 10:21:36 AM +1:00
             // Following literals and fixed-width fields can consume digits immediately after the offset.
             // Otherwise reject partial offsets in +10000, +100:00 or +1:00.5.
-            let mut pattern = r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-]\d{1,2}:?[0-5][0-9]".to_string();
-            const END: &str = r"(?![.:]?\d)";
+            let mut pattern = r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-](?:".to_string();
+            const OFFSET: &str = r"\d{1,2}:?[0-5][0-9]";
             match offset_boundary {
-                OffsetBoundary::Strict => pattern.push_str(END),
-                OffsetBoundary::Literal => {}
+                OffsetBoundary::Strict => pattern.push_str(&format!("{OFFSET}{OFFSET_END}")),
+                OffsetBoundary::Literal(_) => pattern.push_str(OFFSET),
                 OffsetBoundary::FixedWidth { fields, literal } => {
-                    // Check the end of each field run. The next field may start with a sign
-                    // or whitespace, and an explicit literal may itself start with digits.
-                    const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
-                    let mut prefix = String::new();
-                    let mut endings = Vec::new();
-                    for field in fields {
-                        prefix.push_str(&field);
-                        endings.push(format!("{prefix}{DECIMAL_END}{END}"));
+                    let bare = offset_suffix_pattern(&fields, literal.as_deref(), false);
+                    pattern.push_str(&format!("{OFFSET}(?:{OFFSET_END}|(?={bare}))"));
+                    if fields.iter().any(|field| field.with_radix_prefix.is_some()) {
+                        // A colon or four compact digits determine the end of the offset.
+                        // A leading zero in a radix prefix cannot shorten that offset.
+                        let prefixed = offset_suffix_pattern(&fields, literal.as_deref(), true);
+                        pattern
+                            .push_str(&format!(r"|(?:\d{{1,2}}:|\d{{2}})[0-5][0-9](?={prefixed})"));
                     }
-                    if let Some(literal) = literal {
-                        endings.push(format!("{prefix}{literal}"));
-                    }
-                    pattern.push_str(&format!(r"(?:{END}|(?={}))", endings.join("|")));
                 }
             }
-            pattern.push_str(")?)?");
+            pattern.push_str("))?)?");
             pattern
         }
         FieldType::DateTimeUS => {

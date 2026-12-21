@@ -1,6 +1,7 @@
 //! Regex patterns for numeric field types.
 
 use super::helpers::{int_width_precision_bounds, wrap_field_lookbehind};
+use super::OffsetSuffixField;
 use crate::types::definitions::{FieldSpec, FieldType};
 use regex;
 
@@ -9,10 +10,22 @@ const HEX_DIGIT: &str = "[0-9a-fA-F]";
 const OCTAL_DIGIT: &str = "[0-7]";
 const BINARY_DIGIT: &str = "[01]";
 
-/// Match the bare digit run of a fixed-width integer after an offset.
-/// Signs and separators already delimit the offset. A radix prefix must not
-/// make the leading zero of that prefix look like part of a shorter offset.
-pub(super) fn unprefixed_fixed_width_pattern(spec: &FieldSpec) -> Option<String> {
+fn bounded_integer_body(type_char: Option<char>, lo: usize, hi: usize) -> String {
+    let hex = format!("{HEX_DIGIT}{{{lo},{hi}}}");
+    let oct = format!("{OCTAL_DIGIT}{{{lo},{hi}}}");
+    let bin = format!("{BINARY_DIGIT}{{{lo},{hi}}}");
+    let dec = format!("{DECIMAL_DIGIT}{{{lo},{hi}}}");
+    match type_char {
+        Some('x' | 'X') => format!("(?:0[xX]{hex}|{hex})"),
+        Some('o') => format!("(?:0[oO]{oct}|{oct})"),
+        Some('b') => format!("(?:0[bB]{bin}|{bin})"),
+        // Decimal fields also accept radix prefixes and leading whitespace (#81).
+        _ => format!(r"(?:0[xX]{hex}|0[oO]{oct}|0[bB]{bin}|[ \t]*{dec})"),
+    }
+}
+
+/// Provide the bare and radix-prefixed forms of a bounded integer after an offset.
+pub(super) fn fixed_width_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixField> {
     let (lower, upper) = int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)?;
     if lower == 0 || lower != upper || spec.sign.is_some() || spec.alignment == Some('=') {
         return None;
@@ -23,7 +36,11 @@ pub(super) fn unprefixed_fixed_width_pattern(spec: &FieldSpec) -> Option<String>
         (false, Some('b')) => BINARY_DIGIT,
         _ => DECIMAL_DIGIT,
     };
-    Some(format!("{digit}{{{lower}}}"))
+    Some(OffsetSuffixField {
+        bare: format!("{digit}{{{lower}}}"),
+        with_radix_prefix: (!spec.zero_pad)
+            .then(|| bounded_integer_body(spec.original_type_char, lower, upper)),
+    })
 }
 
 pub(crate) fn pattern(spec: &FieldSpec) -> String {
@@ -70,39 +87,8 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                     format!("{}{}{}[0-9]+", sign, fill_prefix, fill_suffix)
                 }
             } else if let Some((lo, hi)) = width_precision {
-                let q_hex = format!("{HEX_DIGIT}{{{lo},{hi}}}");
-                let q_oct = format!("{OCTAL_DIGIT}{{{lo},{hi}}}");
-                let q_bin = format!("{BINARY_DIGIT}{{{lo},{hi}}}");
-                let q_dec = format!("{DECIMAL_DIGIT}{{{lo},{hi}}}");
-                match spec.original_type_char {
-                    Some('x') | Some('X') => {
-                        // Hex: bounded digit run after optional 0x (parse#107 / #82).
-                        format!(
-                            "{}{}{}(?:0[xX]{}|{})",
-                            sign, fill_prefix, fill_suffix, q_hex, q_hex
-                        )
-                    }
-                    Some('o') => {
-                        format!(
-                            "{}{}{}(?:0[oO]{}|{})",
-                            sign, fill_prefix, fill_suffix, q_oct, q_oct
-                        )
-                    }
-                    Some('b') => {
-                        format!(
-                            "{}{}{}(?:0[bB]{}|{})",
-                            sign, fill_prefix, fill_suffix, q_bin, q_bin
-                        )
-                    }
-                    _ => {
-                        // Decimal `d` / `i`: optional leading whitespace before digits (#81);
-                        // each radix branch uses the same inclusive min/max digit count.
-                        format!(
-                            "{}{}{}(?:0[xX]{}|0[oO]{}|0[bB]{}|[ \\t]*{})",
-                            sign, fill_prefix, fill_suffix, q_hex, q_oct, q_bin, q_dec
-                        )
-                    }
-                }
+                let digits = bounded_integer_body(spec.original_type_char, lo, hi);
+                format!("{sign}{fill_prefix}{fill_suffix}{digits}")
             } else {
                 // Check original type to determine what digits to match
                 match spec.original_type_char {

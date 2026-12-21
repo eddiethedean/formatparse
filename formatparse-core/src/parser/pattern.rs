@@ -2,7 +2,7 @@
 
 use crate::error::FormatParseError;
 use crate::types::definitions::{FieldSpec, FieldType};
-use crate::types::regex::OffsetBoundary;
+use crate::types::regex::{OffsetBoundary, OffsetSuffixField};
 use regex;
 use std::collections::HashMap;
 
@@ -138,59 +138,93 @@ fn trailing_literal_before_next_field(mut chars: std::iter::Peekable<std::str::C
     if chars.next() != Some('}') {
         return String::new();
     }
+    collect_literal(&mut chars)
+}
+
+fn collect_literal(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
     let mut literal = String::new();
+    while let Some(&ch) = chars.peek() {
+        if ch == '{' && chars.clone().nth(1) != Some('{') {
+            break;
+        }
+        chars.next();
+        if matches!(ch, '{' | '}') && chars.peek() == Some(&ch) {
+            chars.next();
+        }
+        literal.push(ch);
+    }
+    literal
+}
+
+enum OffsetSuffixEnd {
+    End,
+    Literal(String),
+    Other,
+}
+
+/// Walk adjacent fixed-width fields through the same nested formats used for matching.
+fn collect_offset_suffix(
+    mut chars: std::iter::Peekable<std::str::Chars>,
+    nesting_depth: usize,
+    fields: &mut Vec<OffsetSuffixField>,
+) -> Result<OffsetSuffixEnd, FormatParseError> {
     loop {
-        match chars.next() {
-            None => return literal,
-            Some('{') => {
-                if chars.peek() == Some(&'{') {
-                    chars.next();
-                    literal.push('{');
-                } else {
-                    return literal;
-                }
+        let literal = collect_literal(&mut chars);
+        if literal_delimits_empty_field(&literal) {
+            return Ok(OffsetSuffixEnd::Literal(regex::escape(literal.trim_end())));
+        }
+        if !literal.is_empty() {
+            return Ok(OffsetSuffixEnd::Other);
+        }
+        if chars.next().is_none() {
+            return Ok(OffsetSuffixEnd::End);
+        }
+        let (next, _) = parse_field(&mut chars, nesting_depth)?;
+        if chars.next() != Some('}') {
+            return Ok(OffsetSuffixEnd::Other);
+        }
+        if let Some(inner) = next.nested_subpattern.as_deref() {
+            let end = collect_offset_suffix(inner.chars().peekable(), nesting_depth + 1, fields)?;
+            if !matches!(end, OffsetSuffixEnd::End) {
+                return Ok(end);
             }
-            Some('}') => {
-                if chars.peek() == Some(&'}') {
-                    chars.next();
-                    literal.push('}');
-                } else {
-                    literal.push('}');
-                }
-            }
-            Some(c) => literal.push(c),
+        } else if let Some(field) = next.fixed_width_offset_suffix() {
+            fields.push(field);
+        } else {
+            return Ok(OffsetSuffixEnd::Other);
         }
     }
 }
 
-/// Collect the fixed-width field bodies that can delimit a global offset.
 fn global_offset_boundary(
     mut chars: std::iter::Peekable<std::str::Chars>,
     nesting_depth: usize,
+    enclosing_boundary: &OffsetBoundary,
 ) -> Result<OffsetBoundary, FormatParseError> {
-    let mut fields = Vec::new();
-    while chars.next() == Some('}') && chars.next() == Some('{') && chars.peek() != Some(&'{') {
-        let (next, _) = parse_field(&mut chars, nesting_depth)?;
-        let Some(field) = next.fixed_width_offset_suffix() else {
-            break;
-        };
-        fields.push(field);
-
-        let literal = trailing_literal_before_next_field(chars.clone());
-        if literal_delimits_empty_field(&literal) {
-            return Ok(OffsetBoundary::FixedWidth {
-                fields,
-                literal: Some(regex::escape(literal.trim_end())),
-            });
-        }
+    if chars.next() != Some('}') {
+        return Ok(OffsetBoundary::Strict);
     }
-    Ok(if fields.is_empty() {
-        OffsetBoundary::Strict
-    } else {
-        OffsetBoundary::FixedWidth {
-            fields,
-            literal: None,
-        }
+    let mut fields = Vec::new();
+    let literal = match collect_offset_suffix(chars, nesting_depth, &mut fields)? {
+        OffsetSuffixEnd::Literal(literal) => Some(literal),
+        OffsetSuffixEnd::Other => None,
+        OffsetSuffixEnd::End if fields.is_empty() => return Ok(enclosing_boundary.clone()),
+        OffsetSuffixEnd::End => match enclosing_boundary {
+            OffsetBoundary::Strict => None,
+            OffsetBoundary::Literal(literal) => Some(literal.clone()),
+            OffsetBoundary::FixedWidth {
+                fields: outer,
+                literal,
+            } => {
+                fields.extend(outer.iter().cloned());
+                literal.clone()
+            }
+        },
+    };
+    Ok(match (fields.is_empty(), literal) {
+        (true, Some(literal)) => OffsetBoundary::Literal(literal),
+        (true, None) => OffsetBoundary::Strict,
+        (false, literal) => OffsetBoundary::FixedWidth { fields, literal },
     })
 }
 
@@ -202,6 +236,22 @@ pub fn parse_pattern(
     custom_patterns: &HashMap<String, String>,
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
+) -> Result<ParsedPatternParts, FormatParseError> {
+    parse_pattern_with_boundary(
+        pattern,
+        custom_patterns,
+        allow_empty_delimited_default_string,
+        nesting_depth,
+        &OffsetBoundary::Strict,
+    )
+}
+
+fn parse_pattern_with_boundary(
+    pattern: &str,
+    custom_patterns: &HashMap<String, String>,
+    allow_empty_delimited_default_string: bool,
+    nesting_depth: usize,
+    enclosing_boundary: &OffsetBoundary,
 ) -> Result<ParsedPatternParts, FormatParseError> {
     // Pre-allocate with estimated capacity based on pattern length
     let estimated_fields = pattern.matches('{').count();
@@ -250,6 +300,14 @@ pub fn parse_pattern(
 
                 // Parse field specification
                 let (mut spec, name) = parse_field(&mut chars, nesting_depth)?;
+                let offset_boundary = if matches!(
+                    spec.field_type,
+                    FieldType::DateTimeGlobal | FieldType::Nested
+                ) {
+                    global_offset_boundary(chars.clone(), nesting_depth, enclosing_boundary)?
+                } else {
+                    OffsetBoundary::Strict
+                };
 
                 if matches!(spec.field_type, FieldType::Nested) {
                     if nesting_depth >= MAX_NESTED_FORMAT_DEPTH {
@@ -262,11 +320,12 @@ pub fn parse_pattern(
                             "Internal error: nested field missing subpattern".to_string(),
                         )
                     })?;
-                    let (inner_anchored, _, _, _, _, _, _) = parse_pattern(
+                    let (inner_anchored, _, _, _, _, _, _) = parse_pattern_with_boundary(
                         inner,
                         custom_patterns,
                         allow_empty_delimited_default_string,
                         nesting_depth + 1,
+                        &offset_boundary,
                     )?;
                     spec.nested_regex_body = Some(strip_regex_anchors(&inner_anchored));
                 }
@@ -356,13 +415,6 @@ pub fn parse_pattern(
                 let allow_empty_delimited = allow_empty_delimited_default_string
                     && spec.is_default_unconstrained_string()
                     && (had_leading_literal || has_trailing_literal);
-                let offset_boundary = if has_trailing_literal {
-                    OffsetBoundary::Literal
-                } else if matches!(spec.field_type, FieldType::DateTimeGlobal) {
-                    global_offset_boundary(chars.clone(), nesting_depth)?
-                } else {
-                    OffsetBoundary::Strict
-                };
                 let pattern = spec.to_regex_pattern_with_context(
                     custom_patterns,
                     next_field_is_greedy,

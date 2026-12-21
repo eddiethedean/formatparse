@@ -334,6 +334,69 @@ def test_global_offset_at_field_count_limit():
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("zone", ["+01:00", "+1:00", "+0100"])
+@pytest.mark.parametrize(
+    "field, suffix, expected",
+    [
+        ("{id:2.2x}", "0x4A", 74),
+        ("{id:2.2o}", "0o42", 34),
+        ("{id:2.2b}", "0b10", 2),
+        ("{id:2.2d}", "0x4A", 74),
+    ],
+)
+def test_global_offset_before_prefixed_integer(api, zone, field, suffix, expected):
+    stamp = f"20/1/1972 10:21:36 AM {zone}"
+    text = stamp + suffix
+    matches = api("{dt:tg}" + field, text)
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == expected
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "pattern, suffix, dt_path, id_path, expected",
+    [
+        ("{outer:{dt:tg}}{id:2.2d}", "42", ("outer", "dt"), ("id",), 42),
+        ("{dt:tg}{outer:{id:2.2d}}", "42", ("dt",), ("outer", "id"), 42),
+        (
+            "{outer:{dt:tg}{seq:2.2d}}{id:2.2d}",
+            "4243",
+            ("outer", "dt"),
+            ("id",),
+            43,
+        ),
+        (
+            "{outer:{inner:{dt:tg}}}{data:{id:2.2x}}7",
+            "0x4A7",
+            ("outer", "inner", "dt"),
+            ("data", "id"),
+            74,
+        ),
+    ],
+)
+def test_global_offset_at_nested_field_boundary(api, pattern, suffix, dt_path, id_path, expected):
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + suffix
+    matches = api(pattern, text)
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+
+    def read(path):
+        value = result
+        for name in path:
+            value = value.named[name]
+        return value
+
+    assert read(dt_path).utcoffset() == timedelta(hours=1)
+    assert read(id_path) == expected
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 @pytest.mark.parametrize(
     "field, text",
     [
