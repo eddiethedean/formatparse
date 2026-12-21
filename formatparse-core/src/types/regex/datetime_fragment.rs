@@ -17,18 +17,26 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
         }
         FieldType::DateTimeGlobal => {
             // Global format: 21/11/2011 10:21:36 AM +1000 or 21-Nov-2011 10:21:36 AM +1:00
-            // A following literal or fixed-width decimal field can consume digits immediately after the offset.
+            // Following literals and fixed-width fields can consume digits immediately after the offset.
             // Otherwise reject partial offsets in +10000, +100:00 or +1:00.5.
             let mut pattern = r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-]\d{1,2}:?[0-5][0-9]".to_string();
             const END: &str = r"(?![.:]?\d)";
             match offset_boundary {
                 OffsetBoundary::Strict => pattern.push_str(END),
                 OffsetBoundary::Literal => {}
-                // Integer fields also accept base prefixes. Only a complete decimal
-                // run may bypass the normal offset boundary.
-                OffsetBoundary::Decimal(width) => pattern.push_str(&format!(
-                    r"(?:{END}|(?=[0-9]{{{width}}}(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d){END}))"
-                )),
+                OffsetBoundary::FixedWidth { widths, literal } => {
+                    // Check the end of each digit run. The next field may start with a sign
+                    // or whitespace, and an explicit literal may itself start with digits.
+                    const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
+                    let mut endings = widths
+                        .iter()
+                        .map(|width| format!(r"[0-9]{{{width}}}{DECIMAL_END}{END}"))
+                        .collect::<Vec<_>>();
+                    if let (Some(width), Some(literal)) = (widths.last(), literal) {
+                        endings.push(format!(r"[0-9]{{{width}}}{literal}"));
+                    }
+                    pattern.push_str(&format!(r"(?:{END}|(?={}))", endings.join("|")));
+                }
             }
             pattern.push_str(")?)?");
             pattern

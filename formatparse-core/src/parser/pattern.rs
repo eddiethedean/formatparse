@@ -130,29 +130,24 @@ fn strip_regex_anchors(anchored: &str) -> String {
 }
 
 /// After [`parse_field`], `chars` is at optional whitespace then the closing `}`.
-/// True when there is a non-whitespace literal run after that `}` and before the next unescaped `{`
-/// or end of pattern (formatparse#83). Whitespace-only gaps do not count so ``{} {}`` keeps
-/// non-empty captures for both fields.
-fn has_trailing_literal_before_next_field(mut chars: std::iter::Peekable<std::str::Chars>) -> bool {
+/// Collect the literal between that `}` and the next unescaped `{` or end of pattern.
+fn trailing_literal_before_next_field(mut chars: std::iter::Peekable<std::str::Chars>) -> String {
     while chars.peek().is_some_and(|c| c.is_whitespace()) {
         chars.next();
     }
     if chars.next() != Some('}') {
-        return false;
-    }
-    while chars.peek().is_some_and(|c| c.is_whitespace()) {
-        chars.next();
+        return String::new();
     }
     let mut literal = String::new();
     loop {
         match chars.next() {
-            None => return literal_delimits_empty_field(&literal),
+            None => return literal,
             Some('{') => {
                 if chars.peek() == Some(&'{') {
                     chars.next();
                     literal.push('{');
                 } else {
-                    return literal_delimits_empty_field(&literal);
+                    return literal;
                 }
             }
             Some('}') => {
@@ -166,6 +161,41 @@ fn has_trailing_literal_before_next_field(mut chars: std::iter::Peekable<std::st
             Some(c) => literal.push(c),
         }
     }
+}
+
+/// Find the cumulative digit widths of adjacent fields that can delimit a global offset.
+fn global_offset_boundary(
+    mut chars: std::iter::Peekable<std::str::Chars>,
+    nesting_depth: usize,
+) -> Result<OffsetBoundary, FormatParseError> {
+    let mut widths = Vec::new();
+    let mut width = 0usize;
+    while chars.next() == Some('}') && chars.next() == Some('{') && chars.peek() != Some(&'{') {
+        let (next, _) = parse_field(&mut chars, nesting_depth)?;
+        let Some(next_width) = next.fixed_width_for_digits() else {
+            break;
+        };
+        width = width.checked_add(next_width).ok_or_else(|| {
+            FormatParseError::PatternError("Combined width of adjacent fields is too large".into())
+        })?;
+        widths.push(width);
+
+        let literal = trailing_literal_before_next_field(chars.clone());
+        if literal_delimits_empty_field(&literal) {
+            return Ok(OffsetBoundary::FixedWidth {
+                widths,
+                literal: Some(regex::escape(literal.trim_end())),
+            });
+        }
+    }
+    Ok(if widths.is_empty() {
+        OffsetBoundary::Strict
+    } else {
+        OffsetBoundary::FixedWidth {
+            widths,
+            literal: None,
+        }
+    })
 }
 
 /// Parse a format pattern string into regex parts, field specs, and names
@@ -249,11 +279,11 @@ pub fn parse_pattern(
                     allows_empty_default_string_match = false;
                 }
 
-                let has_trailing_literal = has_trailing_literal_before_next_field(chars.clone());
+                let trailing_literal = trailing_literal_before_next_field(chars.clone());
+                let has_trailing_literal = literal_delimits_empty_field(&trailing_literal);
 
                 // Check if the next field (if any) is empty {} (non-greedy)
                 // This affects width-only string patterns: exact when followed by {}, greedy otherwise
-                let mut offset_boundary = OffsetBoundary::Strict;
                 let mut peek_chars = chars.clone();
                 let next_field_is_greedy = loop {
                     // Skip whitespace and consume the expected closing '}'
@@ -287,12 +317,6 @@ pub fn parse_pattern(
                         if peek_chars.peek() == Some(&'{') {
                             peek_chars.next();
                             continue; // Escaped brace, continue
-                        }
-                        if matches!(spec.field_type, FieldType::DateTimeGlobal) {
-                            let (next, _) = parse_field(&mut peek_chars.clone(), nesting_depth)?;
-                            if let Some(width) = next.fixed_decimal_width() {
-                                offset_boundary = OffsetBoundary::Decimal(width);
-                            }
                         }
                         // Found a field - check if it's empty {} or has precision
                         if peek_chars.peek() == Some(&'}') {
@@ -336,15 +360,18 @@ pub fn parse_pattern(
                 let allow_empty_delimited = allow_empty_delimited_default_string
                     && spec.is_default_unconstrained_string()
                     && (had_leading_literal || has_trailing_literal);
+                let offset_boundary = if has_trailing_literal {
+                    OffsetBoundary::Literal
+                } else if matches!(spec.field_type, FieldType::DateTimeGlobal) {
+                    global_offset_boundary(chars.clone(), nesting_depth)?
+                } else {
+                    OffsetBoundary::Strict
+                };
                 let pattern = spec.to_regex_pattern_with_context(
                     custom_patterns,
                     next_field_is_greedy,
                     allow_empty_delimited,
-                    if has_trailing_literal {
-                        OffsetBoundary::Literal
-                    } else {
-                        offset_boundary
-                    },
+                    offset_boundary,
                 );
                 let la_raw = spec.regex_lookahead.as_deref().unwrap_or("");
                 let (lb_prefix, body, la_emit) =

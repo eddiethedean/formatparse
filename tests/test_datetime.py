@@ -296,6 +296,31 @@ def test_global_offset_before_numeric_field(api, field, digits, suffix):
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 @pytest.mark.parametrize(
+    "suffix_pattern, suffix, expected",
+    [
+        ("{id:2.2d}{seq:2.2d}", "4243", {"id": 42, "seq": 43}),
+        ("{id:2.2d}{seq:2.2d}", "42+43", {"id": 42, "seq": 43}),
+        ("{id:2.2d}7", "427", {"id": 42}),
+        ("{id:2.2d}e3", "42e3", {"id": 42}),
+        ("{id:2.2d}{seq:2.2d}.5", "4243.5", {"id": 42, "seq": 43}),
+        ("{code:2.2}", "42", {"code": "42"}),
+    ],
+)
+def test_global_offset_before_fixed_width_suffix(api, suffix_pattern, suffix, expected):
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + suffix
+    matches = api("{dt:tg}" + suffix_pattern, text)
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    for name, value in expected.items():
+        assert result.named[name] == value
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize(
     "field, text",
     [
         ("{id:+1.1d}", "+1060"),

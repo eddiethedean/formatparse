@@ -16,19 +16,26 @@ use std::collections::HashMap;
 pub(crate) enum OffsetBoundary {
     Strict,
     Literal,
-    Decimal(usize),
+    FixedWidth {
+        widths: Vec<usize>,
+        literal: Option<String>,
+    },
 }
 
 impl FieldSpec {
-    pub(crate) fn fixed_decimal_width(&self) -> Option<usize> {
-        let width = self.width?;
-        (matches!(self.field_type, FieldType::Integer)
-            && matches!(self.original_type_char, Some('d' | 'i'))
-            && self.sign.is_none()
-            && self.alignment != Some('=')
-            && width > 0
-            && self.precision == Some(width))
-        .then_some(width)
+    pub(crate) fn fixed_width_for_digits(&self) -> Option<usize> {
+        let width = self.precision.filter(|&width| width > 0)?;
+        let fixed = match self.field_type {
+            FieldType::String => self.alignment.is_none() || self.width == Some(width),
+            FieldType::Integer => {
+                self.width == Some(width)
+                    && matches!(self.original_type_char, Some('d' | 'i'))
+                    && self.sign.is_none()
+                    && self.alignment != Some('=')
+            }
+            _ => false,
+        };
+        fixed.then_some(width)
     }
 
     /// `allow_empty_delimited`: for default unconstrained string fields only (no width,
