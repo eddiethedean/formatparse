@@ -313,6 +313,9 @@ def test_global_offset_before_numeric_field(api, field, digits, suffix):
         ("{id:2.2d}{seq:2.2d}", "42+43", {"id": 42, "seq": 43}),
         ("{id:2.2d}7", "427", {"id": 42}),
         ("{id:2.2d}e3", "42e3", {"id": 42}),
+        ("{id:2.2d(?<=0)}", "042", {"id": 42}),
+        ("{id:2.2d(?=7)}", "427", {"id": 42}),
+        ("{id:2.2d(?<=0)(?=7)}{seq:2.2d}", "042743", {"id": 42, "seq": 43}),
         ("{id:2.2d}{seq:2.2d}.5", "4243.5", {"id": 42, "seq": 43}),
         ("{code:2.2}", "42", {"code": "42"}),
         ("{code:2.2}", "4A", {"code": "4A"}),
@@ -410,6 +413,69 @@ def test_global_offset_rejects_partial_match_before_unbounded_custom_field(patte
     code = with_pattern(pattern)(lambda text: int(text))
     text = "20/1/1972 10:21:36 AM +10000"
     assert parse("{dt:tg}{id:Code}", text, extra_types={"Code": code}) is None
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("literal", ["", "7"])
+@pytest.mark.parametrize(
+    "pattern, groups",
+    [(r"(?<=0)[0-9]?", 0), (r"(?<=0)(?P<digits>[0-9]?)(?!8)", 1)],
+)
+def test_global_offset_before_required_custom_prefix_with_empty_capture(
+    api, literal, pattern, groups
+):
+    code = with_pattern(pattern, groups)(lambda text: text)
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "0" + literal
+    matches = api("{dt:tg}{id:Code}" + literal, text, extra_types={"Code": code})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == ""
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "fmt, nested_timestamp",
+    [
+        ("{dt:tg}{:Code}", False),
+        ("{stamp:{dt:tg}}{:Code}", True),
+        ("{dt:tg}{:Code} ", False),
+    ],
+)
+def test_global_offset_checks_the_end_of_the_actual_lazy_match(
+    api, fmt, nested_timestamp
+):
+    code = with_pattern(r"(?P<digits>[0-9]{1,2}?)\k<digits>", 1)(lambda text: text)
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "4444"
+    matches = api(fmt, text, extra_types={"Code": code})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    timestamp = result.named["stamp"] if nested_timestamp else result
+    assert timestamp.spans["dt"] == (0, len(stamp))
+    assert timestamp.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.fixed == ("4444",)
+
+
+def test_global_offset_end_guard_keeps_trailing_whitespace_in_the_match():
+    code = with_pattern(r"(?P<digits>[0-9]{1,2}?)\k<digits>", 1)(lambda text: text)
+    text = "20/1/1972 10:21:36 AM +01:004444 "
+    result = search("{dt:tg}{id:Code} ", text + "5555", extra_types={"Code": code})
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.named["id"] == "4444"
+
+
+def test_global_offset_end_guard_leaves_date_only_search_unchanged():
+    code = with_pattern(r"(?P<digits>[0-9]{1,2}?)\k<digits>", 1)(lambda text: text)
+    result = search("{dt:tg}{id:Code}", "20/1/19724444", extra_types={"Code": code})
+    assert result is not None
+    assert result.named["dt"].utcoffset() is None
+    assert result.named["id"] == "44"
 
 
 def test_global_offset_custom_backreference_still_constrains_the_match():

@@ -23,14 +23,16 @@ fn regular_offset_suffix(prefix: String, pattern: &str, mut ast: Ast) -> Option<
     let hir = regex_syntax::hir::translate::Translator::new()
         .translate(pattern, &ast)
         .ok()?;
-    if hir.properties().minimum_len()? == 0 {
+    let minimum = hir.properties().minimum_len()?;
+    let maximum = hir.properties().maximum_len()?;
+    if minimum == 0 && !has_consuming_prefix(&prefix) {
         return None;
     }
-    hir.properties().maximum_len()?;
     let captures = remove_captures(&mut ast);
     Some(OffsetSuffixField {
         bare: Some(format!("{prefix}(?:{ast})")),
         captures,
+        variable_width: minimum != maximum,
         ..OffsetSuffixField::default()
     })
 }
@@ -46,13 +48,14 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
         return None;
     }
     let info = analyze(&tree, AnalyzeContext::default()).ok()?;
-    if info.min_size == 0 || info.max_size == usize::MAX {
+    if info.max_size == usize::MAX || (info.min_size == 0 && !has_consuming_prefix(&prefix)) {
         return None;
     }
     let captures = info.end_group() - info.start_group();
     if captures == 0 {
         Some(OffsetSuffixField {
             bare: Some(format!("{prefix}(?:{pattern})")),
+            variable_width: info.min_size != info.max_size,
             ..OffsetSuffixField::default()
         })
     } else {
@@ -61,9 +64,16 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
         Some(OffsetSuffixField {
             captures,
             subroutine_prefix: Some(prefix),
+            variable_width: info.min_size != info.max_size,
             ..OffsetSuffixField::default()
         })
     }
+}
+
+fn has_consuming_prefix(prefix: &str) -> bool {
+    Expr::parse_tree(prefix).is_ok_and(|tree| {
+        analyze(&tree, AnalyzeContext::default()).is_ok_and(|info| info.min_size > 0)
+    })
 }
 
 /// Limit width analysis to expressions that preserve the normal match extent.

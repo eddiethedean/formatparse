@@ -157,6 +157,27 @@ def test_composed_type_offset_context_preserves_child_custom_types():
     assert result.named["tail"] == "END"
 
 
+def test_composed_type_offset_guard_tracks_the_parent_end():
+    code = with_pattern(r"(?P<digits>[0-9]{1,2}?)\k<digits>", 1)(lambda text: text)
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    timestamp = composed_type(compile("{dt:tg}"))
+    result = search(
+        "{dt:Timestamp}{:Code}",
+        stamp + "4444",
+        extra_types={"Timestamp": timestamp, "Code": code},
+    )
+    assert result is not None
+    assert result.span == (0, len(stamp) + 4)
+    assert result.fixed == ("4444",)
+    assert result.named["dt"].named["dt"].utcoffset() == timedelta(hours=1)
+
+    child = composed_type(compile("{dt:tg}{id:Code}", extra_types={"Code": code}))
+    result = parse("{event:Event}{:l}", stamp + "4444END", extra_types={"Event": child})
+    assert result is not None
+    assert result.fixed == ("END",)
+    assert result.named["event"].named["id"] == "4444"
+
+
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 def test_composed_type_uses_its_own_cached_offset_boundary(api):
     child = compile("{dt:tg}")

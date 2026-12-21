@@ -2,7 +2,7 @@
 
 use crate::error::FormatParseError;
 use crate::types::definitions::{FieldSpec, FieldType};
-use crate::types::regex::{OffsetBoundary, OffsetSuffixPart};
+use crate::types::regex::{offset_end_guard, OffsetBoundary, OffsetSuffixPart};
 use regex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,13 +39,12 @@ impl ComposedPattern {
         &self,
         allow_empty_delimited_default_string: bool,
     ) -> Result<ParsedPatternParts, FormatParseError> {
-        parse_pattern_with_boundary(
+        parse_pattern_at_root(
             &self.format,
             &self.custom_patterns,
             &self.composed_types,
             allow_empty_delimited_default_string,
             0,
-            &OffsetBoundary::Strict,
         )
     }
 }
@@ -195,6 +194,7 @@ enum OffsetSuffixEnd {
     End,
     Literal(String),
     Field,
+    TrailingWhitespace,
     Other,
 }
 
@@ -212,7 +212,11 @@ fn collect_offset_suffix(
             return Ok(OffsetSuffixEnd::Literal(regex::escape(literal.trim_end())));
         }
         if !literal.is_empty() {
-            return Ok(OffsetSuffixEnd::Other);
+            return Ok(if chars.peek().is_none() {
+                OffsetSuffixEnd::TrailingWhitespace
+            } else {
+                OffsetSuffixEnd::Other
+            });
         }
         if chars.next().is_none() {
             return Ok(OffsetSuffixEnd::End);
@@ -245,6 +249,11 @@ fn collect_offset_suffix(
         } else {
             return Ok(OffsetSuffixEnd::Field);
         };
+        if matches!(end, OffsetSuffixEnd::TrailingWhitespace)
+            && !chars.clone().all(char::is_whitespace)
+        {
+            return Ok(OffsetSuffixEnd::Other);
+        }
         if !matches!(end, OffsetSuffixEnd::End) {
             return Ok(end);
         }
@@ -262,39 +271,50 @@ fn global_offset_boundary(
         return Ok(OffsetBoundary::Strict);
     }
     let mut fields = Vec::new();
-    let (literal, following_field) = match collect_offset_suffix(
+    let (literal, following_field, terminal) = match collect_offset_suffix(
         chars,
         nesting_depth,
         custom_patterns,
         composed_types,
         &mut fields,
     )? {
-        OffsetSuffixEnd::Literal(literal) => (Some(literal), false),
-        OffsetSuffixEnd::Field => (None, true),
-        OffsetSuffixEnd::Other => (None, false),
+        OffsetSuffixEnd::Literal(literal) => (Some(literal), false, false),
+        OffsetSuffixEnd::Field => (None, true, false),
+        OffsetSuffixEnd::Other => (None, false, false),
+        OffsetSuffixEnd::TrailingWhitespace => (
+            None,
+            false,
+            matches!(enclosing_boundary, OffsetBoundary::End),
+        ),
         OffsetSuffixEnd::End if fields.is_empty() => return Ok(enclosing_boundary.clone()),
         OffsetSuffixEnd::End => match enclosing_boundary {
-            OffsetBoundary::Strict => (None, false),
-            OffsetBoundary::Literal(literal) => (Some(literal.clone()), false),
+            OffsetBoundary::End => (None, false, true),
+            OffsetBoundary::Strict => (None, false, false),
+            OffsetBoundary::Literal(literal) => (Some(literal.clone()), false, false),
             OffsetBoundary::BoundedFields {
                 fields: outer,
                 literal,
                 following_field,
+                terminal,
             } => {
                 fields.extend(outer.iter().cloned());
-                (literal.clone(), *following_field)
+                (literal.clone(), *following_field, *terminal)
             }
         },
     };
-    Ok(match (fields.is_empty(), literal, following_field) {
-        (true, Some(literal), _) => OffsetBoundary::Literal(literal),
-        (true, None, false) => OffsetBoundary::Strict,
-        (_, literal, following_field) => OffsetBoundary::BoundedFields {
-            fields,
-            literal,
-            following_field,
+    Ok(
+        match (fields.is_empty(), literal, following_field, terminal) {
+            (true, Some(literal), _, _) => OffsetBoundary::Literal(literal),
+            (true, None, false, true) => OffsetBoundary::End,
+            (true, None, false, false) => OffsetBoundary::Strict,
+            (_, literal, following_field, terminal) => OffsetBoundary::BoundedFields {
+                fields,
+                literal,
+                following_field,
+                terminal,
+            },
         },
-    })
+    )
 }
 
 /// Parse a format pattern string into regex parts, field specs, and names
@@ -306,14 +326,44 @@ pub fn parse_pattern(
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
 ) -> Result<ParsedPatternParts, FormatParseError> {
-    parse_pattern_with_boundary(
+    parse_pattern_at_root(
         pattern,
         custom_patterns,
         &HashMap::new(),
         allow_empty_delimited_default_string,
         nesting_depth,
-        &OffsetBoundary::Strict,
     )
+}
+
+fn parse_pattern_at_root(
+    pattern: &str,
+    custom_patterns: &HashMap<String, String>,
+    composed_types: &HashMap<String, Arc<ComposedPattern>>,
+    allow_empty_delimited_default_string: bool,
+    nesting_depth: usize,
+) -> Result<ParsedPatternParts, FormatParseError> {
+    let mut end_marker = None;
+    let mut parts = parse_pattern_with_boundary(
+        pattern,
+        custom_patterns,
+        composed_types,
+        allow_empty_delimited_default_string,
+        nesting_depth,
+        &OffsetBoundary::End,
+        &mut end_marker,
+    )?;
+    if let Some(distance) = end_marker {
+        // Trailing format whitespace is emitted as an optional literal. Check
+        // the field's end before that literal can consume a separator.
+        let suffix_end = parts
+            .1
+            .strip_suffix(r"\s*")
+            .filter(|_| pattern.trim_end() != pattern)
+            .map_or(parts.1.len(), str::len);
+        parts.1.insert_str(suffix_end, &offset_end_guard(distance));
+        parts.0 = format!("^{}$", parts.1);
+    }
+    Ok(parts)
 }
 
 fn parse_pattern_with_boundary(
@@ -323,6 +373,7 @@ fn parse_pattern_with_boundary(
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
     enclosing_boundary: &OffsetBoundary,
+    end_marker: &mut Option<usize>,
 ) -> Result<ParsedPatternParts, FormatParseError> {
     // Pre-allocate with estimated capacity based on pattern length
     let estimated_fields = pattern.matches('{').count();
@@ -388,9 +439,19 @@ fn parse_pattern_with_boundary(
                     OffsetBoundary::Strict
                 };
 
-                spec.nested_regex_body = if let Some(child) =
-                    child.filter(|_| !matches!(offset_boundary, OffsetBoundary::Strict))
-                {
+                if matches!(spec.field_type, FieldType::DateTimeGlobal) {
+                    if let Some(distance) = offset_boundary.end_marker_distance() {
+                        *end_marker = Some(distance);
+                        spec.offset_end_marker = true;
+                    }
+                }
+
+                spec.nested_regex_body = if let Some(child) = child.filter(|_| {
+                    !matches!(
+                        offset_boundary,
+                        OffsetBoundary::Strict | OffsetBoundary::End
+                    )
+                }) {
                     Some(
                         parse_pattern_with_boundary(
                             &child.format,
@@ -399,6 +460,7 @@ fn parse_pattern_with_boundary(
                             true,
                             0,
                             &offset_boundary,
+                            end_marker,
                         )?
                         .1,
                     )
@@ -420,6 +482,7 @@ fn parse_pattern_with_boundary(
                         allow_empty_delimited_default_string,
                         nesting_depth + 1,
                         &offset_boundary,
+                        end_marker,
                     )?;
                     Some(strip_regex_anchors(&inner_anchored))
                 } else {

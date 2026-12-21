@@ -7,6 +7,10 @@ use crate::types::definitions::{FieldSpec, FieldType};
 const OFFSET_END: &str = r"(?![.:]?\d)";
 const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
 
+pub(crate) fn offset_end_guard(marker_distance: usize) -> String {
+    format!("(?(-{marker_distance}){DECIMAL_END}{OFFSET_END})")
+}
+
 fn offset_suffix_assertion(
     fields: &[OffsetSuffixPart],
     literal: Option<&str>,
@@ -68,12 +72,21 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
             let mut pattern = r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-](?:".to_string();
             const OFFSET: &str = r"\d{1,2}:?[0-5][0-9]";
             match offset_boundary {
-                OffsetBoundary::Strict => pattern.push_str(&format!("{OFFSET}{OFFSET_END}")),
+                OffsetBoundary::End | OffsetBoundary::Strict => {
+                    pattern.push_str(&format!("{OFFSET}{OFFSET_END}"));
+                }
                 OffsetBoundary::Literal(_) => pattern.push_str(OFFSET),
+                // The terminal guard checks the actual match after the suffix
+                // has consumed its input. The empty capture marks the branch
+                // that needed a field to delimit the timezone.
+                OffsetBoundary::BoundedFields { .. } if spec.offset_end_marker => {
+                    pattern.push_str(&format!("{OFFSET}(?:{OFFSET_END}|())"));
+                }
                 OffsetBoundary::BoundedFields {
                     fields,
                     literal,
                     following_field,
+                    ..
                 } => {
                     let literal = literal.as_deref();
                     let bare_end = offset_suffix_assertion(&fields, literal, false, false)

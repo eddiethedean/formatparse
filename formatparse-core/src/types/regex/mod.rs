@@ -8,6 +8,7 @@ mod string;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use datetime_fragment::offset_end_guard;
 pub use helpers::strftime_to_regex;
 
 use crate::types::definitions::{FieldSpec, FieldType};
@@ -20,6 +21,7 @@ pub(crate) struct OffsetSuffixField {
     after_complete_offset: Option<String>,
     captures: usize,
     subroutine_prefix: Option<String>,
+    variable_width: bool,
 }
 
 #[derive(Clone)]
@@ -30,24 +32,52 @@ pub(crate) enum OffsetSuffixPart {
 
 #[derive(Clone)]
 pub(crate) enum OffsetBoundary {
+    End,
     Strict,
     Literal(String),
     BoundedFields {
         fields: Vec<OffsetSuffixPart>,
         literal: Option<String>,
         following_field: bool,
+        terminal: bool,
     },
+}
+
+impl OffsetBoundary {
+    pub(crate) fn end_marker_distance(&self) -> Option<usize> {
+        let Self::BoundedFields {
+            fields,
+            terminal: true,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let mut variable_width = false;
+        let mut distance = 1;
+        for part in fields {
+            distance += 1;
+            if let OffsetSuffixPart::Field(field) = part {
+                distance += field.captures;
+                variable_width |= field.variable_width;
+            }
+        }
+        variable_width.then_some(distance)
+    }
 }
 
 impl FieldSpec {
     /// Count groups in an embedded fragment that can refer to later fields.
-    pub fn nested_regex_capture_count(&self) -> usize {
+    pub fn compiled_capture_count(&self) -> Option<usize> {
         fn groups(expr: &Expr) -> usize {
             usize::from(matches!(expr, Expr::Group(_)))
                 + expr.children_iter().map(groups).sum::<usize>()
         }
 
-        self.nested_regex_body.as_ref().map_or(0, |body| {
+        if self.offset_end_marker {
+            return Some(1);
+        }
+        self.nested_regex_body.as_ref().map(|body| {
             Expr::parse_tree(body)
                 .map(|tree| groups(&tree.expr))
                 .unwrap_or(usize::MAX)

@@ -56,17 +56,25 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
     };
     let padding = integer_padding(spec);
     let digits = format!("{digit}{{{lower},{upper}}}");
+    let (prefix, lookbehind, suffix) = crate::rewrite_field_fragments_for_engine_anchor(
+        spec.regex_lookbehind.as_deref().unwrap_or(""),
+        spec.regex_lookahead.as_deref().unwrap_or(""),
+    );
+    let with_lookaround = |body: String| format!("{prefix}{lookbehind}{body}{suffix}");
     let after_complete_offset = (!spec.zero_pad || spec.sign.is_some()).then(|| {
         let body = if spec.zero_pad {
             digits.clone()
         } else {
             bounded_integer_body(spec.original_type_char, lower, upper)
         };
-        format!("{}{padding}{body}", numeric_sign(spec.sign))
+        with_lookaround(format!("{}{padding}{body}", numeric_sign(spec.sign)))
     });
     Some(OffsetSuffixField {
         // A sign specifier needs the full grammar after a complete offset.
-        bare: spec.sign.is_none().then(|| format!("{padding}{digits}")),
+        bare: spec
+            .sign
+            .is_none()
+            .then(|| with_lookaround(format!("{padding}{digits}"))),
         after_complete_offset,
         ..OffsetSuffixField::default()
     })

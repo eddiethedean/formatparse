@@ -45,12 +45,8 @@ pub(crate) fn per_field_capture_geometry(
     for (i, spec) in field_specs.iter().enumerate() {
         let pattern_groups = if let Some(pc) = precomputed_pattern_groups {
             pc.get(i).copied().unwrap_or(0)
-        } else if matches!(spec.field_type, FieldType::Nested) {
-            spec.nested_regex_capture_count()
-        } else if !custom_converters.is_empty() {
-            validate_custom_type_pattern(spec, custom_converters, py)?
         } else {
-            0
+            validate_custom_type_pattern(spec, custom_converters, py)?
         };
         // Capture group 0 is the full match, so field capture indices start at 1.
         out.push((i + 1, go));

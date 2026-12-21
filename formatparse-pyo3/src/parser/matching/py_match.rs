@@ -330,13 +330,7 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
 
         for (i, spec) in field_specs.iter().enumerate() {
             // Capturing groups inside this field's regex fragment (custom converters or nested).
-            let pattern_groups = if matches!(spec.field_type, FieldType::Nested) {
-                spec.nested_regex_capture_count()
-            } else if !custom_converters.is_empty() {
-                validate_custom_type_pattern(spec, custom_converters, py)?
-            } else {
-                0
-            };
+            let pattern_groups = validate_custom_type_pattern(spec, custom_converters, py)?;
 
             // Extract capture group
             let cap = extract_capture(

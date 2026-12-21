@@ -183,18 +183,11 @@ impl FormatParser {
                 .unwrap_or(&empty_map);
 
             for spec in &field_specs {
-                let pattern_groups = if matches!(spec.field_type, FieldType::Nested) {
-                    spec.nested_regex_capture_count()
-                } else if !custom_converters.is_empty() {
-                    crate::parser::matching::validate_custom_type_pattern(
-                        spec,
-                        custom_converters,
-                        py,
-                    )?
-                } else {
-                    0
-                };
-                groups.push(pattern_groups);
+                groups.push(crate::parser::matching::validate_custom_type_pattern(
+                    spec,
+                    custom_converters,
+                    py,
+                )?);
             }
             Ok(groups)
         })?;

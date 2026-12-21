@@ -53,6 +53,8 @@ pub struct FieldSpec {
     pub nested_subpattern: Option<String>,
     /// Unanchored regex body for the inner pattern (filled after recursive compile; issue #12).
     pub nested_regex_body: Option<String>,
+    /// Whether the compiled global datetime uses a capture to guard the suffix end.
+    pub offset_end_marker: bool,
     /// Concatenated `(?<=…)` / `(?<!…)` tokens after the type, before the field body (issue #9).
     pub regex_lookbehind: Option<String>,
     /// Concatenated `(?=…)` / `(?!…)` tokens after the type, after the field body (issue #9).
@@ -74,6 +76,7 @@ impl Default for FieldSpec {
             original_type_char: None,
             nested_subpattern: None,
             nested_regex_body: None,
+            offset_end_marker: false,
             regex_lookbehind: None,
             regex_lookahead: None,
         }
@@ -163,6 +166,7 @@ mod tests {
             original_type_char: Some('d'),
             nested_subpattern: None,
             nested_regex_body: None,
+            offset_end_marker: false,
             regex_lookbehind: None,
             regex_lookahead: None,
         };
