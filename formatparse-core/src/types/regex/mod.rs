@@ -17,25 +17,23 @@ pub(crate) enum OffsetBoundary {
     Strict,
     Literal,
     FixedWidth {
-        widths: Vec<usize>,
+        fields: Vec<String>,
         literal: Option<String>,
     },
 }
 
 impl FieldSpec {
-    pub(crate) fn fixed_width_for_digits(&self) -> Option<usize> {
-        let width = self.precision.filter(|&width| width > 0)?;
-        let fixed = match self.field_type {
-            FieldType::String => self.alignment.is_none() || self.width == Some(width),
-            FieldType::Integer => {
-                self.width == Some(width)
-                    && matches!(self.original_type_char, Some('d' | 'i'))
-                    && self.sign.is_none()
-                    && self.alignment != Some('=')
+    /// A fixed-width field body that can begin inside a digit run following an offset.
+    pub(crate) fn fixed_width_offset_suffix(&self) -> Option<String> {
+        match self.field_type {
+            FieldType::String => {
+                let width = self.precision.filter(|&width| width > 0)?;
+                (self.alignment.is_none() || self.width == Some(width))
+                    .then(|| string::pattern(self, None, false))
             }
-            _ => false,
-        };
-        fixed.then_some(width)
+            FieldType::Integer => numeric::unprefixed_fixed_width_pattern(self),
+            _ => None,
+        }
     }
 
     /// `allow_empty_delimited`: for default unconstrained string fields only (no width,

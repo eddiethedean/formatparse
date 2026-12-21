@@ -163,36 +163,32 @@ fn trailing_literal_before_next_field(mut chars: std::iter::Peekable<std::str::C
     }
 }
 
-/// Find the cumulative digit widths of adjacent fields that can delimit a global offset.
+/// Collect the fixed-width field bodies that can delimit a global offset.
 fn global_offset_boundary(
     mut chars: std::iter::Peekable<std::str::Chars>,
     nesting_depth: usize,
 ) -> Result<OffsetBoundary, FormatParseError> {
-    let mut widths = Vec::new();
-    let mut width = 0usize;
+    let mut fields = Vec::new();
     while chars.next() == Some('}') && chars.next() == Some('{') && chars.peek() != Some(&'{') {
         let (next, _) = parse_field(&mut chars, nesting_depth)?;
-        let Some(next_width) = next.fixed_width_for_digits() else {
+        let Some(field) = next.fixed_width_offset_suffix() else {
             break;
         };
-        width = width.checked_add(next_width).ok_or_else(|| {
-            FormatParseError::PatternError("Combined width of adjacent fields is too large".into())
-        })?;
-        widths.push(width);
+        fields.push(field);
 
         let literal = trailing_literal_before_next_field(chars.clone());
         if literal_delimits_empty_field(&literal) {
             return Ok(OffsetBoundary::FixedWidth {
-                widths,
+                fields,
                 literal: Some(regex::escape(literal.trim_end())),
             });
         }
     }
-    Ok(if widths.is_empty() {
+    Ok(if fields.is_empty() {
         OffsetBoundary::Strict
     } else {
         OffsetBoundary::FixedWidth {
-            widths,
+            fields,
             literal: None,
         }
     })

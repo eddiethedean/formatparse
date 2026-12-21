@@ -24,16 +24,18 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
             match offset_boundary {
                 OffsetBoundary::Strict => pattern.push_str(END),
                 OffsetBoundary::Literal => {}
-                OffsetBoundary::FixedWidth { widths, literal } => {
-                    // Check the end of each digit run. The next field may start with a sign
+                OffsetBoundary::FixedWidth { fields, literal } => {
+                    // Check the end of each field run. The next field may start with a sign
                     // or whitespace, and an explicit literal may itself start with digits.
                     const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
-                    let mut endings = widths
-                        .iter()
-                        .map(|width| format!(r"[0-9]{{{width}}}{DECIMAL_END}{END}"))
-                        .collect::<Vec<_>>();
-                    if let (Some(width), Some(literal)) = (widths.last(), literal) {
-                        endings.push(format!(r"[0-9]{{{width}}}{literal}"));
+                    let mut prefix = String::new();
+                    let mut endings = Vec::new();
+                    for field in fields {
+                        prefix.push_str(&field);
+                        endings.push(format!("{prefix}{DECIMAL_END}{END}"));
+                    }
+                    if let Some(literal) = literal {
+                        endings.push(format!("{prefix}{literal}"));
                     }
                     pattern.push_str(&format!(r"(?:{END}|(?={}))", endings.join("|")));
                 }

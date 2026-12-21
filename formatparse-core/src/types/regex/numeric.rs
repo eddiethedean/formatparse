@@ -4,6 +4,28 @@ use super::helpers::{int_width_precision_bounds, wrap_field_lookbehind};
 use crate::types::definitions::{FieldSpec, FieldType};
 use regex;
 
+const DECIMAL_DIGIT: &str = "[0-9]";
+const HEX_DIGIT: &str = "[0-9a-fA-F]";
+const OCTAL_DIGIT: &str = "[0-7]";
+const BINARY_DIGIT: &str = "[01]";
+
+/// Match the bare digit run of a fixed-width integer after an offset.
+/// Signs and separators already delimit the offset. A radix prefix must not
+/// make the leading zero of that prefix look like part of a shorter offset.
+pub(super) fn unprefixed_fixed_width_pattern(spec: &FieldSpec) -> Option<String> {
+    let (lower, upper) = int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)?;
+    if lower == 0 || lower != upper || spec.sign.is_some() || spec.alignment == Some('=') {
+        return None;
+    }
+    let digit = match (spec.zero_pad, spec.original_type_char) {
+        (false, Some('x' | 'X')) => HEX_DIGIT,
+        (false, Some('o')) => OCTAL_DIGIT,
+        (false, Some('b')) => BINARY_DIGIT,
+        _ => DECIMAL_DIGIT,
+    };
+    Some(format!("{digit}{{{lower}}}"))
+}
+
 pub(crate) fn pattern(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::Integer => {
@@ -37,7 +59,7 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                 if let Some((lo, hi)) = width_precision {
                     // Both width and precision: bounded digit count (formatparse#82 / parse#107).
                     format!(
-                        "{}{}{}[0-9]{{{},{}}}",
+                        "{}{}{}{DECIMAL_DIGIT}{{{},{}}}",
                         sign, fill_prefix, fill_suffix, lo, hi
                     )
                 } else if let Some(width) = spec.width {
@@ -48,10 +70,10 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                     format!("{}{}{}[0-9]+", sign, fill_prefix, fill_suffix)
                 }
             } else if let Some((lo, hi)) = width_precision {
-                let q_hex = format!("[0-9a-fA-F]{{{},{}}}", lo, hi);
-                let q_oct = format!("[0-7]{{{},{}}}", lo, hi);
-                let q_bin = format!("[01]{{{},{}}}", lo, hi);
-                let q_dec = format!("[0-9]{{{},{}}}", lo, hi);
+                let q_hex = format!("{HEX_DIGIT}{{{lo},{hi}}}");
+                let q_oct = format!("{OCTAL_DIGIT}{{{lo},{hi}}}");
+                let q_bin = format!("{BINARY_DIGIT}{{{lo},{hi}}}");
+                let q_dec = format!("{DECIMAL_DIGIT}{{{lo},{hi}}}");
                 match spec.original_type_char {
                     Some('x') | Some('X') => {
                         // Hex: bounded digit run after optional 0x (parse#107 / #82).

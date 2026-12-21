@@ -304,6 +304,11 @@ def test_global_offset_before_numeric_field(api, field, digits, suffix):
         ("{id:2.2d}e3", "42e3", {"id": 42}),
         ("{id:2.2d}{seq:2.2d}.5", "4243.5", {"id": 42, "seq": 43}),
         ("{code:2.2}", "42", {"code": "42"}),
+        ("{code:2.2}", "4A", {"code": "4A"}),
+        ("{id:2.2x}", "4A", {"id": 74}),
+        ("{id:2.2o}", "42", {"id": 34}),
+        ("{id:2.2b}", "10", {"id": 2}),
+        ("{code:2.2}{id:2.2x}7", "4A427", {"code": "4A", "id": 66}),
     ],
 )
 def test_global_offset_before_fixed_width_suffix(api, suffix_pattern, suffix, expected):
@@ -317,6 +322,15 @@ def test_global_offset_before_fixed_width_suffix(api, suffix_pattern, suffix, ex
     assert result.named["dt"].utcoffset() == timedelta(hours=1)
     for name, value in expected.items():
         assert result.named[name] == value
+
+
+def test_global_offset_at_field_count_limit():
+    pattern = "{dt:tg}" + "{:2.2x}" * 99
+    text = "20/1/1972 10:21:36 AM +01:00" + "4A" * 99
+    result = parse(pattern, text)
+    assert result is not None
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.fixed == (74,) * 99
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
