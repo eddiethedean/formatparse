@@ -184,8 +184,20 @@ impl FormatParser {
     /// :meth:`_expression` for that purpose; it applies display-oriented transforms that are
     /// not guaranteed to be valid regex fragments.
     #[getter]
-    fn regex_subpattern(&self) -> String {
-        self.regex_str.clone()
+    fn regex_subpattern(slf: PyRef<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let pattern = slf.regex_str.clone();
+        let custom = match py.import("formatparse.custom") {
+            Ok(module) => module,
+            Err(error) if error.is_instance_of::<pyo3::exceptions::PyModuleNotFoundError>(py) => {
+                return Ok(PyString::new(py, &pattern).into_any().unbind());
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(custom
+            .getattr("_RegexSubpattern")?
+            .call1((pattern, slf))?
+            .unbind())
     }
 
     /// Number of capturing groups in :meth:`regex_subpattern`.

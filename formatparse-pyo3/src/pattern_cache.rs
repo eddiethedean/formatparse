@@ -41,22 +41,26 @@ pub(crate) fn extract_extra_types_identity(
     if let Some(extra_types) = extra_types {
         for (name, converter_obj) in extra_types {
             let converter_ref = converter_obj.bind(py);
-            let pattern = match compiled_source {
-                Some(source) => source.custom_patterns.get(name).cloned(),
-                None => converter_ref
-                    .getattr("pattern")
-                    .ok()
-                    .and_then(|a| a.extract::<String>().ok()),
-            };
-            let composed_source_id = match compiled_source {
-                Some(source) => source
-                    .composed_types
-                    .get(name)
-                    .map(|child| Arc::as_ptr(child) as usize),
-                None => pattern.as_deref().and_then(|pattern| {
-                    FormatParser::composition_source(converter_ref, pattern)
-                        .map(|child| Arc::as_ptr(&child) as usize)
-                }),
+            let (pattern, composed_source_id) = match compiled_source {
+                Some(source) => (
+                    source
+                        .custom_patterns
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_default(),
+                    source
+                        .composed_types
+                        .get(name)
+                        .map(|child| Arc::as_ptr(child) as usize),
+                ),
+                None => FormatParser::converter_pattern(converter_ref)
+                    .map(|(pattern, child)| {
+                        (
+                            pattern,
+                            child.as_ref().map(|child| Arc::as_ptr(child) as usize),
+                        )
+                    })
+                    .unwrap_or_default(),
             };
             const GC_MISSING: i64 = -1;
             const GC_NONE: i64 = -2;
@@ -74,7 +78,7 @@ pub(crate) fn extract_extra_types_identity(
             };
             out.push(ExtraTypeIdentity {
                 name: name.clone(),
-                pattern: pattern.unwrap_or_default(),
+                pattern,
                 group_count: gc_tag,
                 composed_source_id,
             });

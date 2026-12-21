@@ -11,6 +11,20 @@ from .types import ConverterProtocol
 F = TypeVar("F", bound=Callable[[str], Any])
 
 
+class _RegexSubpattern(str):
+    """Regex text that retains its compiled parser for custom composition."""
+
+    __slots__ = ("_formatparse_composed_parser",)
+
+    def __new__(cls, pattern: str, parser: FormatParser) -> _RegexSubpattern:
+        value = super().__new__(cls, pattern)
+        value._formatparse_composed_parser = parser
+        return value
+
+    def __reduce__(self) -> tuple[type[str], tuple[str]]:
+        return str, (str(self),)
+
+
 def with_pattern(
     pattern: str, regex_group_count: int = 0
 ) -> Callable[[F], ConverterProtocol]:

@@ -81,13 +81,20 @@ impl FormatParser {
         identity == extract_extra_types_identity(py, &self.stored_extra_types, Some(&self.source))
     }
 
-    pub(crate) fn composition_source(
+    pub(crate) fn converter_pattern(
         converter: &Bound<'_, PyAny>,
-        regex: &str,
-    ) -> Option<Arc<ComposedPattern>> {
-        let parser = converter.getattr("_formatparse_composed_parser").ok()?;
-        let child = parser.extract::<PyRef<'_, Self>>().ok()?;
-        (child.regex_str == regex).then(|| Arc::clone(&child.source))
+    ) -> Option<(String, Option<Arc<ComposedPattern>>)> {
+        let pattern = converter.getattr("pattern").ok()?;
+        let regex = pattern.extract::<String>().ok()?;
+        let source = converter
+            .getattr("_formatparse_composed_parser")
+            .or_else(|_| pattern.getattr("_formatparse_composed_parser"))
+            .ok()
+            .and_then(|parser| {
+                let child = parser.extract::<PyRef<'_, Self>>().ok()?;
+                (child.regex_str == regex).then(|| Arc::clone(&child.source))
+            });
+        Some((regex, source))
     }
 
     pub fn new(pattern: &str) -> PyResult<Self> {
@@ -106,17 +113,12 @@ impl FormatParser {
             };
             if let Some(ref extra_types_map) = extra_types {
                 for (name, converter_obj) in extra_types_map {
-                    // Try to get the pattern attribute from the converter function
-                    let converter_ref = converter_obj.bind(py);
-                    if let Ok(pattern_attr) = converter_ref.getattr("pattern") {
-                        if let Ok(pattern_str) = pattern_attr.extract::<String>() {
-                            if let Some(child) =
-                                Self::composition_source(converter_ref, &pattern_str)
-                            {
-                                source.composed_types.insert(name.clone(), child);
-                            }
-                            source.custom_patterns.insert(name.clone(), pattern_str);
+                    if let Some((pattern, child)) = Self::converter_pattern(converter_obj.bind(py))
+                    {
+                        if let Some(child) = child {
+                            source.composed_types.insert(name.clone(), child);
                         }
+                        source.custom_patterns.insert(name.clone(), pattern);
                     }
                 }
             }

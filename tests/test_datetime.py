@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 
 import pytest
 
-from formatparse import FixedTzOffset, findall, findall_iter, parse, search
+from formatparse import FixedTzOffset, findall, findall_iter, parse, search, with_pattern
 
 
 def test_iso8601_basic():
@@ -340,6 +340,30 @@ def test_global_offset_at_field_count_limit():
     assert result is not None
     assert result.named["dt"].utcoffset() == timedelta(hours=1)
     assert result.fixed == (74,) * 99
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "pattern, group_count",
+    [(r"[0-9]{2}", 0), (r"(?P<code_digits>[0-9]{2})|[A-Z][0-9]", 1)],
+)
+def test_global_offset_before_bounded_custom_field(api, pattern, group_count):
+    code = with_pattern(pattern, group_count)(lambda text: int(text))
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "427"
+    matches = api("{dt:tg}{id:ExactCode}7", text, extra_types={"ExactCode": code})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == 42
+
+
+def test_global_offset_rejects_partial_match_before_unbounded_custom_field():
+    code = with_pattern(r"[0-9]+")(lambda text: int(text))
+    text = "20/1/1972 10:21:36 AM +10000"
+    assert parse("{dt:tg}{id:Code}", text, extra_types={"Code": code}) is None
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])

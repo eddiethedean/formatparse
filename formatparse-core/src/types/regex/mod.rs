@@ -31,8 +31,11 @@ pub(crate) enum OffsetBoundary {
 
 impl FieldSpec {
     /// A bounded field body that can begin inside a digit run following an offset.
-    pub(crate) fn bounded_offset_suffix(&self) -> Option<OffsetSuffixField> {
-        match self.field_type {
+    pub(crate) fn bounded_offset_suffix(
+        &self,
+        custom_patterns: &HashMap<String, String>,
+    ) -> Option<OffsetSuffixField> {
+        match &self.field_type {
             FieldType::String => {
                 let width = self.precision.filter(|&width| width > 0)?;
                 (self.alignment.is_none() || self.width == Some(width)).then(|| OffsetSuffixField {
@@ -41,6 +44,7 @@ impl FieldSpec {
                 })
             }
             FieldType::Integer => numeric::bounded_offset_suffix(self),
+            FieldType::Custom(name) => custom::bounded_offset_suffix(custom_patterns.get(name)?),
             _ => None,
         }
     }

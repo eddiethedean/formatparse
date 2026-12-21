@@ -201,6 +201,7 @@ enum OffsetSuffixEnd {
 fn collect_offset_suffix(
     mut chars: std::iter::Peekable<std::str::Chars>,
     nesting_depth: usize,
+    custom_patterns: &HashMap<String, String>,
     composed_types: &HashMap<String, Arc<ComposedPattern>>,
     fields: &mut Vec<OffsetSuffixField>,
 ) -> Result<OffsetSuffixEnd, FormatParseError> {
@@ -223,6 +224,7 @@ fn collect_offset_suffix(
             collect_offset_suffix(
                 child.format.chars().peekable(),
                 0,
+                &child.custom_patterns,
                 &child.composed_types,
                 fields,
             )?
@@ -230,10 +232,11 @@ fn collect_offset_suffix(
             collect_offset_suffix(
                 inner.chars().peekable(),
                 nesting_depth + 1,
+                custom_patterns,
                 composed_types,
                 fields,
             )?
-        } else if let Some(field) = next.bounded_offset_suffix() {
+        } else if let Some(field) = next.bounded_offset_suffix(custom_patterns) {
             fields.push(field);
             OffsetSuffixEnd::End
         } else {
@@ -248,6 +251,7 @@ fn collect_offset_suffix(
 fn global_offset_boundary(
     mut chars: std::iter::Peekable<std::str::Chars>,
     nesting_depth: usize,
+    custom_patterns: &HashMap<String, String>,
     composed_types: &HashMap<String, Arc<ComposedPattern>>,
     enclosing_boundary: &OffsetBoundary,
 ) -> Result<OffsetBoundary, FormatParseError> {
@@ -255,7 +259,13 @@ fn global_offset_boundary(
         return Ok(OffsetBoundary::Strict);
     }
     let mut fields = Vec::new();
-    let literal = match collect_offset_suffix(chars, nesting_depth, composed_types, &mut fields)? {
+    let literal = match collect_offset_suffix(
+        chars,
+        nesting_depth,
+        custom_patterns,
+        composed_types,
+        &mut fields,
+    )? {
         OffsetSuffixEnd::Literal(literal) => Some(literal),
         OffsetSuffixEnd::Other => None,
         OffsetSuffixEnd::End if fields.is_empty() => return Ok(enclosing_boundary.clone()),
@@ -361,6 +371,7 @@ fn parse_pattern_with_boundary(
                     global_offset_boundary(
                         chars.clone(),
                         nesting_depth,
+                        custom_patterns,
                         composed_types,
                         enclosing_boundary,
                     )?

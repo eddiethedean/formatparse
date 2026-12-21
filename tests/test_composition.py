@@ -100,7 +100,10 @@ def test_composed_type_via_findall():
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 @pytest.mark.parametrize("compose_datetime", [True, False])
 @pytest.mark.parametrize("restored", [False, True])
-def test_composed_type_at_global_offset_boundary(api, compose_datetime, restored):
+@pytest.mark.parametrize("embed_regex", [False, True])
+def test_composed_type_at_global_offset_boundary(
+    api, compose_datetime, restored, embed_regex
+):
     stamp = "20/1/1972 10:21:36 AM +01:00"
     text = stamp + "42"
     if compose_datetime:
@@ -112,7 +115,13 @@ def test_composed_type_at_global_offset_boundary(api, compose_datetime, restored
 
     if restored:
         child = pickle.loads(pickle.dumps(child))
-    matches = api(pattern, text, extra_types={"Child": composed_type(child)})
+    if embed_regex:
+        converter = with_pattern(
+            child.regex_subpattern, child.regex_capturing_group_count
+        )(lambda value: child.parse(value))
+    else:
+        converter = composed_type(child)
+    matches = api(pattern, text, extra_types={"Child": converter})
     (result,) = [matches] if api in (parse, search) else matches
     assert result is not None
     assert result.span == (0, len(text))
@@ -151,9 +160,9 @@ def test_composed_type_offset_context_preserves_child_custom_types():
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 def test_composed_type_uses_its_own_cached_offset_boundary(api):
     child = compile("{dt:tg}")
-    plain = with_pattern(child.regex_subpattern, child.regex_capturing_group_count)(
-        lambda text: child.parse(text)
-    )
+    plain = with_pattern(
+        str(child.regex_subpattern), child.regex_capturing_group_count
+    )(lambda text: child.parse(text))
     # Each API gets a distinct parser, warmed by a regex-only converter.
     prefix = f"{api.__name__} "
     pattern = prefix + "{stamp:Event}{id:2.2d}"
@@ -178,7 +187,7 @@ def test_composed_type_uses_its_own_cached_offset_boundary(api):
 
 def test_composed_type_cache_distinguishes_child_sources_with_equal_regexes():
     leaf = compile("{dt:tg}")
-    plain = with_pattern(leaf.regex_subpattern, leaf.regex_capturing_group_count)(
+    plain = with_pattern(str(leaf.regex_subpattern), leaf.regex_capturing_group_count)(
         lambda text: leaf.parse(text)
     )
     plain_child = compile("{stamp:Leaf}", extra_types={"Leaf": plain})
