@@ -191,12 +191,14 @@ jobs:
 
       - name: Python · build — compile wheel (maturin build, release)
         shell: bash
+        env:
+          WHEEL_FEATURES: ${{ startsWith(matrix.python-version, 'pypy-') && 'extension-module' || 'extension-module,abi3' }}
         run: |
           if [ "${{ matrix.os }}" == "windows-latest" ] || [ "${{ matrix.os }}" == "windows-11-arm" ]; then
-            .venv/Scripts/maturin build --out dist --release --features extension-module
+            .venv/Scripts/maturin build --out dist --release --features "$WHEEL_FEATURES"
           else
             source .venv/bin/activate
-            maturin build --out dist --release --features extension-module
+            maturin build --out dist --release --features "$WHEEL_FEATURES"
           fi
 
       - name: Python · build — install wheel into venv (no test deps yet)

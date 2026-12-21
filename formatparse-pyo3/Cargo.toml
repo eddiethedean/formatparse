@@ -24,6 +24,8 @@ crate-type = ["cdylib"]
 default = []
 # Used by maturin / wheels so the module does not link libpython (resolved at load time).
 extension-module = ["pyo3/extension-module"]
+# Opt in for CPython wheels. Source builds still use the interpreter-specific ABI.
+abi3 = ["pyo3/abi3-py38"]
 # Opt-in tests that require a Python interpreter (see raw_match.rs).
 python-tests = []
 

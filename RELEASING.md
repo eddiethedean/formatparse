@@ -38,13 +38,14 @@ This will:
 The [Release (PyPI and crates.io)](.github/workflows/publish.yml) workflow runs on tag push and will:
 
 - Run security checks, then publish **`formatparse-core`** and **`formatparse-pyo3`** to [crates.io](https://crates.io/) using the repository secret **`CARGO_REGISTRY_TOKEN`** (crates.io API token with `publish-new` / `publish-update` scopes). `formatparse-core` is published first so the path dependency in `formatparse-pyo3` resolves on the registry.
-- Build wheels for Linux (manylinux) and Windows (x86-64 and Windows 11 ARM).
-- Build Python **3.8 through 3.14** wheels per the publish matrix (where `setup-python` / manylinux provide those interpreters).
+- Build one `cp38-abi3` wheel for each Linux x86-64 (manylinux2014), Windows x86-64, and Windows ARM64 target. Each wheel supports standard CPython **3.8 through 3.14** on that target.
 - Build an sdist, then publish to PyPI (trusted publishing).
 
 To publish macOS wheels for a version, manually run **Release (PyPI and crates.io)**
 from that version's tag with **Build and publish macOS wheels** enabled.
-The run builds Apple Silicon and Intel wheels and skips files already published.
+The run adds one universal2 wheel for Apple Silicon and Intel Macs and skips files already published.
+Source installs use the interpreter-specific ABI, including on PyPy.
+
 If the publish workflow needs a fix after a release tag already exists, run **Release
 (PyPI and crates.io)** from `main` and set **Existing release tag to build from this
 workflow revision** to that tag. The workflow builds the tagged sources using the
