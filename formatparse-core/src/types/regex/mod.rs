@@ -26,6 +26,7 @@ pub(crate) enum OffsetBoundary {
     BoundedFields {
         fields: Vec<OffsetSuffixField>,
         literal: Option<String>,
+        following_field: bool,
     },
 }
 

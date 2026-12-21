@@ -343,6 +343,36 @@ def test_global_offset_at_field_count_limit():
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "pattern, suffix, parse_tail, search_tail",
+    [
+        ("{dt:tg}{id:2.2d}{tail}", "42e3", "e3", "e"),
+        ("{dt:tg}{id:2.2d}{tail}", "42xAB", "xAB", "x"),
+        ("{dt:tg}{id:2.2d}{tail:f}", "42.5", 0.5, 0.5),
+        ("{dt:tg}{id:2.2d}{tail:f}", "42.5e3", 500.0, 500.0),
+    ],
+)
+def test_global_offset_before_integer_and_tail(api, pattern, suffix, parse_tail, search_tail):
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    matches = api(pattern, stamp + suffix)
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == 42
+    assert result.named["tail"] == (parse_tail if api is parse else search_tail)
+
+
+def test_global_offset_before_nested_integer_and_tail():
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    result = parse("{outer:{dt:tg}{id:2.2d}}{tail}", stamp + "42e3")
+    assert result is not None
+    assert result.named["outer"].named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["outer"].named["id"] == 42
+    assert result.named["tail"] == "e3"
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 @pytest.mark.parametrize("literal", ["", "7"])
 @pytest.mark.parametrize(
     "pattern, group_count, digits",
@@ -353,7 +383,9 @@ def test_global_offset_at_field_count_limit():
         (r"(?=4)[0-9]{2,3}", 0, "42"),
         (r"[0-9](?<=4)[0-9]", 0, "42"),
         (r"(?P<code_digits>[0-9]{2})(?!8)", 1, "42"),
+        (r"(?P<code_digits>[0-9]{2,3})(?!8)", 1, "42"),
         (r"(?P<digit>[0-9])\k<digit>", 1, "44"),
+        (r"(?P<digits>[0-9]{1,2})\k<digits>", 1, "4242"),
     ],
 )
 def test_global_offset_before_bounded_custom_field(api, literal, pattern, group_count, digits):
@@ -383,7 +415,7 @@ def test_global_offset_custom_backreference_still_constrains_the_match():
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
-@pytest.mark.parametrize("zone", ["+01:00", "+1:00", "+0100"])
+@pytest.mark.parametrize("zone", ["+01:00", "+1:00", "+0100", "+100"])
 @pytest.mark.parametrize(
     "field, suffix, expected",
     [
@@ -403,6 +435,20 @@ def test_global_offset_before_prefixed_integer(api, zone, field, suffix, expecte
     assert result.spans["dt"] == (0, len(stamp))
     assert result.named["dt"].utcoffset() == timedelta(hours=1)
     assert result.named["id"] == expected
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("zone, minutes", [("+100", 60), ("+159", 119)])
+def test_global_short_offset_before_integer_with_sign_specifier(api, zone, minutes):
+    stamp = f"20/1/1972 10:21:36 AM {zone}"
+    text = stamp + "42"
+    matches = api("{dt:tg}{id:+2.2d}", text)
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(minutes=minutes)
+    assert result.named["id"] == 42
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])

@@ -35,7 +35,7 @@ fn regular_offset_suffix(pattern: &str, mut ast: Ast) -> Option<String> {
 }
 
 /// Reuse bounded fancy syntax without captures. Otherwise use the engine's
-/// exact width and let the actual field check its captures and backreferences.
+/// width bounds and let the actual field check its captures and backreferences.
 fn fancy_offset_suffix(pattern: &str) -> Option<String> {
     let flags = FLAG_UNICODE | FLAG_IGNORE_NUMBERED_GROUPS_WHEN_NAMED_GROUPS_EXIST;
     let tree = Expr::parse_tree_with_flags(pattern, flags).ok()?;
@@ -52,10 +52,10 @@ fn fancy_offset_suffix(pattern: &str) -> Option<String> {
     }
     if info.start_group() == info.end_group() {
         Some(format!("(?:{pattern})"))
-    } else if info.const_size && info.min_size == info.max_size {
+    } else if info.min_size == info.max_size {
         Some(format!(r"[\s\S]{{{}}}", info.min_size))
     } else {
-        None
+        Some(format!(r"[\s\S]{{{},{}}}", info.min_size, info.max_size))
     }
 }
 

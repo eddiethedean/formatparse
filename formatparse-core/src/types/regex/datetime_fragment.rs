@@ -11,6 +11,7 @@ fn offset_suffix_pattern(
     fields: &[OffsetSuffixField],
     literal: Option<&str>,
     complete_offset: bool,
+    following_field: bool,
 ) -> Option<String> {
     let mut prefix = String::new();
     let mut endings = Vec::new();
@@ -28,8 +29,12 @@ fn offset_suffix_pattern(
     }
     if let Some(literal) = literal {
         endings.push(format!("{prefix}{literal}"));
+    } else if complete_offset && following_field && !prefix.is_empty() {
+        // The next field can consume a suffix that resembles a continuation of
+        // the number, such as a float starting with a decimal point.
+        endings.push(prefix);
     }
-    Some(endings.join("|"))
+    (!endings.is_empty()).then(|| endings.join("|"))
 }
 
 pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> String {
@@ -52,25 +57,36 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
             match offset_boundary {
                 OffsetBoundary::Strict => pattern.push_str(&format!("{OFFSET}{OFFSET_END}")),
                 OffsetBoundary::Literal(_) => pattern.push_str(OFFSET),
-                OffsetBoundary::BoundedFields { fields, literal } => {
-                    if let Some(bare) = offset_suffix_pattern(&fields, literal.as_deref(), false) {
-                        pattern.push_str(&format!("{OFFSET}(?:{OFFSET_END}|(?={bare}))"));
+                OffsetBoundary::BoundedFields {
+                    fields,
+                    literal,
+                    following_field,
+                } => {
+                    let literal = literal.as_deref();
+                    let bare_end = offset_suffix_pattern(&fields, literal, false, false)
+                        .map_or_else(
+                            || OFFSET_END.to_string(),
+                            |bare| format!("(?:{OFFSET_END}|(?={bare}))"),
+                        );
+                    let full_suffix = (following_field
+                        || fields
+                            .iter()
+                            .any(|field| field.after_complete_offset.is_some()))
+                    .then(|| offset_suffix_pattern(&fields, literal, true, following_field))
+                    .flatten();
+                    if let Some(suffix) = full_suffix {
+                        const LONG_OFFSET: &str = r"(?:\d{1,2}:|\d{2})[0-5][0-9]";
+                        const SHORT_OFFSET: &str = r"\d[0-5][0-9]";
+                        // Prefer the longer offset before trying a short one with
+                        // an adjacent radix prefix or a sign-aware integer.
+                        // Keep a malformed four-digit offset such as +1060 from
+                        // being split at its last digit.
+                        const SHORT_OFFSET_WITH_FIELD: &str = r"\d[0-5](?![6-9]\d(?!\d))[0-9]";
+                        pattern.push_str(&format!(
+                            "{LONG_OFFSET}(?:{bare_end}|(?={suffix}))|{SHORT_OFFSET}{bare_end}|{SHORT_OFFSET_WITH_FIELD}(?={suffix})"
+                        ));
                     } else {
-                        pattern.push_str(&format!("{OFFSET}{OFFSET_END}"));
-                    }
-                    if fields
-                        .iter()
-                        .any(|field| field.after_complete_offset.is_some())
-                    {
-                        // A colon or four compact digits determine the end of the offset.
-                        // A leading zero in a radix prefix cannot shorten that offset.
-                        if let Some(suffix) =
-                            offset_suffix_pattern(&fields, literal.as_deref(), true)
-                        {
-                            pattern.push_str(&format!(
-                                r"|(?:\d{{1,2}}:|\d{{2}})[0-5][0-9](?={suffix})"
-                            ));
-                        }
+                        pattern.push_str(&format!("{OFFSET}{bare_end}"));
                     }
                 }
             }

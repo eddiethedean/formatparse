@@ -194,6 +194,7 @@ fn collect_literal(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
 enum OffsetSuffixEnd {
     End,
     Literal(String),
+    Field,
     Other,
 }
 
@@ -240,7 +241,7 @@ fn collect_offset_suffix(
             fields.push(field);
             OffsetSuffixEnd::End
         } else {
-            return Ok(OffsetSuffixEnd::Other);
+            return Ok(OffsetSuffixEnd::Field);
         };
         if !matches!(end, OffsetSuffixEnd::End) {
             return Ok(end);
@@ -259,32 +260,38 @@ fn global_offset_boundary(
         return Ok(OffsetBoundary::Strict);
     }
     let mut fields = Vec::new();
-    let literal = match collect_offset_suffix(
+    let (literal, following_field) = match collect_offset_suffix(
         chars,
         nesting_depth,
         custom_patterns,
         composed_types,
         &mut fields,
     )? {
-        OffsetSuffixEnd::Literal(literal) => Some(literal),
-        OffsetSuffixEnd::Other => None,
+        OffsetSuffixEnd::Literal(literal) => (Some(literal), false),
+        OffsetSuffixEnd::Field => (None, true),
+        OffsetSuffixEnd::Other => (None, false),
         OffsetSuffixEnd::End if fields.is_empty() => return Ok(enclosing_boundary.clone()),
         OffsetSuffixEnd::End => match enclosing_boundary {
-            OffsetBoundary::Strict => None,
-            OffsetBoundary::Literal(literal) => Some(literal.clone()),
+            OffsetBoundary::Strict => (None, false),
+            OffsetBoundary::Literal(literal) => (Some(literal.clone()), false),
             OffsetBoundary::BoundedFields {
                 fields: outer,
                 literal,
+                following_field,
             } => {
                 fields.extend(outer.iter().cloned());
-                literal.clone()
+                (literal.clone(), *following_field)
             }
         },
     };
-    Ok(match (fields.is_empty(), literal) {
-        (true, Some(literal)) => OffsetBoundary::Literal(literal),
-        (true, None) => OffsetBoundary::Strict,
-        (false, literal) => OffsetBoundary::BoundedFields { fields, literal },
+    Ok(match (fields.is_empty(), literal, following_field) {
+        (true, Some(literal), _) => OffsetBoundary::Literal(literal),
+        (true, None, false) => OffsetBoundary::Strict,
+        (_, literal, following_field) => OffsetBoundary::BoundedFields {
+            fields,
+            literal,
+            following_field,
+        },
     })
 }
 
