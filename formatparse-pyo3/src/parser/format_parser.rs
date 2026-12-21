@@ -2,7 +2,6 @@ use crate::parser::matching::FieldCaptureSlices;
 use crate::pattern_cache::{extract_extra_types_identity, ExtraTypeIdentity};
 use crate::result::ParseResult;
 use fancy_regex::Regex;
-use formatparse_core::count_capturing_groups;
 use formatparse_core::parser::pattern::ComposedPattern;
 use formatparse_core::parser::MAX_FIELDS;
 use formatparse_core::{FieldSpec, FieldType};
@@ -185,10 +184,7 @@ impl FormatParser {
 
             for spec in &field_specs {
                 let pattern_groups = if matches!(spec.field_type, FieldType::Nested) {
-                    spec.nested_regex_body
-                        .as_ref()
-                        .map(|b| count_capturing_groups(b))
-                        .unwrap_or(0)
+                    spec.nested_regex_capture_count()
                 } else if !custom_converters.is_empty() {
                     crate::parser::matching::validate_custom_type_pattern(
                         spec,

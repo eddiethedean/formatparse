@@ -11,12 +11,21 @@ mod tests;
 pub use helpers::strftime_to_regex;
 
 use crate::types::definitions::{FieldSpec, FieldType};
+use fancy_regex::Expr;
 use std::collections::HashMap;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct OffsetSuffixField {
     bare: Option<String>,
     after_complete_offset: Option<String>,
+    captures: usize,
+    subroutine_prefix: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) enum OffsetSuffixPart {
+    EnclosingCapture,
+    Field(OffsetSuffixField),
 }
 
 #[derive(Clone)]
@@ -24,13 +33,27 @@ pub(crate) enum OffsetBoundary {
     Strict,
     Literal(String),
     BoundedFields {
-        fields: Vec<OffsetSuffixField>,
+        fields: Vec<OffsetSuffixPart>,
         literal: Option<String>,
         following_field: bool,
     },
 }
 
 impl FieldSpec {
+    /// Count groups in an embedded fragment that can refer to later fields.
+    pub fn nested_regex_capture_count(&self) -> usize {
+        fn groups(expr: &Expr) -> usize {
+            usize::from(matches!(expr, Expr::Group(_)))
+                + expr.children_iter().map(groups).sum::<usize>()
+        }
+
+        self.nested_regex_body.as_ref().map_or(0, |body| {
+            Expr::parse_tree(body)
+                .map(|tree| groups(&tree.expr))
+                .unwrap_or(usize::MAX)
+        })
+    }
+
     /// A bounded field body that can begin inside a digit run following an offset.
     pub(crate) fn bounded_offset_suffix(
         &self,
@@ -41,7 +64,7 @@ impl FieldSpec {
                 let width = self.precision.filter(|&width| width > 0)?;
                 (self.alignment.is_none() || self.width == Some(width)).then(|| OffsetSuffixField {
                     bare: Some(string::pattern(self, None, false)),
-                    after_complete_offset: None,
+                    ..OffsetSuffixField::default()
                 })
             }
             FieldType::Integer => numeric::bounded_offset_suffix(self),

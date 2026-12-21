@@ -2,7 +2,7 @@
 
 use crate::error::FormatParseError;
 use crate::types::definitions::{FieldSpec, FieldType};
-use crate::types::regex::{OffsetBoundary, OffsetSuffixField};
+use crate::types::regex::{OffsetBoundary, OffsetSuffixPart};
 use regex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -204,7 +204,7 @@ fn collect_offset_suffix(
     nesting_depth: usize,
     custom_patterns: &HashMap<String, String>,
     composed_types: &HashMap<String, Arc<ComposedPattern>>,
-    fields: &mut Vec<OffsetSuffixField>,
+    fields: &mut Vec<OffsetSuffixPart>,
 ) -> Result<OffsetSuffixEnd, FormatParseError> {
     loop {
         let literal = collect_literal(&mut chars);
@@ -222,6 +222,7 @@ fn collect_offset_suffix(
             return Ok(OffsetSuffixEnd::Other);
         }
         let end = if let Some(child) = composed_child(&next, composed_types) {
+            fields.push(OffsetSuffixPart::EnclosingCapture);
             collect_offset_suffix(
                 child.format.chars().peekable(),
                 0,
@@ -230,6 +231,7 @@ fn collect_offset_suffix(
                 fields,
             )?
         } else if let Some(inner) = next.nested_subpattern.as_deref() {
+            fields.push(OffsetSuffixPart::EnclosingCapture);
             collect_offset_suffix(
                 inner.chars().peekable(),
                 nesting_depth + 1,
@@ -238,7 +240,7 @@ fn collect_offset_suffix(
                 fields,
             )?
         } else if let Some(field) = next.bounded_offset_suffix(custom_patterns) {
-            fields.push(field);
+            fields.push(OffsetSuffixPart::Field(field));
             OffsetSuffixEnd::End
         } else {
             return Ok(OffsetSuffixEnd::Field);

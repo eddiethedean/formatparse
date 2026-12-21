@@ -68,6 +68,7 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
         // A sign specifier needs the full grammar after a complete offset.
         bare: spec.sign.is_none().then(|| format!("{padding}{digits}")),
         after_complete_offset,
+        ..OffsetSuffixField::default()
     })
 }
 

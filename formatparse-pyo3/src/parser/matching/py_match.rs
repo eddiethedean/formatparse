@@ -1,7 +1,7 @@
 use crate::match_rs::{Match, MatchInit};
 use crate::result::ParseResult;
 use fancy_regex::{Captures, Regex};
-use formatparse_core::{count_capturing_groups, FieldSpec, FieldType};
+use formatparse_core::{FieldSpec, FieldType};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
@@ -331,10 +331,7 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
         for (i, spec) in field_specs.iter().enumerate() {
             // Capturing groups inside this field's regex fragment (custom converters or nested).
             let pattern_groups = if matches!(spec.field_type, FieldType::Nested) {
-                spec.nested_regex_body
-                    .as_ref()
-                    .map(|b| count_capturing_groups(b))
-                    .unwrap_or(0)
+                spec.nested_regex_capture_count()
             } else if !custom_converters.is_empty() {
                 validate_custom_type_pattern(spec, custom_converters, py)?
             } else {

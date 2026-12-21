@@ -234,7 +234,9 @@ def test_global_with_timezone(day, zone, minutes):
     assert result.named["dt"].utcoffset() == timedelta(minutes=minutes)
 
 
-@pytest.mark.parametrize("zone", ["+1:000", "-05300", "+1:99", "+10:99", "-1:60", "+160", "-1060"])
+@pytest.mark.parametrize(
+    "zone", ["+1:000", "-05300", "+1:99", "+10:99", "-1:60", "+160", "-1060", "+1060"]
+)
 def test_global_rejects_malformed_offset(zone):
     assert parse("{:tg}", f"20/1/1972 10:21:36 AM {zone}") is None
 
@@ -382,6 +384,8 @@ def test_global_offset_before_nested_integer_and_tail():
         (r"(?=4[0-9]+)[0-9]{2}", 0, "42"),
         (r"(?=4)[0-9]{2,3}", 0, "42"),
         (r"[0-9](?<=4)[0-9]", 0, "42"),
+        (r"(?<=0)[0-9]{2}", 0, "042"),
+        (r"(?<=0)(?P<code_digits>[0-9]{2})", 1, "042"),
         (r"(?P<code_digits>[0-9]{2})(?!8)", 1, "42"),
         (r"(?P<code_digits>[0-9]{2,3})(?!8)", 1, "42"),
         (r"(?P<digit>[0-9])\k<digit>", 1, "44"),
@@ -414,6 +418,44 @@ def test_global_offset_custom_backreference_still_constrains_the_match():
     assert parse("{dt:tg}{id:Code}", text, extra_types={"Code": code}) is None
 
 
+@pytest.mark.parametrize("api", [search, findall, findall_iter])
+@pytest.mark.parametrize("tail", [".5", "e3", "2"])
+def test_global_offset_rejects_partial_variable_width_backreference(api, tail):
+    code = with_pattern(r"(?P<digits>[0-9]{1,2})\k<digits>", 1)(lambda text: int(text))
+    text = "20/1/1972 10:21:36 AM +01:0044" + tail
+    matches = api("{dt:tg}{id:Code}", text, extra_types={"Code": code})
+    if api is search:
+        assert matches is None
+    else:
+        assert not list(matches)
+
+
+@pytest.mark.parametrize(
+    "pattern, text",
+    [
+        ("{stamp:{dt:tg}}{:Code}!", "4242"),
+        ("{dt:tg}{outer:{id:Code}}!", "4242"),
+        ("{dt:tg}{id:First}{outer:{id:Code}}!", "4244242"),
+    ],
+)
+def test_global_offset_custom_backreference_crosses_nested_field_boundaries(
+    pattern, text
+):
+    code = with_pattern(r"(?P<digits>[0-9]{1,2})\k<digits>", 1)(lambda text: int(text))
+    first = with_pattern(r"([0-9]{3})", 1)(lambda text: int(text))
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    result = parse(
+        pattern, stamp + text + "!", extra_types={"Code": code, "First": first}
+    )
+    assert result is not None
+    datetime_fields = result.named.get("stamp", result)
+    assert datetime_fields.named["dt"].utcoffset() == timedelta(hours=1)
+    if "outer" in result.named:
+        assert result.named["outer"].named["id"] == 4242
+    else:
+        assert result.fixed == (4242,)
+
+
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 @pytest.mark.parametrize("zone", ["+01:00", "+1:00", "+0100", "+100"])
 @pytest.mark.parametrize(
@@ -438,17 +480,29 @@ def test_global_offset_before_prefixed_integer(api, zone, field, suffix, expecte
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
-@pytest.mark.parametrize("zone, minutes", [("+100", 60), ("+159", 119)])
-def test_global_short_offset_before_integer_with_sign_specifier(api, zone, minutes):
+@pytest.mark.parametrize(
+    "zone, minutes, field, digits, expected",
+    [
+        ("+100", 60, "+2.2d", "42", 42),
+        ("+159", 119, "+2.2d", "42", 42),
+        ("+159", 119, "+1.1d", "4", 4),
+        ("+106", 66, "+1.1d", "0", 0),
+        ("-559", -359, "2.2x", "0x4A", 74),
+        ("+159", 119, "2.2x", "0x4A", 74),
+    ],
+)
+def test_global_short_offset_before_integer_with_sign_or_prefix(
+    api, zone, minutes, field, digits, expected
+):
     stamp = f"20/1/1972 10:21:36 AM {zone}"
-    text = stamp + "42"
-    matches = api("{dt:tg}{id:+2.2d}", text)
+    text = stamp + digits
+    matches = api("{dt:tg}{id:" + field + "}", text)
     (result,) = [matches] if api in (parse, search) else matches
     assert result is not None
     assert result.span == (0, len(text))
     assert result.spans["dt"] == (0, len(stamp))
     assert result.named["dt"].utcoffset() == timedelta(minutes=minutes)
-    assert result.named["id"] == 42
+    assert result.named["id"] == expected
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
@@ -495,11 +549,11 @@ def test_global_offset_at_nested_field_boundary(api, pattern, suffix, dt_path, i
 @pytest.mark.parametrize(
     "field, text",
     [
-        ("{id:+1.1d}", "+1060"),
-        ("{id:2.2d}", "+1060xFF"),
+        ("{id:+1.1d}", "+1990"),
+        ("{id:2.2d}", "+1990xFF"),
         ("{id:2.2d}", "+01:0042O7"),
         ("{id:2.2d}", "+01:0042B1"),
-        ("{id:1.1d}", "+1060xF"),
+        ("{id:1.1d}", "+1990xF"),
         ("{id:2.2d}", "+01:00423"),
         ("{id:2.2d}", "+01:0042.5"),
         ("{id:2.2d}", "+01:0042e3"),

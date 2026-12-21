@@ -1,5 +1,5 @@
 use fancy_regex::Captures;
-use formatparse_core::{count_capturing_groups, FieldSpec, FieldType};
+use formatparse_core::{FieldSpec, FieldType};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
@@ -46,10 +46,7 @@ pub(crate) fn per_field_capture_geometry(
         let pattern_groups = if let Some(pc) = precomputed_pattern_groups {
             pc.get(i).copied().unwrap_or(0)
         } else if matches!(spec.field_type, FieldType::Nested) {
-            spec.nested_regex_body
-                .as_ref()
-                .map(|b| count_capturing_groups(b))
-                .unwrap_or(0)
+            spec.nested_regex_capture_count()
         } else if !custom_converters.is_empty() {
             validate_custom_type_pattern(spec, custom_converters, py)?
         } else {

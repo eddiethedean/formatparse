@@ -1,30 +1,43 @@
 //! Regex patterns for datetime fragment field types.
 
 use super::helpers::strftime_to_regex;
-use super::{OffsetBoundary, OffsetSuffixField};
+use super::{OffsetBoundary, OffsetSuffixPart};
 use crate::types::definitions::{FieldSpec, FieldType};
 
 const OFFSET_END: &str = r"(?![.:]?\d)";
 const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
 
-fn offset_suffix_pattern(
-    fields: &[OffsetSuffixField],
+fn offset_suffix_assertion(
+    fields: &[OffsetSuffixPart],
     literal: Option<&str>,
     complete_offset: bool,
     following_field: bool,
 ) -> Option<String> {
     let mut prefix = String::new();
     let mut endings = Vec::new();
-    for field in fields {
+    let mut relative_group = 0;
+    // A double negative lookahead discards captures set by subroutine calls.
+    let assertion = |endings: Vec<String>| {
+        (!endings.is_empty()).then(|| format!("(?!(?!{}))", endings.join("|")))
+    };
+    for part in fields {
+        relative_group += 1;
+        let OffsetSuffixPart::Field(field) = part else {
+            continue;
+        };
         let body = if complete_offset {
             field.after_complete_offset.as_ref().or(field.bare.as_ref())
         } else {
             field.bare.as_ref()
         };
-        let Some(body) = body else {
-            return (!endings.is_empty()).then(|| endings.join("|"));
-        };
-        prefix.push_str(body);
+        if let Some(before_capture) = &field.subroutine_prefix {
+            prefix.push_str(&format!(r"{before_capture}\g<+{relative_group}>"));
+        } else if let Some(body) = body {
+            prefix.push_str(body);
+        } else {
+            return assertion(endings);
+        }
+        relative_group += field.captures;
         endings.push(format!("{prefix}{DECIMAL_END}{OFFSET_END}"));
     }
     if let Some(literal) = literal {
@@ -34,7 +47,7 @@ fn offset_suffix_pattern(
         // the number, such as a float starting with a decimal point.
         endings.push(prefix);
     }
-    (!endings.is_empty()).then(|| endings.join("|"))
+    assertion(endings)
 }
 
 pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> String {
@@ -63,28 +76,23 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
                     following_field,
                 } => {
                     let literal = literal.as_deref();
-                    let bare_end = offset_suffix_pattern(&fields, literal, false, false)
+                    let bare_end = offset_suffix_assertion(&fields, literal, false, false)
                         .map_or_else(
                             || OFFSET_END.to_string(),
-                            |bare| format!("(?:{OFFSET_END}|(?={bare}))"),
+                            |bare| format!("(?:{OFFSET_END}|{bare})"),
                         );
-                    let full_suffix = (following_field
-                        || fields
-                            .iter()
-                            .any(|field| field.after_complete_offset.is_some()))
-                    .then(|| offset_suffix_pattern(&fields, literal, true, following_field))
-                    .flatten();
-                    if let Some(suffix) = full_suffix {
-                        const LONG_OFFSET: &str = r"(?:\d{1,2}:|\d{2})[0-5][0-9]";
-                        const SHORT_OFFSET: &str = r"\d[0-5][0-9]";
-                        // Prefer the longer offset before trying a short one with
-                        // an adjacent radix prefix or a sign-aware integer.
-                        // Keep a malformed four-digit offset such as +1060 from
-                        // being split at its last digit.
-                        const SHORT_OFFSET_WITH_FIELD: &str = r"\d[0-5](?![6-9]\d(?!\d))[0-9]";
-                        pattern.push_str(&format!(
-                            "{LONG_OFFSET}(?:{bare_end}|(?={suffix}))|{SHORT_OFFSET}{bare_end}|{SHORT_OFFSET_WITH_FIELD}(?={suffix})"
-                        ));
+                    let has_full_field = fields.iter().any(|part| {
+                        matches!(part, OffsetSuffixPart::Field(field) if field.after_complete_offset.is_some())
+                    });
+                    let full_end = if following_field || has_full_field {
+                        offset_suffix_assertion(&fields, literal, true, following_field)
+                    } else {
+                        None
+                    };
+                    // The greedy hour prefers a valid four-digit compact offset.
+                    // Both compact lengths can use the full bounded field grammar.
+                    if let Some(full_end) = full_end {
+                        pattern.push_str(&format!("{OFFSET}(?:{bare_end}|{full_end})"));
                     } else {
                         pattern.push_str(&format!("{OFFSET}{bare_end}"));
                     }

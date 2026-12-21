@@ -12,17 +12,14 @@ use std::collections::HashMap;
 /// A custom suffix can delimit an offset when its regex consumes a bounded,
 /// nonempty span. The lookahead must leave capture groups to the actual field.
 pub(super) fn bounded_offset_suffix(pattern: &str) -> Option<OffsetSuffixField> {
-    let bare = match regex_syntax::ast::parse::Parser::new().parse(pattern) {
-        Ok(ast) => regular_offset_suffix(pattern, ast)?,
-        Err(_) => fancy_offset_suffix(pattern)?,
-    };
-    Some(OffsetSuffixField {
-        bare: Some(bare),
-        after_complete_offset: None,
-    })
+    let (prefix, body, _) = crate::rewrite_field_fragments_for_engine_anchor(pattern, "");
+    match regex_syntax::ast::parse::Parser::new().parse(&body) {
+        Ok(ast) => regular_offset_suffix(prefix, &body, ast),
+        Err(_) => fancy_offset_suffix(prefix, &body),
+    }
 }
 
-fn regular_offset_suffix(pattern: &str, mut ast: Ast) -> Option<String> {
+fn regular_offset_suffix(prefix: String, pattern: &str, mut ast: Ast) -> Option<OffsetSuffixField> {
     let hir = regex_syntax::hir::translate::Translator::new()
         .translate(pattern, &ast)
         .ok()?;
@@ -30,13 +27,15 @@ fn regular_offset_suffix(pattern: &str, mut ast: Ast) -> Option<String> {
         return None;
     }
     hir.properties().maximum_len()?;
-    remove_captures(&mut ast);
-    Some(format!("(?:{ast})"))
+    let captures = remove_captures(&mut ast);
+    Some(OffsetSuffixField {
+        bare: Some(format!("{prefix}(?:{ast})")),
+        captures,
+        ..OffsetSuffixField::default()
+    })
 }
 
-/// Reuse bounded fancy syntax without captures. Otherwise use the engine's
-/// width bounds and let the actual field check its captures and backreferences.
-fn fancy_offset_suffix(pattern: &str) -> Option<String> {
+fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixField> {
     let flags = FLAG_UNICODE | FLAG_IGNORE_NUMBERED_GROUPS_WHEN_NAMED_GROUPS_EXIST;
     let tree = Expr::parse_tree_with_flags(pattern, flags).ok()?;
     // A numbered reference in an embedded regex may refer to a group outside
@@ -50,12 +49,20 @@ fn fancy_offset_suffix(pattern: &str) -> Option<String> {
     if info.min_size == 0 || info.max_size == usize::MAX {
         return None;
     }
-    if info.start_group() == info.end_group() {
-        Some(format!("(?:{pattern})"))
-    } else if info.min_size == info.max_size {
-        Some(format!(r"[\s\S]{{{}}}", info.min_size))
+    let captures = info.end_group() - info.start_group();
+    if captures == 0 {
+        Some(OffsetSuffixField {
+            bare: Some(format!("{prefix}(?:{pattern})")),
+            ..OffsetSuffixField::default()
+        })
     } else {
-        Some(format!(r"[\s\S]{{{},{}}}", info.min_size, info.max_size))
+        // Call the actual field to test its captures and backreferences without
+        // putting a second copy of its groups in the lookahead.
+        Some(OffsetSuffixField {
+            captures,
+            subroutine_prefix: Some(prefix),
+            ..OffsetSuffixField::default()
+        })
     }
 }
 
@@ -79,21 +86,22 @@ fn has_regular_match_extent(expr: &Expr) -> bool {
     ) && expr.children_iter().all(has_regular_match_extent)
 }
 
-fn remove_captures(ast: &mut Ast) {
+fn remove_captures(ast: &mut Ast) -> usize {
     match ast {
         Ast::Group(group) => {
-            if group.is_capturing() {
+            let capturing = group.is_capturing();
+            if capturing {
                 group.kind = GroupKind::NonCapturing(Flags {
                     span: group.span,
                     items: Vec::new(),
                 });
             }
-            remove_captures(&mut group.ast);
+            usize::from(capturing) + remove_captures(&mut group.ast)
         }
         Ast::Repetition(repetition) => remove_captures(&mut repetition.ast),
-        Ast::Alternation(alternation) => alternation.asts.iter_mut().for_each(remove_captures),
-        Ast::Concat(concat) => concat.asts.iter_mut().for_each(remove_captures),
-        _ => {}
+        Ast::Alternation(alternation) => alternation.asts.iter_mut().map(remove_captures).sum(),
+        Ast::Concat(concat) => concat.asts.iter_mut().map(remove_captures).sum(),
+        _ => 0,
     }
 }
 
