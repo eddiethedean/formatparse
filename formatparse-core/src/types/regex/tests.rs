@@ -419,9 +419,26 @@ fn test_global_datetime_preserves_public_positional_capture_indices() {
     let stamp = "20/1/1972 10:21:36 AM +01:00";
     let text = format!("{stamp}4243");
     let captures = regex.captures(&text).unwrap().unwrap();
-    assert_eq!(regex.captures_len(), 3);
     assert_eq!(captures.get(1).unwrap().as_str(), stamp);
     assert_eq!(captures.get(2).unwrap().as_str(), "4243");
+}
+
+#[test]
+fn test_global_datetime_public_search_checks_the_actual_lazy_capture_end() {
+    let custom = HashMap::from([(
+        "Code".to_string(),
+        r"(?P<digit>[0-9]{1,2}?)\k<digit>".to_string(),
+    )]);
+    let (_, search, ..) = crate::parse_pattern("{:tg}{:Code}", &custom, false, 0).unwrap();
+    let regex = Regex::new(&search).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}4444");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.get(0).unwrap().as_str(), text);
+    assert_eq!(captures.get(1).unwrap().as_str(), stamp);
+    assert_eq!(captures.get(2).unwrap().as_str(), "4444");
+    let captures = regex.captures("20/1/19724444").unwrap().unwrap();
+    assert_eq!(captures.get(2).unwrap().as_str(), "44");
 }
 
 #[test]

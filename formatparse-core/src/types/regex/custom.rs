@@ -12,6 +12,8 @@ use regex_syntax::hir::{Class, ClassUnicode, HirKind};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+const ALL_ASCII_DIGITS: u16 = (1 << 10) - 1;
+
 /// A custom suffix can delimit an offset when its regex consumes a bounded,
 /// nonempty span. The lookahead must leave capture groups to the actual field.
 pub(super) fn bounded_offset_suffix(pattern: &str) -> Option<OffsetSuffixField> {
@@ -55,7 +57,7 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
         return None;
     }
     let captures = info.end_group() - info.start_group();
-    let explicit_delimiter = has_trailing_delimiter(&info);
+    let explicit_delimiter = trailing_delimiter_digits(&info).is_some();
     if captures == 0 {
         Some(OffsetSuffixField {
             bare: Some(format!("{prefix}(?:{pattern})")),
@@ -76,49 +78,59 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
     }
 }
 
-/// A trailing assertion can establish a boundary by requiring a literal or
-/// a nondigit class at that position on every matching path.
-fn has_trailing_delimiter(info: &Info<'_>) -> bool {
-    match info.expr {
-        Expr::LookAround(_, LookAround::LookAhead) => starts_with_delimiter(&info.children[0]),
+/// A trailing assertion can establish a boundary by restricting what may
+/// follow the field. Track the union of its possible ASCII digit starters so
+/// a digit class and its equivalent literal alternation agree.
+fn trailing_delimiter_digits(info: &Info<'_>) -> Option<u16> {
+    let digits = match info.expr {
+        Expr::LookAround(_, LookAround::LookAhead) => delimiter_start_digits(&info.children[0]),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
-            has_trailing_delimiter(&info.children[0])
+            trailing_delimiter_digits(&info.children[0])
         }
         Expr::Concat(_) => {
             for child in info.children.iter().rev() {
-                if has_trailing_delimiter(child) {
-                    return true;
+                if let Some(digits) = trailing_delimiter_digits(child) {
+                    return Some(digits);
                 }
                 if child.max_size != 0 {
                     break;
                 }
             }
-            false
+            None
         }
-        Expr::Alt(_) => info.children.iter().all(has_trailing_delimiter),
-        _ => false,
-    }
+        Expr::Alt(_) => alternate_digits(info.children.iter().map(trailing_delimiter_digits)),
+        _ => None,
+    }?;
+    (digits != ALL_ASCII_DIGITS).then_some(digits)
 }
 
-fn starts_with_delimiter(info: &Info<'_>) -> bool {
+fn delimiter_start_digits(info: &Info<'_>) -> Option<u16> {
     match info.expr {
-        Expr::Literal { val, .. } => !val.is_empty(),
-        Expr::GeneralNewline { .. } => true,
-        Expr::Delegate { inner, .. } => delimiter_atom(inner),
+        Expr::Literal { val, .. } => val.bytes().next().map(|byte| ascii_digit_bits(byte, byte)),
+        Expr::GeneralNewline { .. } => Some(0),
+        Expr::Delegate { inner, .. } => delimiter_atom_digits(inner),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
-            starts_with_delimiter(&info.children[0])
+            delimiter_start_digits(&info.children[0])
         }
         Expr::Concat(_) => info
             .children
             .iter()
             .find(|child| child.max_size != 0)
-            .is_some_and(starts_with_delimiter),
-        Expr::Alt(_) => info.children.iter().all(starts_with_delimiter),
-        _ => false,
+            .and_then(delimiter_start_digits),
+        Expr::Alt(_) => alternate_digits(info.children.iter().map(delimiter_start_digits)),
+        _ => None,
     }
 }
 
-fn delimiter_atom(pattern: &str) -> bool {
+fn alternate_digits(mut choices: impl Iterator<Item = Option<u16>>) -> Option<u16> {
+    choices.try_fold(0, |digits, choice| choice.map(|choice| digits | choice))
+}
+
+fn ascii_digit_bits(start: u8, end: u8) -> u16 {
+    (start.max(b'0')..=end.min(b'9')).fold(0, |bits, digit| bits | (1 << (digit - b'0')))
+}
+
+fn delimiter_atom_digits(pattern: &str) -> Option<u16> {
     static DIGITS: LazyLock<ClassUnicode> = LazyLock::new(|| {
         let hir = regex_syntax::Parser::new()
             .parse(r"\d")
@@ -128,19 +140,20 @@ fn delimiter_atom(pattern: &str) -> bool {
         };
         digits
     });
-    let Ok(hir) = regex_syntax::Parser::new().parse(pattern) else {
-        return false;
-    };
+    let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
     match hir.into_kind() {
         HirKind::Class(Class::Unicode(mut class)) => {
             class.intersect(&DIGITS);
-            class.ranges().is_empty()
+            class.iter().try_fold(0, |bits, range| {
+                (range.end() <= '9')
+                    .then(|| bits | ascii_digit_bits(range.start() as u8, range.end() as u8))
+            })
         }
-        HirKind::Class(Class::Bytes(class)) => class
-            .iter()
-            .all(|range| range.end() < b'0' || range.start() > b'9'),
-        HirKind::Literal(literal) => !literal.0.is_empty(),
-        _ => false,
+        HirKind::Class(Class::Bytes(class)) => Some(class.iter().fold(0, |bits, range| {
+            bits | ascii_digit_bits(range.start(), range.end())
+        })),
+        HirKind::Literal(literal) => literal.0.first().map(|&byte| ascii_digit_bits(byte, byte)),
+        _ => None,
     }
 }
 

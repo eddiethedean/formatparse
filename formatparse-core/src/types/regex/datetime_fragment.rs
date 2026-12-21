@@ -3,44 +3,83 @@
 use super::helpers::strftime_to_regex;
 use super::{OffsetBoundary, OffsetSuffixPart};
 use crate::types::definitions::{FieldSpec, FieldType};
+use fancy_regex::internal::{analyze, AnalyzeContext, Info};
 use fancy_regex::Expr;
 use std::sync::LazyLock;
 
 const OFFSET_END: &str = r"(?![.:]?\d)";
 const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
 
-pub(crate) fn offset_end_guard(marker_distance: usize) -> String {
-    format!("(?(-{marker_distance}){DECIMAL_END}{OFFSET_END})")
+pub(crate) fn offset_end_guard() -> String {
+    // The timezone calls this group after backtracking into its adjacent-field
+    // branch. Defining it last leaves all field capture indices intact.
+    format!("(?(DEFINE)())(?(-1){DECIMAL_END}{OFFSET_END})")
 }
 
 /// Recover a terminal global datetime in a raw regex subpattern, including
 /// copies wrapped in noncapturing groups. Match both the generated text and
 /// its place in the regex tree before substituting a contextual boundary.
-pub(crate) fn embedded_global_datetime(regex: &str) -> Option<(&str, &str)> {
-    static STRICT: LazyLock<(String, Expr)> = LazyLock::new(|| {
-        let regex = global_datetime_pattern(&OffsetBoundary::Strict);
-        let expr = Expr::parse_tree(&regex)
-            .expect("the global datetime fragment is a valid regex")
-            .expr;
-        (regex, expr)
-    });
-    let (strict, datetime) = &*STRICT;
-    let start = regex.rfind(strict)?;
-    let end = start + strict.len();
+pub(crate) fn embedded_global_datetime(regex: &str) -> Option<(&str, &str, usize)> {
+    static STRICT: LazyLock<String> =
+        LazyLock::new(|| global_datetime_pattern(&OffsetBoundary::Strict, 0));
+    let start = regex.rfind(STRICT.as_str())?;
+    let end = start + STRICT.len();
+    let before = &regex[..start];
     let after = &regex[end..];
-    if !after.chars().all(|ch| ch == ')') {
-        return None;
+    // A probe group identifies the generated fragment even when scoped flags
+    // change the parsed datetime expression. Keep the caller's regex verbatim.
+    let mut probe = String::from("__formatparse_global_datetime");
+    while regex.contains(&probe) {
+        probe.push('_');
     }
-    let tree = Expr::parse_tree(regex).ok()?;
-    let mut terminal = &tree.expr;
-    while terminal != datetime {
-        terminal = match terminal {
-            Expr::Group(body) => body,
-            Expr::Concat(parts) => parts.last()?,
+    let probed = format!("{before}(?P<{probe}>x){after}");
+    let tree = Expr::parse_tree(&probed).ok()?;
+    let index = tree.named_groups.get(&probe)?.single_index()?;
+    let info = analyze(&tree, AnalyzeContext::default()).ok()?;
+    let mut terminal = &info;
+    while !(matches!(terminal.expr, Expr::Group(_)) && terminal.start_group() == index) {
+        terminal = match terminal.expr {
+            Expr::Group(_) => &terminal.children[0],
+            Expr::Concat(_) => terminal
+                .children
+                .iter()
+                .rev()
+                .find(|child| !assertion_only(child))?,
             _ => return None,
         };
     }
-    Some((&regex[..start], after))
+    Some((before, after, info.end_group() - terminal.end_group()))
+}
+
+// fancy-regex 0.21 can associate multiple captures with a name. Older
+// releases store the capture index directly.
+trait SingleIndex {
+    fn single_index(&self) -> Option<usize>;
+}
+
+impl SingleIndex for usize {
+    fn single_index(&self) -> Option<usize> {
+        Some(*self)
+    }
+}
+
+impl SingleIndex for Vec<usize> {
+    fn single_index(&self) -> Option<usize> {
+        let [index] = self.as_slice() else {
+            return None;
+        };
+        Some(*index)
+    }
+}
+
+fn assertion_only(info: &Info<'_>) -> bool {
+    match info.expr {
+        Expr::Empty | Expr::LookAround(_, _) | Expr::Assertion(_) => true,
+        Expr::Group(_) | Expr::Concat(_) | Expr::Alt(_) | Expr::AtomicGroup(_) => {
+            info.children.iter().all(assertion_only)
+        }
+        _ => false,
+    }
 }
 
 fn offset_suffix_assertion(
@@ -48,10 +87,11 @@ fn offset_suffix_assertion(
     literal: Option<&str>,
     complete_offset: bool,
     following_field: bool,
+    trailing_captures: usize,
 ) -> Option<String> {
     let mut prefix = String::new();
     let mut endings = Vec::new();
-    let mut relative_group = 0;
+    let mut relative_group = trailing_captures;
     // A double negative lookahead discards captures set by subroutine calls.
     let assertion = |endings: Vec<String>| {
         (!endings.is_empty()).then(|| format!("(?!(?!{}))", endings.join("|")))
@@ -94,7 +134,10 @@ fn offset_suffix_assertion(
     assertion(endings)
 }
 
-pub(crate) fn global_datetime_pattern(offset_boundary: &OffsetBoundary) -> String {
+pub(crate) fn global_datetime_pattern(
+    offset_boundary: &OffsetBoundary,
+    trailing_captures: usize,
+) -> String {
     // Global format: 21/11/2011 10:21:36 AM +1000 or 21-Nov-2011 10:21:36 AM +1:00
     // Following literals and bounded fields can consume digits immediately after the offset.
     // Otherwise reject partial offsets in +10000, +100:00 or +1:00.5.
@@ -105,28 +148,30 @@ pub(crate) fn global_datetime_pattern(offset_boundary: &OffsetBoundary) -> Strin
             pattern.push_str(&format!("{OFFSET}{OFFSET_END}"));
         }
         OffsetBoundary::Literal(_) => pattern.push_str(OFFSET),
-        // The terminal guard checks the actual match after the suffix
-        // has consumed its input. The empty capture marks the branch
-        // that needed a field to delimit the timezone.
-        OffsetBoundary::BoundedFields { .. } if offset_boundary.end_marker_distance().is_some() => {
-            pattern.push_str(&format!("{OFFSET}(?:{OFFSET_END}|())"));
-        }
         OffsetBoundary::BoundedFields {
             fields,
             literal,
             following_field,
             ..
         } => {
+            if let Some(distance) = offset_boundary.end_marker_distance() {
+                let marker = distance + trailing_captures;
+                pattern.push_str(&format!(r"{OFFSET}(?:{OFFSET_END}|\g<+{marker}>)"));
+                pattern.push_str("))?)?");
+                return pattern;
+            }
             let literal = literal.as_deref();
-            let bare_end = offset_suffix_assertion(fields, literal, false, false).map_or_else(
-                || OFFSET_END.to_string(),
-                |bare| format!("(?:{OFFSET_END}|{bare})"),
-            );
+            let bare_end =
+                offset_suffix_assertion(fields, literal, false, false, trailing_captures)
+                    .map_or_else(
+                        || OFFSET_END.to_string(),
+                        |bare| format!("(?:{OFFSET_END}|{bare})"),
+                    );
             let has_full_field = fields.iter().any(|part| {
                 matches!(part, OffsetSuffixPart::Field(field) if field.after_complete_offset.is_some())
             });
             let full_end = if *following_field || has_full_field {
-                offset_suffix_assertion(fields, literal, true, *following_field)
+                offset_suffix_assertion(fields, literal, true, *following_field, trailing_captures)
             } else {
                 None
             };
@@ -154,7 +199,7 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
             // RFC2822: Mon, 21 Nov 2011 10:21:36 +1000 or +10:00 (optional weekday)
             r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+)?\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+[+-]\d{2}:?\d{2,4}".to_string()
         }
-        FieldType::DateTimeGlobal => global_datetime_pattern(&offset_boundary),
+        FieldType::DateTimeGlobal => global_datetime_pattern(&offset_boundary, 0),
         FieldType::DateTimeUS => {
             // US format: 11/21/2011 10:21:36 AM +1000 or 11-Nov-2011 10:21:36 AM +1000 or Nov-21-2011 10:21:36 AM +1000
             r"(?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{1,2}[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-]\d{2}:?\d{2,4})?)?".to_string()

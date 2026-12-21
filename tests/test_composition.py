@@ -136,12 +136,22 @@ def test_composed_type_at_global_offset_boundary(
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
-@pytest.mark.parametrize("wrapper", ["{}", "(?:{})"])
+@pytest.mark.parametrize(
+    "wrapper, extra_groups",
+    [
+        ("{}", 0),
+        ("(?:{})", 0),
+        ("(?i:{})", 0),
+        ("(?:{})(?=42)", 0),
+        ("(?:{}(?=(42)))", 1),
+    ],
+)
 @pytest.mark.parametrize("prefix", ["", "on "])
-def test_raw_regex_subpattern_before_bounded_field(api, wrapper, prefix):
+def test_raw_regex_subpattern_before_bounded_field(api, wrapper, extra_groups, prefix):
     child = compile(prefix + "{dt:tg}")
     converter = with_pattern(
-        wrapper.format(child.regex_subpattern), child.regex_capturing_group_count
+        wrapper.format(child.regex_subpattern),
+        child.regex_capturing_group_count + extra_groups,
     )(lambda value: child.parse(value))
     stamp = prefix + "20/1/1972 10:21:36 AM +01:00"
     text = stamp + "42"
@@ -157,7 +167,8 @@ def test_raw_regex_subpattern_before_bounded_field(api, wrapper, prefix):
 def test_raw_regex_subpattern_before_a_lazy_backreference():
     child = compile("{dt:tg}")
     wrapped = with_pattern(
-        "(?:" + child.regex_subpattern + ")", child.regex_capturing_group_count
+        "(?i:" + child.regex_subpattern + ")(?=(4))",
+        child.regex_capturing_group_count + 1,
     )(lambda value: child.parse(value))
     code = with_pattern(r"(?P<digits>[0-9]{1,2}?)\k<digits>", 1)(lambda value: value)
     text = "20/1/1972 10:21:36 AM +01:004444"

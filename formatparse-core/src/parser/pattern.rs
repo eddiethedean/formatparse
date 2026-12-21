@@ -48,23 +48,6 @@ impl ComposedPattern {
             &self.composed_types,
             allow_empty_delimited_default_string,
             0,
-            &OffsetBoundary::Strict,
-        )
-        .map(|(parts, _)| parts)
-    }
-
-    /// Compile and return the top-level field that owns an offset end marker.
-    pub fn compile_with_offset_marker(
-        &self,
-        allow_empty_delimited_default_string: bool,
-    ) -> Result<(ParsedPatternParts, Option<usize>), FormatParseError> {
-        parse_pattern_at_root(
-            &self.format,
-            &self.custom_patterns,
-            &self.composed_types,
-            allow_empty_delimited_default_string,
-            0,
-            &OffsetBoundary::End,
         )
     }
 }
@@ -363,9 +346,7 @@ pub fn parse_pattern(
         &HashMap::new(),
         allow_empty_delimited_default_string,
         nesting_depth,
-        &OffsetBoundary::Strict,
     )
-    .map(|(parts, _)| parts)
 }
 
 fn parse_pattern_at_root(
@@ -374,19 +355,18 @@ fn parse_pattern_at_root(
     composed_types: &HashMap<String, Arc<ComposedPattern>>,
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
-    enclosing_boundary: &OffsetBoundary,
-) -> Result<(ParsedPatternParts, Option<usize>), FormatParseError> {
-    let mut end_marker = None;
-    let (mut parts, offset_marker_field) = parse_pattern_with_boundary(
+) -> Result<ParsedPatternParts, FormatParseError> {
+    let mut end_marker = false;
+    let mut parts = parse_pattern_with_boundary(
         pattern,
         custom_patterns,
         composed_types,
         allow_empty_delimited_default_string,
         nesting_depth,
-        enclosing_boundary,
+        &OffsetBoundary::End,
         &mut end_marker,
     )?;
-    if let Some(distance) = end_marker {
+    if end_marker {
         // Trailing format whitespace is emitted as an optional literal. Check
         // the field's end before that literal can consume a separator.
         let suffix_end = parts
@@ -394,10 +374,10 @@ fn parse_pattern_at_root(
             .strip_suffix(r"\s*")
             .filter(|_| pattern.trim_end() != pattern)
             .map_or(parts.1.len(), str::len);
-        parts.1.insert_str(suffix_end, &offset_end_guard(distance));
+        parts.1.insert_str(suffix_end, &offset_end_guard());
         parts.0 = format!("^{}$", parts.1);
     }
-    Ok((parts, offset_marker_field))
+    Ok(parts)
 }
 
 fn parse_pattern_with_boundary(
@@ -407,8 +387,8 @@ fn parse_pattern_with_boundary(
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
     enclosing_boundary: &OffsetBoundary,
-    end_marker: &mut Option<usize>,
-) -> Result<(ParsedPatternParts, Option<usize>), FormatParseError> {
+    end_marker: &mut bool,
+) -> Result<ParsedPatternParts, FormatParseError> {
     // Pre-allocate with estimated capacity based on pattern length
     let estimated_fields = pattern.matches('{').count();
     let mut regex_parts = Vec::with_capacity(estimated_fields * 2);
@@ -418,7 +398,6 @@ fn parse_pattern_with_boundary(
     let mut name_mapping = HashMap::with_capacity(estimated_fields); // normalized -> original
     let mut field_name_specs = HashMap::with_capacity(estimated_fields); // repeated-name type validation
     let mut field_count: usize = 0;
-    let mut offset_marker_field = None;
     let mut chars: std::iter::Peekable<std::str::Chars> = pattern.chars().peekable();
     let mut literal = String::new();
     let mut allows_empty_default_string_match = true;
@@ -481,11 +460,8 @@ fn parse_pattern_with_boundary(
                     OffsetBoundary::Strict
                 };
 
-                if matches!(spec.field_type, FieldType::DateTimeGlobal) {
-                    if let Some(distance) = offset_boundary.end_marker_distance() {
-                        *end_marker = Some(distance);
-                        offset_marker_field = Some(field_count);
-                    }
+                if matches!(spec.field_type, FieldType::DateTimeGlobal) || raw_datetime.is_some() {
+                    *end_marker |= offset_boundary.end_marker_distance().is_some();
                 }
 
                 let contextual_boundary = !matches!(
@@ -494,7 +470,7 @@ fn parse_pattern_with_boundary(
                 );
                 spec.nested_regex_body = if let Some(child) = child.filter(|_| contextual_boundary)
                 {
-                    let ((_, child_regex, ..), _) = parse_pattern_with_boundary(
+                    let (_, child_regex, ..) = parse_pattern_with_boundary(
                         &child.format,
                         &child.custom_patterns,
                         &child.composed_types,
@@ -504,13 +480,12 @@ fn parse_pattern_with_boundary(
                         end_marker,
                     )?;
                     Some(child_regex)
-                } else if let Some((before, after)) = raw_datetime.filter(|_| contextual_boundary) {
-                    if let Some(distance) = offset_boundary.end_marker_distance() {
-                        *end_marker = Some(distance);
-                    }
+                } else if let Some((before, after, trailing_captures)) =
+                    raw_datetime.filter(|_| contextual_boundary)
+                {
                     Some(format!(
                         "{before}{}{after}",
-                        global_datetime_pattern(&offset_boundary)
+                        global_datetime_pattern(&offset_boundary, trailing_captures)
                     ))
                 } else if matches!(spec.field_type, FieldType::Nested) {
                     if nesting_depth >= MAX_NESTED_FORMAT_DEPTH {
@@ -523,7 +498,7 @@ fn parse_pattern_with_boundary(
                             "Internal error: nested field missing subpattern".to_string(),
                         )
                     })?;
-                    let ((inner_anchored, ..), _) = parse_pattern_with_boundary(
+                    let (inner_anchored, ..) = parse_pattern_with_boundary(
                         inner,
                         custom_patterns,
                         composed_types,
@@ -754,16 +729,13 @@ fn parse_pattern_with_boundary(
     let regex_str = regex_parts.join("");
     let regex_str_with_anchors = format!("^{}$", regex_str);
     Ok((
-        (
-            regex_str_with_anchors,
-            regex_str,
-            field_specs,
-            field_names,
-            normalized_names,
-            name_mapping,
-            allows_empty_default_string_match,
-        ),
-        offset_marker_field,
+        regex_str_with_anchors,
+        regex_str,
+        field_specs,
+        field_names,
+        normalized_names,
+        name_mapping,
+        allows_empty_default_string_match,
     ))
 }
 

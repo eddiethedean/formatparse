@@ -125,24 +125,21 @@ impl FormatParser {
         });
 
         let (
-            (
-                regex_str_with_anchors,
-                regex_str,
-                field_specs,
-                field_names,
-                normalized_names,
-                name_mapping,
-                allows_empty_default_string_match,
-            ),
-            offset_marker_field,
+            regex_str_with_anchors,
+            regex_str,
+            field_specs,
+            field_names,
+            normalized_names,
+            name_mapping,
+            allows_empty_default_string_match,
         ) = source
-            .compile_with_offset_marker(true)
+            .compile(true)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Search/findall use a separate compile path without "empty delimited" `.*?` groups so
         // unanchored matching does not stop early (e.g. `{}, {}` on "Hello, World").
-        let ((regex_str_search_anchored, ..), _) = source
-            .compile_with_offset_marker(false)
+        let (regex_str_search_anchored, ..) = source
+            .compile(false)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Validate field count
@@ -185,13 +182,12 @@ impl FormatParser {
                 .map(|et| et as &HashMap<String, Py<PyAny>>)
                 .unwrap_or(&empty_map);
 
-            for (index, spec) in field_specs.iter().enumerate() {
-                let pattern_groups = crate::parser::matching::validate_custom_type_pattern(
+            for spec in &field_specs {
+                groups.push(crate::parser::matching::validate_custom_type_pattern(
                     spec,
                     custom_converters,
                     py,
-                )?;
-                groups.push(pattern_groups + usize::from(offset_marker_field == Some(index)));
+                )?);
             }
             Ok(groups)
         })?;
