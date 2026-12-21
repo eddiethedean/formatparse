@@ -2,7 +2,10 @@
 
 use crate::error::FormatParseError;
 use crate::types::definitions::{FieldSpec, FieldType};
-use crate::types::regex::{offset_end_guard, OffsetBoundary, OffsetSuffixPart};
+use crate::types::regex::{
+    embedded_global_datetime, global_datetime_pattern, offset_end_guard, OffsetBoundary,
+    OffsetSuffixPart,
+};
 use regex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,8 +42,15 @@ impl ComposedPattern {
         &self,
         allow_empty_delimited_default_string: bool,
     ) -> Result<ParsedPatternParts, FormatParseError> {
-        self.compile_with_offset_marker(allow_empty_delimited_default_string)
-            .map(|(parts, _)| parts)
+        parse_pattern_at_root(
+            &self.format,
+            &self.custom_patterns,
+            &self.composed_types,
+            allow_empty_delimited_default_string,
+            0,
+            &OffsetBoundary::Strict,
+        )
+        .map(|(parts, _)| parts)
     }
 
     /// Compile and return the top-level field that owns an offset end marker.
@@ -54,6 +64,7 @@ impl ComposedPattern {
             &self.composed_types,
             allow_empty_delimited_default_string,
             0,
+            &OffsetBoundary::End,
         )
     }
 }
@@ -352,6 +363,7 @@ pub fn parse_pattern(
         &HashMap::new(),
         allow_empty_delimited_default_string,
         nesting_depth,
+        &OffsetBoundary::Strict,
     )
     .map(|(parts, _)| parts)
 }
@@ -362,6 +374,7 @@ fn parse_pattern_at_root(
     composed_types: &HashMap<String, Arc<ComposedPattern>>,
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
+    enclosing_boundary: &OffsetBoundary,
 ) -> Result<(ParsedPatternParts, Option<usize>), FormatParseError> {
     let mut end_marker = None;
     let (mut parts, offset_marker_field) = parse_pattern_with_boundary(
@@ -370,7 +383,7 @@ fn parse_pattern_at_root(
         composed_types,
         allow_empty_delimited_default_string,
         nesting_depth,
-        &OffsetBoundary::End,
+        enclosing_boundary,
         &mut end_marker,
     )?;
     if let Some(distance) = end_marker {
@@ -445,7 +458,14 @@ fn parse_pattern_with_boundary(
                 // Parse field specification
                 let (mut spec, name) = parse_field(&mut chars, nesting_depth)?;
                 let child = composed_child(&spec, composed_types);
+                let raw_datetime = match (&spec.field_type, child) {
+                    (FieldType::Custom(name), None) => custom_patterns
+                        .get(name)
+                        .and_then(|regex| embedded_global_datetime(regex)),
+                    _ => None,
+                };
                 let offset_boundary = if child.is_some()
+                    || raw_datetime.is_some()
                     || matches!(
                         spec.field_type,
                         FieldType::DateTimeGlobal | FieldType::Nested
@@ -468,12 +488,12 @@ fn parse_pattern_with_boundary(
                     }
                 }
 
-                spec.nested_regex_body = if let Some(child) = child.filter(|_| {
-                    !matches!(
-                        offset_boundary,
-                        OffsetBoundary::Strict | OffsetBoundary::End
-                    )
-                }) {
+                let contextual_boundary = !matches!(
+                    offset_boundary,
+                    OffsetBoundary::Strict | OffsetBoundary::End
+                );
+                spec.nested_regex_body = if let Some(child) = child.filter(|_| contextual_boundary)
+                {
                     let ((_, child_regex, ..), _) = parse_pattern_with_boundary(
                         &child.format,
                         &child.custom_patterns,
@@ -484,6 +504,14 @@ fn parse_pattern_with_boundary(
                         end_marker,
                     )?;
                     Some(child_regex)
+                } else if let Some((before, after)) = raw_datetime.filter(|_| contextual_boundary) {
+                    if let Some(distance) = offset_boundary.end_marker_distance() {
+                        *end_marker = Some(distance);
+                    }
+                    Some(format!(
+                        "{before}{}{after}",
+                        global_datetime_pattern(&offset_boundary)
+                    ))
                 } else if matches!(spec.field_type, FieldType::Nested) {
                     if nesting_depth >= MAX_NESTED_FORMAT_DEPTH {
                         return Err(FormatParseError::PatternError(

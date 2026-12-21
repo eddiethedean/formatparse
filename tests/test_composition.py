@@ -135,6 +135,41 @@ def test_composed_type_at_global_offset_boundary(
     assert number_fields.named["id"] == 42
 
 
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("wrapper", ["{}", "(?:{})"])
+@pytest.mark.parametrize("prefix", ["", "on "])
+def test_raw_regex_subpattern_before_bounded_field(api, wrapper, prefix):
+    child = compile(prefix + "{dt:tg}")
+    converter = with_pattern(
+        wrapper.format(child.regex_subpattern), child.regex_capturing_group_count
+    )(lambda value: child.parse(value))
+    stamp = prefix + "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "42"
+    matches = api("{wrapped:Child}{:2.2d}", text, extra_types={"Child": converter})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["wrapped"] == (0, len(stamp))
+    assert result.named["wrapped"].named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.fixed == (42,)
+
+
+def test_raw_regex_subpattern_before_a_lazy_backreference():
+    child = compile("{dt:tg}")
+    wrapped = with_pattern(
+        "(?:" + child.regex_subpattern + ")", child.regex_capturing_group_count
+    )(lambda value: child.parse(value))
+    code = with_pattern(r"(?P<digits>[0-9]{1,2}?)\k<digits>", 1)(lambda value: value)
+    text = "20/1/1972 10:21:36 AM +01:004444"
+    result = search(
+        "{wrapped:Child}{:Code}", text, extra_types={"Child": wrapped, "Code": code}
+    )
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.named["wrapped"].named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.fixed == ("4444",)
+
+
 def test_composed_type_offset_context_preserves_child_custom_types():
     inner = compile(
         "{label:Code} {dt:tg}",

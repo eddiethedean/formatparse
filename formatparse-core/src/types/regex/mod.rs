@@ -8,7 +8,9 @@ mod string;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use datetime_fragment::offset_end_guard;
+pub(crate) use datetime_fragment::{
+    embedded_global_datetime, global_datetime_pattern, offset_end_guard,
+};
 pub use helpers::strftime_to_regex;
 
 use crate::types::definitions::{FieldSpec, FieldType};

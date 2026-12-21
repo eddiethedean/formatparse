@@ -141,8 +141,8 @@ impl FormatParser {
 
         // Search/findall use a separate compile path without "empty delimited" `.*?` groups so
         // unanchored matching does not stop early (e.g. `{}, {}` on "Hello, World").
-        let (regex_str_search_anchored, _, _, _, _, _, _) = source
-            .compile(false)
+        let ((regex_str_search_anchored, ..), _) = source
+            .compile_with_offset_marker(false)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Validate field count

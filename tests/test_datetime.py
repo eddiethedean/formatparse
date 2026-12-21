@@ -501,7 +501,10 @@ def test_global_offset_rejects_partial_variable_width_backreference(api, tail):
     "pattern, groups, digits, delimiter",
     [
         (r"[0-9]{2}(?=\.5)", 0, "42", ".5"),
+        (r"[0-9]{2}(?=7)", 0, "42", "7"),
+        (r"[0-9]{2}(?=7END)", 0, "42", "7END"),
         (r"(?P<code>[0-9]{2})(?=[.:][0-9])", 1, "42", ":5"),
+        (r"(?P<code>[0-9]{2})(?=[7]END)", 1, "42", "7END"),
         (r"(?P<digit>[0-9]{1,2}?)\k<digit>(?=e3)(?!e4)", 1, "4444", "e3"),
     ],
 )

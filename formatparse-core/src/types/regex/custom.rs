@@ -76,11 +76,11 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
     }
 }
 
-/// A trailing assertion can establish the field boundary itself if it requires
-/// a nondigit at that position on every matching path.
+/// A trailing assertion can establish a boundary by requiring a literal or
+/// a nondigit class at that position on every matching path.
 fn has_trailing_delimiter(info: &Info<'_>) -> bool {
     match info.expr {
-        Expr::LookAround(_, LookAround::LookAhead) => starts_with_nondigit(&info.children[0]),
+        Expr::LookAround(_, LookAround::LookAhead) => starts_with_delimiter(&info.children[0]),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
             has_trailing_delimiter(&info.children[0])
         }
@@ -100,25 +100,25 @@ fn has_trailing_delimiter(info: &Info<'_>) -> bool {
     }
 }
 
-fn starts_with_nondigit(info: &Info<'_>) -> bool {
+fn starts_with_delimiter(info: &Info<'_>) -> bool {
     match info.expr {
-        Expr::Literal { val, .. } => val.chars().next().is_some_and(|ch| !ch.is_numeric()),
+        Expr::Literal { val, .. } => !val.is_empty(),
         Expr::GeneralNewline { .. } => true,
-        Expr::Delegate { inner, .. } => nondigit_class(inner),
+        Expr::Delegate { inner, .. } => delimiter_atom(inner),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
-            starts_with_nondigit(&info.children[0])
+            starts_with_delimiter(&info.children[0])
         }
         Expr::Concat(_) => info
             .children
             .iter()
             .find(|child| child.max_size != 0)
-            .is_some_and(starts_with_nondigit),
-        Expr::Alt(_) => info.children.iter().all(starts_with_nondigit),
+            .is_some_and(starts_with_delimiter),
+        Expr::Alt(_) => info.children.iter().all(starts_with_delimiter),
         _ => false,
     }
 }
 
-fn nondigit_class(pattern: &str) -> bool {
+fn delimiter_atom(pattern: &str) -> bool {
     static DIGITS: LazyLock<ClassUnicode> = LazyLock::new(|| {
         let hir = regex_syntax::Parser::new()
             .parse(r"\d")
@@ -139,8 +139,7 @@ fn nondigit_class(pattern: &str) -> bool {
         HirKind::Class(Class::Bytes(class)) => class
             .iter()
             .all(|range| range.end() < b'0' || range.start() > b'9'),
-        HirKind::Literal(literal) => std::str::from_utf8(&literal.0)
-            .is_ok_and(|value| value.chars().next().is_some_and(|ch| !ch.is_numeric())),
+        HirKind::Literal(literal) => !literal.0.is_empty(),
         _ => false,
     }
 }
