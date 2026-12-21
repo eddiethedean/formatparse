@@ -22,11 +22,13 @@ pub(crate) struct OffsetSuffixField {
     captures: usize,
     subroutine_prefix: Option<String>,
     variable_width: bool,
+    explicit_delimiter: bool,
 }
 
 #[derive(Clone)]
 pub(crate) enum OffsetSuffixPart {
     EnclosingCapture,
+    OptionalWhitespace,
     Field(OffsetSuffixField),
 }
 
@@ -54,15 +56,20 @@ impl OffsetBoundary {
             return None;
         };
         let mut variable_width = false;
+        let mut explicit_delimiter = false;
         let mut distance = 1;
         for part in fields {
-            distance += 1;
-            if let OffsetSuffixPart::Field(field) = part {
-                distance += field.captures;
-                variable_width |= field.variable_width;
+            match part {
+                OffsetSuffixPart::EnclosingCapture => distance += 1,
+                OffsetSuffixPart::OptionalWhitespace => {}
+                OffsetSuffixPart::Field(field) => {
+                    distance += 1 + field.captures;
+                    variable_width |= field.variable_width;
+                    explicit_delimiter = field.explicit_delimiter;
+                }
             }
         }
-        variable_width.then_some(distance)
+        (variable_width && !explicit_delimiter).then_some(distance)
     }
 }
 
@@ -74,9 +81,6 @@ impl FieldSpec {
                 + expr.children_iter().map(groups).sum::<usize>()
         }
 
-        if self.offset_end_marker {
-            return Some(1);
-        }
         self.nested_regex_body.as_ref().map(|body| {
             Expr::parse_tree(body)
                 .map(|tree| groups(&tree.expr))

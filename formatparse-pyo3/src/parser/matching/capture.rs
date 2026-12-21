@@ -1,9 +1,6 @@
 use fancy_regex::Captures;
 use formatparse_core::{FieldSpec, FieldType};
-use pyo3::prelude::*;
 use std::collections::HashMap;
-
-use super::custom_type::validate_custom_type_pattern;
 
 pub fn extract_capture<'a>(
     captures: &'a Captures<'a, str>,
@@ -35,29 +32,19 @@ pub fn extract_capture<'a>(
 /// processing that field, matching the main match loops' bookkeeping.
 pub(crate) fn per_field_capture_geometry(
     field_specs: &[FieldSpec],
-    _normalized_names: &[Option<String>],
-    py: Python<'_>,
-    custom_converters: &HashMap<String, Py<PyAny>>,
-    precomputed_pattern_groups: Option<&[usize]>,
-) -> PyResult<Vec<(usize, usize)>> {
+    pattern_groups: &[usize],
+) -> Vec<(usize, usize)> {
     let mut go = 0usize;
     let mut out = Vec::with_capacity(field_specs.len());
     for (i, spec) in field_specs.iter().enumerate() {
-        let pattern_groups = if let Some(pc) = precomputed_pattern_groups {
-            pc.get(i).copied().unwrap_or(0)
-        } else {
-            validate_custom_type_pattern(spec, custom_converters, py)?
-        };
         // Capture group 0 is the full match, so field capture indices start at 1.
         out.push((i + 1, go));
         if spec.alignment.is_some() {
             go += 1;
         }
-        if pattern_groups > 0 {
-            go += pattern_groups;
-        }
+        go += pattern_groups[i];
     }
-    Ok(out)
+    out
 }
 
 /// `entry[i] == Some(L)` when field `i` merges with others under the same flat name `L`

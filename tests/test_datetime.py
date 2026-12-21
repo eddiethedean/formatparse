@@ -496,6 +496,35 @@ def test_global_offset_rejects_partial_variable_width_backreference(api, tail):
         assert not list(matches)
 
 
+@pytest.mark.parametrize("api", [search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "pattern, groups, digits, delimiter",
+    [
+        (r"[0-9]{2}(?=\.5)", 0, "42", ".5"),
+        (r"(?P<code>[0-9]{2})(?=[.:][0-9])", 1, "42", ":5"),
+        (r"(?P<digit>[0-9]{1,2}?)\k<digit>(?=e3)(?!e4)", 1, "4444", "e3"),
+    ],
+)
+def test_global_offset_accepts_an_explicit_custom_delimiter(
+    api, pattern, groups, digits, delimiter
+):
+    code = with_pattern(pattern, groups)(lambda text: text)
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    matches = api("{dt:tg}{id:Code}", stamp + digits + delimiter, extra_types={"Code": code})
+    (result,) = [matches] if api is search else matches
+    assert result is not None
+    assert result.span == (0, len(stamp) + len(digits))
+    assert result.spans["dt"] == (0, len(stamp))
+    assert result.named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == digits
+
+
+def test_global_offset_rejects_a_lookahead_that_allows_numeric_continuation():
+    code = with_pattern(r"[0-9]{2}(?=[.0-9])")(lambda text: text)
+    text = "20/1/1972 10:21:36 AM +01:00423"
+    assert search("{dt:tg}{id:Code}", text, extra_types={"Code": code}) is None
+
+
 @pytest.mark.parametrize(
     "pattern, text",
     [

@@ -179,6 +179,33 @@ def test_composed_type_offset_guard_tracks_the_parent_end():
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("separator", ["", " "])
+@pytest.mark.parametrize(
+    "child_format, format_pattern",
+    [
+        ("{value:Code} ", "{dt:tg}{child:Child}{id:2.2d}"),
+        ("{dt:tg}{value:Code} ", "{child:Child}{id:2.2d}"),
+    ],
+)
+def test_global_offset_through_composed_optional_whitespace(
+    api, separator, child_format, format_pattern
+):
+    code = with_pattern(r"(?=42)[0-9]{4}")(lambda text: text)
+    child = composed_type(compile(child_format, extra_types={"Code": code}))
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "4243" + separator + "57"
+    matches = api(format_pattern, text, extra_types={"Child": child})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    child_result = result.named["child"]
+    dt = child_result.named["dt"] if "dt" in child_result.named else result.named["dt"]
+    assert dt.utcoffset() == timedelta(hours=1)
+    assert child_result.named["value"] == "4243"
+    assert result.named["id"] == 57
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
 def test_composed_type_uses_its_own_cached_offset_boundary(api):
     child = compile("{dt:tg}")
     plain = with_pattern(

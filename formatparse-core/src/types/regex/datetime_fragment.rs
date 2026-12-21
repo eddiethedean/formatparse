@@ -25,6 +25,10 @@ fn offset_suffix_assertion(
         (!endings.is_empty()).then(|| format!("(?!(?!{}))", endings.join("|")))
     };
     for part in fields {
+        if matches!(part, OffsetSuffixPart::OptionalWhitespace) {
+            prefix.push_str(r"\s*");
+            continue;
+        }
         relative_group += 1;
         let OffsetSuffixPart::Field(field) = part else {
             continue;
@@ -42,11 +46,15 @@ fn offset_suffix_assertion(
             return assertion(endings);
         }
         relative_group += field.captures;
-        endings.push(format!("{prefix}{DECIMAL_END}{OFFSET_END}"));
+        if field.explicit_delimiter {
+            endings.push(prefix.clone());
+        } else {
+            endings.push(format!("{prefix}{DECIMAL_END}{OFFSET_END}"));
+        }
     }
     if let Some(literal) = literal {
         endings.push(format!("{prefix}{literal}"));
-    } else if complete_offset && following_field && !prefix.is_empty() {
+    } else if complete_offset && following_field && !endings.is_empty() {
         // The next field can consume a suffix that resembles a continuation of
         // the number, such as a float starting with a decimal point.
         endings.push(prefix);
@@ -79,7 +87,9 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
                 // The terminal guard checks the actual match after the suffix
                 // has consumed its input. The empty capture marks the branch
                 // that needed a field to delimit the timezone.
-                OffsetBoundary::BoundedFields { .. } if spec.offset_end_marker => {
+                OffsetBoundary::BoundedFields { .. }
+                    if offset_boundary.end_marker_distance().is_some() =>
+                {
                     pattern.push_str(&format!("{OFFSET}(?:{OFFSET_END}|())"));
                 }
                 OffsetBoundary::BoundedFields {

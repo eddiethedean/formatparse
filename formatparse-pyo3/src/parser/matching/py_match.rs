@@ -38,13 +38,7 @@ pub fn match_with_captures(
     let end = full_match.end(); // Already absolute position in full string
 
     let strftime_merge_leader = strftime_merge_leader_per_field(field_specs, field_names);
-    let capture_geom = per_field_capture_geometry(
-        field_specs,
-        normalized_names,
-        py,
-        custom_converters,
-        Some(custom_type_groups),
-    )?;
+    let capture_geom = per_field_capture_geometry(field_specs, custom_type_groups);
 
     // Pre-allocate with capacity based on expected field count
     let field_count = field_specs.len();
@@ -296,6 +290,7 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
     let field_specs = ctx.field_specs;
     let field_names = ctx.field_names;
     let normalized_names = ctx.normalized_names;
+    let custom_type_groups = ctx.custom_type_groups;
     let py = ctx.py;
     let custom_converters = ctx.custom_converters;
     let evaluate_result = ctx.evaluate_result;
@@ -319,9 +314,15 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
         let start = full_match.start();
         let end = full_match.end();
 
+        if !custom_converters.is_empty() {
+            for spec in field_specs {
+                if matches!(spec.field_type, FieldType::Custom(_)) {
+                    validate_custom_type_pattern(spec, custom_converters, py)?;
+                }
+            }
+        }
         let strftime_merge_leader = strftime_merge_leader_per_field(field_specs, field_names);
-        let capture_geom =
-            per_field_capture_geometry(field_specs, normalized_names, py, custom_converters, None)?;
+        let capture_geom = per_field_capture_geometry(field_specs, custom_type_groups);
 
         let mut fixed_index = 0;
         let mut group_offset = 0;
@@ -330,7 +331,7 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
 
         for (i, spec) in field_specs.iter().enumerate() {
             // Capturing groups inside this field's regex fragment (custom converters or nested).
-            let pattern_groups = validate_custom_type_pattern(spec, custom_converters, py)?;
+            let pattern_groups = custom_type_groups[i];
 
             // Extract capture group
             let cap = extract_capture(
