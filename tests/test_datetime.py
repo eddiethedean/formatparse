@@ -18,7 +18,7 @@ def test_iso8601_basic():
     """Test ISO 8601 format (ti) - basic"""
     result = parse("{dt:ti}", "2023-12-25T10:30:00")
     assert result is not None
-    assert result.named["dt"] == datetime(2023, 12, 25, 10, 30, 0)
+    assert result.named["dt"] == datetime.fromisoformat("2023-12-25T10:30:00")
 
 
 def test_iso8601_with_timezone_z():
@@ -42,7 +42,7 @@ def test_iso8601_with_microseconds():
     """Test ISO 8601 with microseconds"""
     result = parse("{dt:ti}", "2023-12-25T10:30:00.123456")
     assert result is not None
-    assert result.named["dt"] == datetime(2023, 12, 25, 10, 30, 0, 123456)
+    assert result.named["dt"] == datetime.fromisoformat("2023-12-25T10:30:00.123456")
 
 
 def test_iso8601_with_microseconds_and_timezone():
@@ -58,7 +58,7 @@ def test_iso8601_date_only():
     """Test ISO 8601 date only"""
     result = parse("{dt:ti}", "2023-12-25")
     assert result is not None
-    assert result.named["dt"] == datetime(2023, 12, 25, 0, 0, 0)
+    assert result.named["dt"] == datetime.fromisoformat("2023-12-25")
 
 
 def test_iso8601_negative_timezone():
@@ -259,7 +259,7 @@ def test_global_search_skips_malformed_offset(api, zone):
     (result,) = [matches] if api is search else matches
     start, end = result.spans["dt"]
     assert text[start:end] == stamp
-    assert result.named["dt"] == datetime(1972, 1, 20, 10, 21, 36)
+    assert result.named["dt"] == datetime.fromisoformat("1972-01-20T10:21:36")
 
 
 @pytest.mark.parametrize("zone", ["+10000", "+100:00", "+1:00.5", "+1060"])
@@ -268,7 +268,7 @@ def test_global_malformed_offset_stays_in_tail(zone):
     result = parse("{dt:tg}{tail}", f"{stamp} {zone}")
     assert result is not None
     assert result.spans["dt"] == (0, len(stamp))
-    assert result.named["dt"] == datetime(1972, 1, 20, 10, 21, 36)
+    assert result.named["dt"] == datetime.fromisoformat("1972-01-20T10:21:36")
     assert result.named["tail"] == f" {zone}"
 
 
@@ -926,7 +926,7 @@ def test_http_date_various_formats():
 
 def test_repeated_strftime_same_name_merged_issue_4():
     """Same logical datetime field split across strftime fragments (issue #4 / parse#197)."""
-    ref = datetime(2024, 3, 15, 14, 30, 0)
+    ref = datetime.fromisoformat("2024-03-15T14:30:00")
     pattern = "On {d:%B} {d:%d}, {d:%Y} at {d:%H}:{d:%M} we recorded the event"
     text = pattern.format(d=ref)
     result = parse(pattern, text)

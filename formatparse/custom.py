@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, TypeVar, cast
+from typing import Any, Callable, TypeVar, cast, final
 
 from ._native import FormatParser, ParseResult
 from .types import ConverterProtocol
 
-
 F = TypeVar("F", bound=Callable[[str], Any])
 
 
+@final
 class _RegexSubpattern(str):
     """Regex text that retains its compiled parser for custom composition."""
 
     __slots__ = ("_formatparse_composed_parser",)
+    _formatparse_composed_parser: FormatParser
 
     def __new__(cls, pattern: str, parser: FormatParser) -> _RegexSubpattern:
         value = super().__new__(cls, pattern)
@@ -60,9 +61,10 @@ def with_pattern(
     """
 
     def decorator(func: F) -> ConverterProtocol:
-        setattr(func, "pattern", pattern)
-        setattr(func, "regex_group_count", regex_group_count)
-        return cast(ConverterProtocol, func)
+        converter = cast(ConverterProtocol, func)
+        converter.pattern = pattern
+        converter.regex_group_count = regex_group_count
+        return converter
 
     return decorator
 
