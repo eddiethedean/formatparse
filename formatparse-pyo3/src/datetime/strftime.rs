@@ -232,7 +232,8 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     let time_class = datetime_module.getattr("time")?;
 
     // Determine if format contains time components
-    let has_time = format_str.contains("%H")
+    let has_hour = format_str.contains("%H") || format_str.contains("%I");
+    let has_time = has_hour
         || format_str.contains("%M")
         || format_str.contains("%S")
         || format_str.contains("%f");
@@ -278,17 +279,16 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
             }
         }
 
-        let dummy_format = if adjusted_format.contains("%H") {
+        let dummy_format = if has_hour {
             adjusted_format.clone()
         } else {
             format!("%H:{}", adjusted_format) // Add hour if missing (defaults to 0)
         };
-        let dummy_value =
-            if adjusted_value.matches(':').count() < 2 && !adjusted_format.contains("%H") {
-                format!("0:{}", adjusted_value) // Add hour 0 if missing
-            } else {
-                adjusted_value
-            };
+        let dummy_value = if adjusted_value.matches(':').count() < 2 && !has_hour {
+            format!("0:{}", adjusted_value) // Add hour 0 if missing
+        } else {
+            adjusted_value
+        };
 
         // Add dummy date prefix for strptime
         let full_format = format!("1970-01-01 {}", dummy_format);

@@ -83,52 +83,95 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
     }
 }
 
-/// Constraints that a positive lookahead places on a run of decimal digits.
-/// Track mandatory positions so that [0-9][78] restricts the second digit,
-/// while [0-9][0-6]|[0-9][7-9] still permits every digit at both positions.
-enum DelimiterDigits {
-    NonNumeric,
-    Positions(HashMap<usize, ClassUnicode>),
-}
+/// One way to rule out a numeric continuation. Each position must avoid
+/// the listed digits. For example, to rule out [0-9]7|8[0-9], the first
+/// digit must differ from 8 and the second must differ from 7.
+type Exclusions = HashMap<usize, ClassUnicode>;
+
+/// A sequence fails if any required atom fails. An alternation fails only
+/// when the same continuation can fail every branch.
+struct DelimiterDigits(Vec<Exclusions>);
 
 impl DelimiterDigits {
     fn unrestricted() -> Self {
-        Self::Positions(HashMap::new())
+        Self(Vec::new())
+    }
+
+    fn non_numeric() -> Self {
+        // Every digit sequence fails, with no constraints on its digits.
+        Self(vec![Exclusions::new()])
     }
 
     fn is_explicit(&self) -> bool {
-        match self {
-            Self::NonNumeric => true,
-            Self::Positions(positions) => positions
-                .values()
-                .any(|digits| !contains_decimal_set(digits)),
+        !self.0.is_empty()
+    }
+
+    fn atom(position: usize, digits: ClassUnicode) -> Self {
+        if digits.ranges().is_empty() {
+            Self::non_numeric()
+        } else if contains_decimal_set(&digits) {
+            Self::unrestricted()
+        } else {
+            Self(vec![HashMap::from([(position, digits)])])
         }
     }
 
-    fn alternatives(choices: impl Iterator<Item = Self>) -> Self {
-        choices
-            .reduce(|left, right| match (left, right) {
-                (Self::NonNumeric, other) | (other, Self::NonNumeric) => other,
-                (Self::Positions(mut left), Self::Positions(right)) => {
-                    // Only positions constrained on every numeric branch survive.
-                    left.retain(|position, digits| {
-                        if let Some(other) = right.get(position) {
-                            digits.union(other);
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    Self::Positions(left)
-                }
-            })
-            .unwrap_or_else(Self::unrestricted)
+    fn sequence(parts: impl Iterator<Item = Self>) -> Self {
+        let mut ways = Vec::new();
+        for part in parts {
+            if part.0.iter().any(HashMap::is_empty) {
+                return Self::non_numeric();
+            }
+            ways.extend(part.0);
+        }
+        Self(ways)
     }
+
+    fn alternatives(choices: impl Iterator<Item = Self>) -> Self {
+        // Keep a bounded number of witnesses instead of expanding every
+        // combination. Every retained witness must still exclude every branch.
+        const MAX_WITNESSES: usize = 64;
+        let mut ways = vec![Exclusions::new()];
+        for choice in choices {
+            if choice.0.iter().any(HashMap::is_empty) {
+                continue;
+            }
+            ways = ways
+                .iter()
+                .flat_map(|left| {
+                    choice
+                        .0
+                        .iter()
+                        .filter_map(move |right| combine_exclusions(left, right))
+                })
+                .take(MAX_WITNESSES)
+                .collect();
+            if ways.is_empty() {
+                break;
+            }
+        }
+        Self(ways)
+    }
+}
+
+fn combine_exclusions(left: &Exclusions, right: &Exclusions) -> Option<Exclusions> {
+    let mut merged = left.clone();
+    for (&position, digits) in right {
+        if let Some(existing) = merged.get_mut(&position) {
+            existing.union(digits);
+            if contains_decimal_set(existing) {
+                return None;
+            }
+        } else {
+            merged.insert(position, digits.clone());
+        }
+    }
+    Some(merged)
 }
 
 fn trailing_delimiter_digits(info: &Info<'_>) -> DelimiterDigits {
     match info.expr {
-        Expr::LookAround(_, LookAround::LookAhead) => delimiter_digits(&info.children[0]),
+        Expr::LookAround(_, LookAround::LookAhead) => delimiter_digits(&info.children[0], 0),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
             trailing_delimiter_digits(&info.children[0])
         }
@@ -161,49 +204,38 @@ fn contains_decimal_set(digits: &ClassUnicode) -> bool {
     })
 }
 
-fn delimiter_digits(info: &Info<'_>) -> DelimiterDigits {
-    use DelimiterDigits::{NonNumeric, Positions};
+fn delimiter_digits(info: &Info<'_>, position: usize) -> DelimiterDigits {
     match info.expr {
         Expr::Literal { val, .. } => {
-            let mut positions = HashMap::new();
-            for (index, ch) in val.chars().enumerate() {
-                let digits = literal_digits(ch);
-                if digits.ranges().is_empty() {
-                    return NonNumeric;
-                }
-                positions.insert(index, digits);
-            }
-            Positions(positions)
+            DelimiterDigits::sequence(val.chars().enumerate().map(|(index, ch)| {
+                DelimiterDigits::atom(position.saturating_add(index), literal_digits(ch))
+            }))
         }
-        Expr::GeneralNewline { .. } => NonNumeric,
-        Expr::Delegate { inner, .. } => match delimiter_atom_digits(inner) {
-            Some(digits) if digits.ranges().is_empty() => NonNumeric,
-            Some(digits) => Positions(HashMap::from([(0, digits)])),
-            None => DelimiterDigits::unrestricted(),
-        },
+        Expr::GeneralNewline { .. } => DelimiterDigits::non_numeric(),
+        Expr::Delegate { inner, .. } => delimiter_atom_digits(inner)
+            .map_or_else(DelimiterDigits::unrestricted, |digits| {
+                DelimiterDigits::atom(position, digits)
+            }),
         Expr::Group(_)
         | Expr::AtomicGroup(_)
         | Expr::Repeat { lo: 1.., .. }
-        | Expr::LookAround(_, LookAround::LookAhead) => delimiter_digits(&info.children[0]),
-        Expr::Concat(_) => {
-            let mut positions = HashMap::new();
-            let mut offset = 0usize;
-            for child in &info.children {
-                let Positions(required) = delimiter_digits(child) else {
-                    return NonNumeric;
-                };
-                for (index, digits) in required {
-                    positions
-                        .entry(offset.saturating_add(index))
-                        .and_modify(|current: &mut ClassUnicode| current.intersect(&digits))
-                        .or_insert(digits);
-                }
-                // Count mandatory repetitions without expanding a large quantifier.
-                offset = offset.saturating_add(child.min_size);
-            }
-            Positions(positions)
+        | Expr::LookAround(_, LookAround::LookAhead) => {
+            delimiter_digits(&info.children[0], position)
         }
-        Expr::Alt(_) => DelimiterDigits::alternatives(info.children.iter().map(delimiter_digits)),
+        Expr::Concat(_) => {
+            let mut offset = position;
+            DelimiterDigits::sequence(info.children.iter().map(|child| {
+                let digits = delimiter_digits(child, offset);
+                // Skip mandatory repetitions without expanding a large quantifier.
+                offset = offset.saturating_add(child.min_size);
+                digits
+            }))
+        }
+        Expr::Alt(_) => DelimiterDigits::alternatives(
+            info.children
+                .iter()
+                .map(|child| delimiter_digits(child, position)),
+        ),
         _ => DelimiterDigits::unrestricted(),
     }
 }

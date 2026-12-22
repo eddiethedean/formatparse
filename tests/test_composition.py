@@ -143,6 +143,8 @@ def test_composed_type_at_global_offset_boundary(
         ("(?:{})", 0),
         ("(?i:{})", 0),
         ("(?:{})(?=42)", 0),
+        ("(?:{})?", 0),
+        ("(?>{}(?=42))", 0),
         ("(?:{}(?=(42)))", 1),
     ],
 )
@@ -218,7 +220,7 @@ def test_raw_regex_subpattern_moves_its_offset_guard_past_the_parent_field(api, 
 
 
 @pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
-@pytest.mark.parametrize("wrapper", ["{}", "(?:{})"])
+@pytest.mark.parametrize("wrapper", ["{}", "(?:{})", "(?:{})?", "(?:(?:{})?)?"])
 @pytest.mark.parametrize("field, expected", [("2.2d", 42), ("2.2", "42")])
 def test_copied_fixed_width_child_before_parent_digits(api, wrapper, field, expected):
     child = compile("{dt:tg}{code:" + field + "}")
@@ -235,6 +237,17 @@ def test_copied_fixed_width_child_before_parent_digits(api, wrapper, field, expe
     assert result.named["child"].named["dt"].utcoffset() == timedelta(hours=1)
     assert result.named["child"].named["code"] == expected
     assert result.fixed == (57,)
+
+
+@pytest.mark.parametrize("child_format", ["{dt:tg}", "{dt:tg}{code:2.2d}"])
+def test_optional_datetime_child_can_be_absent(child_format):
+    child = compile(child_format)
+    converter = with_pattern(
+        "(?:" + child.regex_subpattern + ")?", child.regex_capturing_group_count
+    )(lambda value: child.parse(value) if value else None)
+    result = parse("{sub:Child}{seq:2.2d}", "57", extra_types={"Child": converter})
+    assert result is not None
+    assert result.named == {"sub": None, "seq": 57}
 
 
 @pytest.mark.parametrize("api", [search, findall, findall_iter])

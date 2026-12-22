@@ -40,7 +40,13 @@ pub(super) fn strftime_pattern(format_str: &str) -> (String, bool) {
                     'y' => r"\d{2}",
                     'm' => r"\d{1,2}",
                     'd' => r"\d{1,2}",
-                    'H' => r"\d{1,2}",
+                    'H' | 'I' => r"\d{1,2}",
+                    'p' => r"(?i:[ap]m)",
+                    'f' => r"\d{1,6}",
+                    // strptime accepts Z or a signed offset with optional seconds.
+                    'z' => {
+                        r"(?:Z|[+-]\d{2}(?:\d{2}(?:\d{2}(?:\.\d{1,6})?)?|:\d{2}(?::\d{2}(?:\.\d{1,6})?)?))"
+                    }
                     'M' => r"\d{1,2}",
                     'S' => r"\d{1,2}",
                     'b' | 'h' => r"[A-Za-z]{3}",

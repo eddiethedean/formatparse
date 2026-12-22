@@ -91,7 +91,11 @@ fn terminal_probe(before: &str, after: &str, marker_distance: Option<usize>) -> 
     let mut terminal = &info;
     while !(matches!(terminal.expr, Expr::Group(_)) && terminal.start_group() == index) {
         terminal = match terminal.expr {
-            Expr::Group(_) => &terminal.children[0],
+            // At most one occurrence can contribute the terminal offset.
+            // If an optional wrapper is skipped, its marker stays unset.
+            Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { hi: 1, .. } => {
+                &terminal.children[0]
+            }
             Expr::Concat(_) => terminal
                 .children
                 .iter()
