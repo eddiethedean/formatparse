@@ -217,9 +217,55 @@ def test_raw_regex_subpattern_moves_its_offset_guard_past_the_parent_field(api, 
     assert search(pattern, text + ".5", extra_types={"Child": converter}) is None
 
 
-def test_raw_regex_subpattern_can_move_an_already_relocated_offset_guard():
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("wrapper", ["{}", "(?:{})"])
+@pytest.mark.parametrize("field, expected", [("2.2d", 42), ("2.2", "42")])
+def test_copied_fixed_width_child_before_parent_digits(api, wrapper, field, expected):
+    child = compile("{dt:tg}{code:" + field + "}")
+    converter = with_pattern(
+        wrapper.format(str(child.regex_subpattern)), child.regex_capturing_group_count
+    )(lambda value: child.parse(value))
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "4257"
+    matches = api("{child:Child}{:2.2d}", text, extra_types={"Child": converter})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["child"] == (0, len(stamp) + 2)
+    assert result.named["child"].named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["child"].named["code"] == expected
+    assert result.fixed == (57,)
+
+
+@pytest.mark.parametrize("api", [search, findall, findall_iter])
+@pytest.mark.parametrize("padding", ["", " ", "  "])
+@pytest.mark.parametrize("nested", [False, True])
+def test_composed_offset_guard_precedes_child_padding(api, padding, nested):
     code = with_pattern(r"(?=42)[0-9]{2,4}")(lambda text: text)
-    child = compile("{dt:tg}{id:Code}", extra_types={"Code": code})
+    child = compile("{value:Code} ", extra_types={"Code": code})
+    if nested:
+        child = compile("{inner:Inner}", extra_types={"Inner": composed_type(child)})
+    stamp = "20/1/1972 10:21:36 AM +01:00"
+    text = stamp + "4243" + padding
+    pattern = "{dt:tg}{child:Child}"
+    extra = {"Child": composed_type(child)}
+    matches = api(pattern, text + ("5555" if padding else ""), extra_types=extra)
+    (result,) = [matches] if api is search else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.spans["child"] == (len(stamp), len(text))
+    value = result.named["child"]
+    if nested:
+        value = value.named["inner"]
+    assert value.span == (0, 4 + len(padding))
+    assert value.named["value"] == "4243"
+    assert search(pattern, stamp + "42435", extra_types=extra) is None
+
+
+@pytest.mark.parametrize("field", ["Code", "4.4d"])
+def test_raw_regex_subpattern_can_move_an_already_relocated_offset_guard(field):
+    code = with_pattern(r"(?=42)[0-9]{2,4}")(lambda text: text)
+    child = compile("{dt:tg}{id:" + field + "}", extra_types={"Code": code})
     raw_child = with_pattern(
         str(child.regex_subpattern), child.regex_capturing_group_count
     )(lambda value: child.parse(value))

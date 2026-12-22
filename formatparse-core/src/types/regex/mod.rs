@@ -23,7 +23,6 @@ pub(crate) struct OffsetSuffixField {
     after_complete_offset: Option<String>,
     captures: usize,
     subroutine_prefix: Option<String>,
-    variable_width: bool,
     explicit_delimiter: bool,
 }
 
@@ -48,7 +47,9 @@ pub(crate) enum OffsetBoundary {
 }
 
 impl OffsetBoundary {
-    fn terminal_parts(&self) -> Option<&[OffsetSuffixPart]> {
+    /// All terminal suffixes use the same movable guard. This lets a copied
+    /// subpattern accept further fields even when its own fields have fixed widths.
+    pub(crate) fn terminal_capture_distance(&self) -> Option<usize> {
         let Self::BoundedFields {
             fields,
             terminal: true,
@@ -57,35 +58,19 @@ impl OffsetBoundary {
         else {
             return None;
         };
-        Some(fields)
-    }
-
-    pub(crate) fn terminal_capture_distance(&self) -> Option<usize> {
         let mut distance = 1;
-        let mut explicit_delimiter = false;
-        for part in self.terminal_parts()? {
+        let mut needs_guard = false;
+        for part in fields {
             match part {
                 OffsetSuffixPart::EnclosingCapture => distance += 1,
                 OffsetSuffixPart::OptionalWhitespace => {}
                 OffsetSuffixPart::Field(field) => {
                     distance += 1 + field.captures;
-                    explicit_delimiter = field.explicit_delimiter;
+                    needs_guard = !field.explicit_delimiter;
                 }
             }
         }
-        (!explicit_delimiter).then_some(distance)
-    }
-
-    pub(crate) fn end_marker_distance(&self) -> Option<usize> {
-        if self
-            .terminal_parts()?
-            .iter()
-            .any(|part| matches!(part, OffsetSuffixPart::Field(field) if field.variable_width))
-        {
-            self.terminal_capture_distance()
-        } else {
-            None
-        }
+        needs_guard.then_some(distance)
     }
 }
 
@@ -121,7 +106,12 @@ impl FieldSpec {
                 })
             }
             FieldType::DateTimeStrftime => {
-                custom::bounded_offset_suffix(&strftime_to_regex(self.strftime_format.as_deref()?))
+                let (body, bounded_digits) =
+                    helpers::strftime_pattern(self.strftime_format.as_deref()?);
+                (bounded_digits && !body.is_empty()).then_some(OffsetSuffixField {
+                    bare: Some(body),
+                    ..OffsetSuffixField::default()
+                })
             }
             // These formats have a bounded initial digit run followed by a
             // required separator, even if the rest allows variable padding.
@@ -130,7 +120,6 @@ impl FieldSpec {
             | FieldType::DateTimeUS
             | FieldType::DateTimeHTTP => Some(OffsetSuffixField {
                 bare: Some(datetime_fragment::pattern(self, OffsetBoundary::Strict)),
-                variable_width: true,
                 ..OffsetSuffixField::default()
             }),
             FieldType::Integer => numeric::bounded_offset_suffix(self),

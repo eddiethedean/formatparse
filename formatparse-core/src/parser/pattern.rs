@@ -378,28 +378,15 @@ fn parse_pattern_at_root(
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
 ) -> Result<ParsedPatternParts, FormatParseError> {
-    let mut end_guard = None;
-    let mut parts = parse_pattern_with_boundary(
+    parse_pattern_with_boundary(
         pattern,
         custom_patterns,
         composed_types,
         allow_empty_delimited_default_string,
         nesting_depth,
         &OffsetBoundary::End,
-        &mut end_guard,
-    )?;
-    if let Some(end_guard) = end_guard {
-        // Trailing format whitespace is emitted as an optional literal. Check
-        // the field's end before that literal can consume a separator.
-        let suffix_end = parts
-            .1
-            .strip_suffix(r"\s*")
-            .filter(|_| pattern.trim_end() != pattern)
-            .map_or(parts.1.len(), str::len);
-        parts.1.insert_str(suffix_end, &end_guard.pattern());
-        parts.0 = format!("^{}$", parts.1);
-    }
-    Ok(parts)
+        &mut None,
+    )
 }
 
 fn parse_pattern_with_boundary(
@@ -486,7 +473,7 @@ fn parse_pattern_with_boundary(
                 };
 
                 if (matches!(spec.field_type, FieldType::DateTimeGlobal) || raw_datetime.is_some())
-                    && offset_boundary.end_marker_distance().is_some()
+                    && offset_boundary.terminal_capture_distance().is_some()
                 {
                     *end_guard = Some(OffsetEndGuard::DefineMarker);
                 }
@@ -495,8 +482,12 @@ fn parse_pattern_with_boundary(
                     offset_boundary,
                     OffsetBoundary::Strict | OffsetBoundary::End
                 );
-                spec.nested_regex_body = if let Some(child) = child.filter(|_| contextual_boundary)
-                {
+                // A terminal composed child may own the final optional whitespace.
+                // Pass the pending guard through to the field that consumes it.
+                let terminal_child =
+                    end_guard.is_some() && matches!(offset_boundary, OffsetBoundary::End);
+                let child = child.filter(|_| contextual_boundary || terminal_child);
+                spec.nested_regex_body = if let Some(child) = child {
                     let (_, child_regex, ..) = parse_pattern_with_boundary(
                         &child.format,
                         &child.custom_patterns,
@@ -669,6 +660,14 @@ fn parse_pattern_with_boundary(
             _ => {
                 literal.push(ch);
             }
+        }
+    }
+
+    // Emit the guard once, at the innermost terminal format, before any
+    // trailing whitespace can consume the separator before another number.
+    if matches!(enclosing_boundary, OffsetBoundary::End) {
+        if let Some(guard) = end_guard.take() {
+            regex_parts.push(guard.pattern());
         }
     }
 

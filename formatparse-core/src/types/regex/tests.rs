@@ -412,6 +412,26 @@ fn test_global_datetime_before_numeric_field() {
 }
 
 #[test]
+fn test_copied_fixed_width_child_keeps_captures_and_checks_parent_end() {
+    let (_, child, ..) = crate::parse_pattern("{:tg}{:2.2d}", &HashMap::new(), true, 0).unwrap();
+    let custom = HashMap::from([("Child".to_string(), child)]);
+    let (_, search, ..) = crate::parse_pattern("{:Child}{:2.2d}", &custom, false, 0).unwrap();
+    let regex = Regex::new(&search).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}4257");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.get(1).unwrap().as_str(), format!("{stamp}42"));
+    assert_eq!(captures.get(2).unwrap().as_str(), stamp);
+    assert_eq!(captures.get(3).unwrap().as_str(), "42");
+    assert_eq!(
+        captures.get(regex.captures_len() - 1).unwrap().as_str(),
+        "57"
+    );
+    assert!(!regex.is_match(&format!("{text}.5")).unwrap());
+    assert!(!regex.is_match(&format!("{text}1")).unwrap());
+}
+
+#[test]
 fn test_global_datetime_preserves_public_positional_capture_indices() {
     let custom = HashMap::from([("Code".to_string(), "(?=42)[0-9]{2,4}".to_string())]);
     let (pattern, ..) = crate::parse_pattern("{:tg}{:Code}", &custom, true, 0).unwrap();

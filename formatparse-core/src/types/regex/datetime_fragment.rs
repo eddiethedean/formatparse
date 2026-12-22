@@ -213,7 +213,7 @@ pub(crate) fn global_datetime_pattern(
             following_field,
             ..
         } => {
-            if let Some(distance) = offset_boundary.end_marker_distance() {
+            if let Some(distance) = offset_boundary.terminal_capture_distance() {
                 let marker = distance + trailing_captures;
                 pattern.push_str(&format!(r"(?:{OFFSET_END}|\g<+{marker}>)"));
                 pattern.push_str("))?)?");

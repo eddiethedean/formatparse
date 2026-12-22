@@ -22,6 +22,13 @@ pub(crate) fn int_width_precision_bounds(
 
 /// Convert strftime format string to regex pattern
 pub fn strftime_to_regex(format_str: &str) -> String {
+    strftime_pattern(format_str).0
+}
+
+/// The boolean records whether every numeric run has a finite width.
+/// Month and weekday names may be arbitrarily long but contain no digits.
+pub(super) fn strftime_pattern(format_str: &str) -> (String, bool) {
+    let mut bounded_digits = true;
     let mut regex_parts = Vec::new();
     let mut chars = format_str.chars().peekable();
 
@@ -43,11 +50,15 @@ pub fn strftime_to_regex(format_str: &str) -> String {
                     'w' => r"\d",
                     'j' => r"\d{1,3}",
                     'U' | 'W' => r"\d{2}",
-                    'c' => r".+",
-                    'x' => r".+",
-                    'X' => r".+",
+                    'c' | 'x' | 'X' => {
+                        bounded_digits = false;
+                        r".+"
+                    }
                     '%' => "%",
-                    _ => ".+?",
+                    _ => {
+                        bounded_digits = false;
+                        ".+?"
+                    }
                 };
                 regex_parts.push(regex_part.to_string());
             }
@@ -56,7 +67,7 @@ pub fn strftime_to_regex(format_str: &str) -> String {
         }
     }
 
-    regex_parts.join("")
+    (regex_parts.join(""), bounded_digits)
 }
 
 /// Prefix the field body with optional zero-width lookbehind (issue #9).

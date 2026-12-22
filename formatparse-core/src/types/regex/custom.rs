@@ -37,7 +37,7 @@ fn regular_offset_suffix(prefix: String, pattern: &str, mut ast: Ast) -> Option<
         .translate(pattern, &ast)
         .ok()?;
     let minimum = hir.properties().minimum_len()?;
-    let maximum = hir.properties().maximum_len()?;
+    hir.properties().maximum_len()?;
     if minimum == 0 && !has_consuming_prefix(&prefix) {
         return None;
     }
@@ -45,7 +45,6 @@ fn regular_offset_suffix(prefix: String, pattern: &str, mut ast: Ast) -> Option<
     Some(OffsetSuffixField {
         bare: Some(format!("{prefix}(?:{ast})")),
         captures,
-        variable_width: minimum != maximum,
         ..OffsetSuffixField::default()
     })
 }
@@ -65,11 +64,10 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
         return None;
     }
     let captures = info.end_group() - info.start_group();
-    let explicit_delimiter = trailing_delimiter_digits(&info).is_some();
+    let explicit_delimiter = trailing_delimiter_digits(&info).is_explicit();
     if captures == 0 {
         Some(OffsetSuffixField {
             bare: Some(format!("{prefix}(?:{pattern})")),
-            variable_width: info.min_size != info.max_size,
             explicit_delimiter,
             ..OffsetSuffixField::default()
         })
@@ -79,37 +77,75 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
         Some(OffsetSuffixField {
             captures,
             subroutine_prefix: Some(prefix),
-            variable_width: info.min_size != info.max_size,
             explicit_delimiter,
             ..OffsetSuffixField::default()
         })
     }
 }
 
-/// A trailing assertion can establish a boundary by restricting what may
-/// follow the field. Track the union of its possible decimal digit starters so
-/// a digit class and its equivalent literal alternation agree.
-fn trailing_delimiter_digits(info: &Info<'_>) -> Option<ClassUnicode> {
-    let digits = match info.expr {
-        Expr::LookAround(_, LookAround::LookAhead) => delimiter_start_digits(&info.children[0]),
+/// Constraints that a positive lookahead places on a run of decimal digits.
+/// Track mandatory positions so that [0-9][78] restricts the second digit,
+/// while [0-9][0-6]|[0-9][7-9] still permits every digit at both positions.
+enum DelimiterDigits {
+    NonNumeric,
+    Positions(HashMap<usize, ClassUnicode>),
+}
+
+impl DelimiterDigits {
+    fn unrestricted() -> Self {
+        Self::Positions(HashMap::new())
+    }
+
+    fn is_explicit(&self) -> bool {
+        match self {
+            Self::NonNumeric => true,
+            Self::Positions(positions) => positions
+                .values()
+                .any(|digits| !contains_decimal_set(digits)),
+        }
+    }
+
+    fn alternatives(choices: impl Iterator<Item = Self>) -> Self {
+        choices
+            .reduce(|left, right| match (left, right) {
+                (Self::NonNumeric, other) | (other, Self::NonNumeric) => other,
+                (Self::Positions(mut left), Self::Positions(right)) => {
+                    // Only positions constrained on every numeric branch survive.
+                    left.retain(|position, digits| {
+                        if let Some(other) = right.get(position) {
+                            digits.union(other);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    Self::Positions(left)
+                }
+            })
+            .unwrap_or_else(Self::unrestricted)
+    }
+}
+
+fn trailing_delimiter_digits(info: &Info<'_>) -> DelimiterDigits {
+    match info.expr {
+        Expr::LookAround(_, LookAround::LookAhead) => delimiter_digits(&info.children[0]),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
             trailing_delimiter_digits(&info.children[0])
         }
         Expr::Concat(_) => {
             for child in info.children.iter().rev() {
-                if let Some(digits) = trailing_delimiter_digits(child) {
-                    return Some(digits);
-                }
-                if child.max_size != 0 {
-                    break;
+                let digits = trailing_delimiter_digits(child);
+                if digits.is_explicit() || child.max_size != 0 {
+                    return digits;
                 }
             }
-            None
+            DelimiterDigits::unrestricted()
         }
-        Expr::Alt(_) => alternate_digits(info.children.iter().map(trailing_delimiter_digits)),
-        _ => None,
-    }?;
-    (!contains_decimal_set(&digits)).then_some(digits)
+        Expr::Alt(_) => {
+            DelimiterDigits::alternatives(info.children.iter().map(trailing_delimiter_digits))
+        }
+        _ => DelimiterDigits::unrestricted(),
+    }
 }
 
 fn contains_decimal_set(digits: &ClassUnicode) -> bool {
@@ -125,52 +161,51 @@ fn contains_decimal_set(digits: &ClassUnicode) -> bool {
     })
 }
 
-fn delimiter_start_digits(info: &Info<'_>) -> Option<ClassUnicode> {
+fn delimiter_digits(info: &Info<'_>) -> DelimiterDigits {
+    use DelimiterDigits::{NonNumeric, Positions};
     match info.expr {
-        Expr::Literal { val, .. } => val.chars().next().map(literal_digits),
-        Expr::GeneralNewline { .. } => Some(ClassUnicode::empty()),
-        Expr::Delegate { inner, .. } => delimiter_atom_digits(inner),
-        Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
-            delimiter_start_digits(&info.children[0])
+        Expr::Literal { val, .. } => {
+            let mut positions = HashMap::new();
+            for (index, ch) in val.chars().enumerate() {
+                let digits = literal_digits(ch);
+                if digits.ranges().is_empty() {
+                    return NonNumeric;
+                }
+                positions.insert(index, digits);
+            }
+            Positions(positions)
         }
-        // A required non-digit later in the assertion distinguishes e.g.
-        // [0-9]END from an unrestricted numeric continuation. Exclude this
-        // branch from the set of possible digit-only continuations.
-        Expr::Concat(_) if requires_non_digit(info) => Some(ClassUnicode::empty()),
-        Expr::Concat(_) => info
-            .children
-            .iter()
-            .find(|child| child.max_size != 0)
-            .and_then(delimiter_start_digits),
-        Expr::Alt(_) => alternate_digits(info.children.iter().map(delimiter_start_digits)),
-        _ => None,
-    }
-}
-
-fn requires_non_digit(info: &Info<'_>) -> bool {
-    match info.expr {
-        Expr::Literal { val, .. } => val.chars().any(|c| literal_digits(c).ranges().is_empty()),
-        Expr::GeneralNewline { .. } => true,
-        Expr::Delegate { inner, .. } => {
-            delimiter_atom_digits(inner).is_some_and(|digits| digits.ranges().is_empty())
-        }
+        Expr::GeneralNewline { .. } => NonNumeric,
+        Expr::Delegate { inner, .. } => match delimiter_atom_digits(inner) {
+            Some(digits) if digits.ranges().is_empty() => NonNumeric,
+            Some(digits) => Positions(HashMap::from([(0, digits)])),
+            None => DelimiterDigits::unrestricted(),
+        },
         Expr::Group(_)
         | Expr::AtomicGroup(_)
         | Expr::Repeat { lo: 1.., .. }
-        | Expr::LookAround(_, LookAround::LookAhead) => requires_non_digit(&info.children[0]),
-        Expr::Concat(_) => info.children.iter().any(requires_non_digit),
-        Expr::Alt(_) => info.children.iter().all(requires_non_digit),
-        _ => false,
+        | Expr::LookAround(_, LookAround::LookAhead) => delimiter_digits(&info.children[0]),
+        Expr::Concat(_) => {
+            let mut positions = HashMap::new();
+            let mut offset = 0usize;
+            for child in &info.children {
+                let Positions(required) = delimiter_digits(child) else {
+                    return NonNumeric;
+                };
+                for (index, digits) in required {
+                    positions
+                        .entry(offset.saturating_add(index))
+                        .and_modify(|current: &mut ClassUnicode| current.intersect(&digits))
+                        .or_insert(digits);
+                }
+                // Count mandatory repetitions without expanding a large quantifier.
+                offset = offset.saturating_add(child.min_size);
+            }
+            Positions(positions)
+        }
+        Expr::Alt(_) => DelimiterDigits::alternatives(info.children.iter().map(delimiter_digits)),
+        _ => DelimiterDigits::unrestricted(),
     }
-}
-
-fn alternate_digits(
-    mut choices: impl Iterator<Item = Option<ClassUnicode>>,
-) -> Option<ClassUnicode> {
-    choices.try_fold(ClassUnicode::empty(), |mut digits, choice| {
-        digits.union(&choice?);
-        Some(digits)
-    })
 }
 
 fn literal_digits(ch: char) -> ClassUnicode {
