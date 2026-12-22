@@ -17,8 +17,8 @@ pub fn extract_capture<'a>(
     } else {
         // Unnamed group - use index directly
         let capture_group_index = actual_capture_index + group_offset;
-        if field_spec.alignment.is_some() {
-            // For alignment patterns, try innermost group first, then outer
+        if field_spec.has_alignment_capture() {
+            // The inner capture omits the padding.
             captures
                 .get(capture_group_index + 1)
                 .or_else(|| captures.get(capture_group_index))
@@ -39,7 +39,7 @@ pub(crate) fn per_field_capture_geometry(
     for (i, spec) in field_specs.iter().enumerate() {
         // Capture group 0 is the full match, so field capture indices start at 1.
         out.push((i + 1, go));
-        if spec.alignment.is_some() {
+        if spec.has_alignment_capture() {
             go += 1;
         }
         go += pattern_groups[i];

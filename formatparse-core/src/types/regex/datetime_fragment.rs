@@ -9,11 +9,27 @@ use std::sync::LazyLock;
 
 const OFFSET_END: &str = r"(?![.:]?\d)";
 const DECIMAL_END: &str = r"(?![xX][0-9a-fA-F]|[oO][0-7]|[bB][01]|[eE][+-]?\d)";
+const OFFSET_MARKER: &str = "(?(DEFINE)())";
+const GLOBAL_OFFSET: &str = r"\d{1,2}:?[0-5][0-9]";
+const GLOBAL_START: &str = r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-](?:";
 
-pub(crate) fn offset_end_guard() -> String {
-    // The timezone calls this group after backtracking into its adjacent-field
-    // branch. Defining it last leaves all field capture indices intact.
-    format!("(?(DEFINE)())(?(-1){DECIMAL_END}{OFFSET_END})")
+pub(crate) enum OffsetEndGuard {
+    DefineMarker,
+    ExistingMarker(usize),
+}
+
+impl OffsetEndGuard {
+    pub(crate) fn pattern(&self) -> String {
+        match self {
+            // Defining the group's capture last leaves field indices intact.
+            Self::DefineMarker => format!("{OFFSET_MARKER}{}", offset_end_condition(1)),
+            Self::ExistingMarker(distance) => offset_end_condition(*distance),
+        }
+    }
+}
+
+fn offset_end_condition(distance: usize) -> String {
+    format!("(?(-{distance}){DECIMAL_END}{OFFSET_END})")
 }
 
 /// Recover a terminal global datetime in a raw regex subpattern, including
@@ -28,13 +44,54 @@ pub(crate) fn embedded_global_datetime(regex: &str) -> Option<(&str, &str, usize
     let after = &regex[end..];
     // A probe group identifies the generated fragment even when scoped flags
     // change the parsed datetime expression. Keep the caller's regex verbatim.
+    let captures = terminal_probe(before, after, assertion_only, None)?;
+    Some((before, after, captures))
+}
+
+/// A copied regex can already contain an end guard for its own bounded fields.
+/// Keep the marker in its original slot and move the condition to the parent's
+/// suffix so adjacent fields there can consume the rest of the digit run.
+pub(crate) fn embedded_offset_guard(regex: &str) -> Option<(&str, &str, usize)> {
+    static END_CHECK: LazyLock<String> = LazyLock::new(|| format!("{DECIMAL_END}{OFFSET_END})"));
+    let (before, after, distance) = regex.rmatch_indices("(?(-").find_map(|(start, prefix)| {
+        let (distance, rest) = regex[start + prefix.len()..].split_once(')')?;
+        let after = rest.strip_prefix(END_CHECK.as_str())?;
+        let distance = distance.parse::<usize>().ok()?.checked_sub(1)?;
+        Some((&regex[..start], after, distance))
+    })?;
+    if !before.contains(OFFSET_MARKER) {
+        return None;
+    }
+    let datetime_start = before.rfind(GLOBAL_START)? + GLOBAL_START.len();
+    let call_prefix = format!(r"{GLOBAL_OFFSET}(?:{OFFSET_END}|\g<+");
+    let (index, rest) = before[datetime_start..]
+        .strip_prefix(&call_prefix)?
+        .split_once('>')?;
+    if index.parse::<usize>().ok()? == 0 || !rest.starts_with(")))?)?") {
+        return None;
+    }
+    let captures = terminal_probe(before, after, assertion_or_padding, Some(distance + 1))?;
+    Some((before, after, captures + distance))
+}
+
+fn terminal_probe(
+    before: &str,
+    after: &str,
+    allowed_trailer: fn(&Info<'_>) -> bool,
+    marker_distance: Option<usize>,
+) -> Option<usize> {
     let mut probe = String::from("__formatparse_global_datetime");
-    while regex.contains(&probe) {
+    while before.contains(&probe) || after.contains(&probe) {
         probe.push('_');
     }
     let probed = format!("{before}(?P<{probe}>x){after}");
     let tree = Expr::parse_tree(&probed).ok()?;
     let index = tree.named_groups.get(&probe)?.single_index()?;
+    if let Some(distance) = marker_distance {
+        if !calls_group(&tree.expr, index.checked_sub(distance)?) {
+            return None;
+        }
+    }
     let info = analyze(&tree, AnalyzeContext::default()).ok()?;
     let mut terminal = &info;
     while !(matches!(terminal.expr, Expr::Group(_)) && terminal.start_group() == index) {
@@ -44,11 +101,16 @@ pub(crate) fn embedded_global_datetime(regex: &str) -> Option<(&str, &str, usize
                 .children
                 .iter()
                 .rev()
-                .find(|child| !assertion_only(child))?,
+                .find(|child| !allowed_trailer(child))?,
             _ => return None,
         };
     }
-    Some((before, after, info.end_group() - terminal.end_group()))
+    Some(info.end_group() - terminal.end_group())
+}
+
+fn calls_group(expr: &Expr, index: usize) -> bool {
+    matches!(expr, Expr::SubroutineCall(group) if *group == index)
+        || expr.children_iter().any(|child| calls_group(child, index))
 }
 
 // fancy-regex 0.21 can associate multiple captures with a name. Older
@@ -79,6 +141,18 @@ fn assertion_only(info: &Info<'_>) -> bool {
             info.children.iter().all(assertion_only)
         }
         _ => false,
+    }
+}
+
+fn assertion_or_padding(info: &Info<'_>) -> bool {
+    match info.expr {
+        Expr::Repeat { child, lo: 0, .. } => {
+            matches!(&**child, Expr::Delegate { inner, .. } if inner == r"\s")
+        }
+        Expr::Group(_) | Expr::Concat(_) | Expr::Alt(_) | Expr::AtomicGroup(_) => {
+            info.children.iter().all(assertion_or_padding)
+        }
+        _ => assertion_only(info),
     }
 }
 
@@ -141,13 +215,12 @@ pub(crate) fn global_datetime_pattern(
     // Global format: 21/11/2011 10:21:36 AM +1000 or 21-Nov-2011 10:21:36 AM +1:00
     // Following literals and bounded fields can consume digits immediately after the offset.
     // Otherwise reject partial offsets in +10000, +100:00 or +1:00.5.
-    let mut pattern = r"\d{1,2}[-/](?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?(?:\s+[+-](?:".to_string();
-    const OFFSET: &str = r"\d{1,2}:?[0-5][0-9]";
+    let mut pattern = format!("{GLOBAL_START}{GLOBAL_OFFSET}");
     match offset_boundary {
         OffsetBoundary::End | OffsetBoundary::Strict => {
-            pattern.push_str(&format!("{OFFSET}{OFFSET_END}"));
+            pattern.push_str(OFFSET_END);
         }
-        OffsetBoundary::Literal(_) => pattern.push_str(OFFSET),
+        OffsetBoundary::Literal(_) => {}
         OffsetBoundary::BoundedFields {
             fields,
             literal,
@@ -156,7 +229,7 @@ pub(crate) fn global_datetime_pattern(
         } => {
             if let Some(distance) = offset_boundary.end_marker_distance() {
                 let marker = distance + trailing_captures;
-                pattern.push_str(&format!(r"{OFFSET}(?:{OFFSET_END}|\g<+{marker}>)"));
+                pattern.push_str(&format!(r"(?:{OFFSET_END}|\g<+{marker}>)"));
                 pattern.push_str("))?)?");
                 return pattern;
             }
@@ -178,9 +251,9 @@ pub(crate) fn global_datetime_pattern(
             // The greedy hour prefers a valid four-digit compact offset.
             // Both compact lengths can use the full bounded field grammar.
             if let Some(full_end) = full_end {
-                pattern.push_str(&format!("{OFFSET}(?:{bare_end}|{full_end})"));
+                pattern.push_str(&format!("(?:{bare_end}|{full_end})"));
             } else {
-                pattern.push_str(&format!("{OFFSET}{bare_end}"));
+                pattern.push_str(&bare_end);
             }
         }
     }

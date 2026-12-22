@@ -82,7 +82,7 @@ pub fn match_with_captures_raw(
             }
         }
 
-        if spec.alignment.is_some() {
+        if spec.has_alignment_capture() {
             group_offset += 1;
         }
         if pattern_groups > 0 {

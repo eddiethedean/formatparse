@@ -478,6 +478,26 @@ def test_global_offset_end_guard_leaves_date_only_search_unchanged():
     assert result.named["id"] == "44"
 
 
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize(
+    "field, suffix, value",
+    [("{:0=2.2d}", "00042", 42), ("{:>2.2}", "AB", "AB")],
+)
+def test_global_offset_end_guard_keeps_the_final_aligned_field_capture(
+    api, field, suffix, value
+):
+    code = with_pattern(r"(?=42)[0-9]{2,4}")(lambda text: text)
+    text = "20/1/1972 10:21:36 AM +01:004243" + suffix
+    matches = api("{:tg}{:Code}" + field, text, extra_types={"Code": code})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    dt, prefix, tail = result.fixed
+    assert dt.utcoffset() == timedelta(hours=1)
+    assert prefix == "4243"
+    assert tail == value
+
+
 def test_global_offset_custom_backreference_still_constrains_the_match():
     code = with_pattern(r"(?P<digit>[0-9])\k<digit>", 1)(lambda text: int(text))
     text = "20/1/1972 10:21:36 AM +01:0042"
@@ -505,6 +525,8 @@ def test_global_offset_rejects_partial_variable_width_backreference(api, tail):
         (r"[0-9]{2}(?=7END)", 0, "42", "7END"),
         (r"[0-9]{2}(?=7|8)", 0, "42", "7"),
         (r"[0-9]{2}(?=[78])", 0, "42", "7"),
+        (r"[0-9]{2}(?=٧|٨)", 0, "42", "٧"),
+        (r"[0-9]{2}(?=[٧٨])", 0, "42", "٧"),
         (r"(?P<code>[0-9]{2})(?=[.:][0-9])", 1, "42", ":5"),
         (r"(?P<code>[0-9]{2})(?=[7]END)", 1, "42", "7END"),
         (r"(?P<digit>[0-9]{1,2}?)\k<digit>(?=e3)(?!e4)", 1, "4444", "e3"),
@@ -525,16 +547,20 @@ def test_global_offset_accepts_an_explicit_custom_delimiter(
 
 
 @pytest.mark.parametrize(
-    "pattern",
+    "pattern, continuation",
     [
-        r"[0-9]{2}(?=[.0-9])",
-        r"[0-9]{2}(?=[0-9])",
-        r"[0-9]{2}(?=0|1|2|3|4|5|6|7|8|9)",
+        (r"[0-9]{2}(?=[.0-9])", "3"),
+        (r"[0-9]{2}(?=[0-9])", "3"),
+        (r"[0-9]{2}(?=0|1|2|3|4|5|6|7|8|9)", "3"),
+        (r"[0-9]{2}(?=[٠-٩])", "٧"),
+        (r"[0-9]{2}(?=٠|١|٢|٣|٤|٥|٦|٧|٨|٩)", "٧"),
     ],
 )
-def test_global_offset_rejects_a_lookahead_that_allows_numeric_continuation(pattern):
+def test_global_offset_rejects_a_lookahead_that_allows_numeric_continuation(
+    pattern, continuation
+):
     code = with_pattern(pattern)(lambda text: text)
-    text = "20/1/1972 10:21:36 AM +01:00423"
+    text = "20/1/1972 10:21:36 AM +01:0042" + continuation
     assert search("{dt:tg}{id:Code}", text, extra_types={"Code": code}) is None
 
 

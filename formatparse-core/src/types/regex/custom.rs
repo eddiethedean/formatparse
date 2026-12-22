@@ -8,11 +8,19 @@ use fancy_regex::internal::{
 };
 use fancy_regex::{Expr, LookAround};
 use regex_syntax::ast::{Ast, Flags, GroupKind};
-use regex_syntax::hir::{Class, ClassUnicode, HirKind};
+use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const ALL_ASCII_DIGITS: u16 = (1 << 10) - 1;
+static DECIMAL_DIGITS: LazyLock<ClassUnicode> = LazyLock::new(|| {
+    let hir = regex_syntax::Parser::new()
+        .parse(r"\d")
+        .expect("the Unicode digit class is a valid regex");
+    let HirKind::Class(Class::Unicode(digits)) = hir.into_kind() else {
+        unreachable!("the Unicode digit class translates to a Unicode class");
+    };
+    digits
+});
 
 /// A custom suffix can delimit an offset when its regex consumes a bounded,
 /// nonempty span. The lookahead must leave capture groups to the actual field.
@@ -79,9 +87,9 @@ fn fancy_offset_suffix(prefix: String, pattern: &str) -> Option<OffsetSuffixFiel
 }
 
 /// A trailing assertion can establish a boundary by restricting what may
-/// follow the field. Track the union of its possible ASCII digit starters so
+/// follow the field. Track the union of its possible decimal digit starters so
 /// a digit class and its equivalent literal alternation agree.
-fn trailing_delimiter_digits(info: &Info<'_>) -> Option<u16> {
+fn trailing_delimiter_digits(info: &Info<'_>) -> Option<ClassUnicode> {
     let digits = match info.expr {
         Expr::LookAround(_, LookAround::LookAhead) => delimiter_start_digits(&info.children[0]),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
@@ -101,13 +109,26 @@ fn trailing_delimiter_digits(info: &Info<'_>) -> Option<u16> {
         Expr::Alt(_) => alternate_digits(info.children.iter().map(trailing_delimiter_digits)),
         _ => None,
     }?;
-    (digits != ALL_ASCII_DIGITS).then_some(digits)
+    (!contains_decimal_set(&digits)).then_some(digits)
 }
 
-fn delimiter_start_digits(info: &Info<'_>) -> Option<u16> {
+fn contains_decimal_set(digits: &ClassUnicode) -> bool {
+    // Unicode decimal digit sets occupy consecutive runs of zero through nine.
+    DECIMAL_DIGITS.ranges().iter().any(|range| {
+        let start = u32::from(range.start());
+        let end = u32::from(range.end());
+        (start..=end).step_by(10).any(|zero| {
+            digits.ranges().iter().any(|allowed| {
+                u32::from(allowed.start()) <= zero && u32::from(allowed.end()) >= zero + 9
+            })
+        })
+    })
+}
+
+fn delimiter_start_digits(info: &Info<'_>) -> Option<ClassUnicode> {
     match info.expr {
-        Expr::Literal { val, .. } => val.bytes().next().map(|byte| ascii_digit_bits(byte, byte)),
-        Expr::GeneralNewline { .. } => Some(0),
+        Expr::Literal { val, .. } => val.chars().next().map(literal_digits),
+        Expr::GeneralNewline { .. } => Some(ClassUnicode::empty()),
         Expr::Delegate { inner, .. } => delimiter_atom_digits(inner),
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
             delimiter_start_digits(&info.children[0])
@@ -122,39 +143,39 @@ fn delimiter_start_digits(info: &Info<'_>) -> Option<u16> {
     }
 }
 
-fn alternate_digits(mut choices: impl Iterator<Item = Option<u16>>) -> Option<u16> {
-    choices.try_fold(0, |digits, choice| choice.map(|choice| digits | choice))
+fn alternate_digits(
+    mut choices: impl Iterator<Item = Option<ClassUnicode>>,
+) -> Option<ClassUnicode> {
+    choices.try_fold(ClassUnicode::empty(), |mut digits, choice| {
+        digits.union(&choice?);
+        Some(digits)
+    })
 }
 
-fn ascii_digit_bits(start: u8, end: u8) -> u16 {
-    (start.max(b'0')..=end.min(b'9')).fold(0, |bits, digit| bits | (1 << (digit - b'0')))
+fn literal_digits(ch: char) -> ClassUnicode {
+    let mut digits = ClassUnicode::new([ClassUnicodeRange::new(ch, ch)]);
+    digits.intersect(&DECIMAL_DIGITS);
+    digits
 }
 
-fn delimiter_atom_digits(pattern: &str) -> Option<u16> {
-    static DIGITS: LazyLock<ClassUnicode> = LazyLock::new(|| {
-        let hir = regex_syntax::Parser::new()
-            .parse(r"\d")
-            .expect("the Unicode digit class is a valid regex");
-        let HirKind::Class(Class::Unicode(digits)) = hir.into_kind() else {
-            unreachable!("the Unicode digit class translates to a Unicode class");
-        };
-        digits
-    });
+fn delimiter_atom_digits(pattern: &str) -> Option<ClassUnicode> {
     let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
-    match hir.into_kind() {
-        HirKind::Class(Class::Unicode(mut class)) => {
-            class.intersect(&DIGITS);
-            class.iter().try_fold(0, |bits, range| {
-                (range.end() <= '9')
-                    .then(|| bits | ascii_digit_bits(range.start() as u8, range.end() as u8))
-            })
-        }
-        HirKind::Class(Class::Bytes(class)) => Some(class.iter().fold(0, |bits, range| {
-            bits | ascii_digit_bits(range.start(), range.end())
+    let mut class = match hir.into_kind() {
+        HirKind::Class(Class::Unicode(class)) => class,
+        HirKind::Class(Class::Bytes(class)) => ClassUnicode::new(class.iter().map(|range| {
+            ClassUnicodeRange::new(char::from(range.start()), char::from(range.end()))
         })),
-        HirKind::Literal(literal) => literal.0.first().map(|&byte| ascii_digit_bits(byte, byte)),
-        _ => None,
-    }
+        HirKind::Literal(literal) => {
+            return std::str::from_utf8(&literal.0)
+                .ok()?
+                .chars()
+                .next()
+                .map(literal_digits);
+        }
+        _ => return None,
+    };
+    class.intersect(&DECIMAL_DIGITS);
+    Some(class)
 }
 
 fn has_consuming_prefix(prefix: &str) -> bool {

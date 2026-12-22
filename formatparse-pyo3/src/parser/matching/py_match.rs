@@ -250,8 +250,7 @@ pub fn match_with_captures(
             }
         }
 
-        // Increment group offset for alignment patterns (they add an extra group)
-        if spec.alignment.is_some() {
+        if spec.has_alignment_capture() {
             group_offset += 1;
         }
         // Increment group offset for custom patterns with groups (the groups inside the pattern become part of the overall regex)
@@ -551,8 +550,7 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
                 captures_vec.push(None);
             }
 
-            // Increment group offset for alignment patterns (they add an extra group)
-            if spec.alignment.is_some() {
+            if spec.has_alignment_capture() {
                 group_offset += 1;
             }
             // Increment group offset for custom patterns with groups (the groups inside the pattern become part of the overall regex)

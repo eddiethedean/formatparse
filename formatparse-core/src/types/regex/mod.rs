@@ -9,7 +9,7 @@ mod string;
 mod tests;
 
 pub(crate) use datetime_fragment::{
-    embedded_global_datetime, global_datetime_pattern, offset_end_guard,
+    embedded_global_datetime, embedded_offset_guard, global_datetime_pattern, OffsetEndGuard,
 };
 pub use helpers::strftime_to_regex;
 
@@ -48,7 +48,7 @@ pub(crate) enum OffsetBoundary {
 }
 
 impl OffsetBoundary {
-    pub(crate) fn end_marker_distance(&self) -> Option<usize> {
+    fn terminal_parts(&self) -> Option<&[OffsetSuffixPart]> {
         let Self::BoundedFields {
             fields,
             terminal: true,
@@ -57,21 +57,35 @@ impl OffsetBoundary {
         else {
             return None;
         };
-        let mut variable_width = false;
-        let mut explicit_delimiter = false;
+        Some(fields)
+    }
+
+    pub(crate) fn terminal_capture_distance(&self) -> Option<usize> {
         let mut distance = 1;
-        for part in fields {
+        let mut explicit_delimiter = false;
+        for part in self.terminal_parts()? {
             match part {
                 OffsetSuffixPart::EnclosingCapture => distance += 1,
                 OffsetSuffixPart::OptionalWhitespace => {}
                 OffsetSuffixPart::Field(field) => {
                     distance += 1 + field.captures;
-                    variable_width |= field.variable_width;
                     explicit_delimiter = field.explicit_delimiter;
                 }
             }
         }
-        (variable_width && !explicit_delimiter).then_some(distance)
+        (!explicit_delimiter).then_some(distance)
+    }
+
+    pub(crate) fn end_marker_distance(&self) -> Option<usize> {
+        if self
+            .terminal_parts()?
+            .iter()
+            .any(|part| matches!(part, OffsetSuffixPart::Field(field) if field.variable_width))
+        {
+            self.terminal_capture_distance()
+        } else {
+            None
+        }
     }
 }
 

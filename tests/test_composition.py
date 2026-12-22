@@ -181,6 +181,44 @@ def test_raw_regex_subpattern_before_a_lazy_backreference():
     assert result.fixed == ("4444",)
 
 
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("wrapper", ["{}", "(?:{})"])
+def test_raw_regex_subpattern_moves_its_offset_guard_past_the_parent_field(api, wrapper):
+    code = with_pattern(r"(?=42)[0-9]{2,4}")(lambda text: text)
+    child = compile("{dt:tg}{id:Code}", extra_types={"Code": code})
+    converter = with_pattern(
+        wrapper.format(child.regex_subpattern), child.regex_capturing_group_count
+    )(lambda value: child.parse(value))
+    pattern = "{sub:Child}{seq:2.2d}"
+    text = "20/1/1972 10:21:36 AM +01:00424357"
+    matches = api(pattern, text, extra_types={"Child": converter})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.named["sub"].named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["sub"].named["id"] == "4243"
+    assert result.named["seq"] == 57
+    assert search(pattern, text + ".5", extra_types={"Child": converter}) is None
+
+
+def test_raw_regex_subpattern_can_move_an_already_relocated_offset_guard():
+    code = with_pattern(r"(?=42)[0-9]{2,4}")(lambda text: text)
+    child = compile("{dt:tg}{id:Code}", extra_types={"Code": code})
+    raw_child = with_pattern(
+        str(child.regex_subpattern), child.regex_capturing_group_count
+    )(lambda value: child.parse(value))
+    middle = compile("{sub:Child}{seq:2.2d}", extra_types={"Child": raw_child})
+    raw_middle = with_pattern(
+        "(?:" + middle.regex_subpattern + ")", middle.regex_capturing_group_count
+    )(lambda value: middle.parse(value))
+    text = "20/1/1972 10:21:36 AM +01:0042435719"
+    result = search("{wrapped:Middle}{:2.2d}", text, extra_types={"Middle": raw_middle})
+    assert result is not None
+    assert result.span == (0, len(text))
+    assert result.fixed == (19,)
+    assert result.named["wrapped"].named["seq"] == 57
+
+
 def test_composed_type_offset_context_preserves_child_custom_types():
     inner = compile(
         "{label:Code} {dt:tg}",

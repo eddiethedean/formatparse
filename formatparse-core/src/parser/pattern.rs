@@ -3,8 +3,8 @@
 use crate::error::FormatParseError;
 use crate::types::definitions::{FieldSpec, FieldType};
 use crate::types::regex::{
-    embedded_global_datetime, global_datetime_pattern, offset_end_guard, OffsetBoundary,
-    OffsetSuffixPart,
+    embedded_global_datetime, embedded_offset_guard, global_datetime_pattern, OffsetBoundary,
+    OffsetEndGuard, OffsetSuffixPart,
 };
 use regex;
 use std::collections::HashMap;
@@ -356,7 +356,7 @@ fn parse_pattern_at_root(
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
 ) -> Result<ParsedPatternParts, FormatParseError> {
-    let mut end_marker = false;
+    let mut end_guard = None;
     let mut parts = parse_pattern_with_boundary(
         pattern,
         custom_patterns,
@@ -364,9 +364,9 @@ fn parse_pattern_at_root(
         allow_empty_delimited_default_string,
         nesting_depth,
         &OffsetBoundary::End,
-        &mut end_marker,
+        &mut end_guard,
     )?;
-    if end_marker {
+    if let Some(end_guard) = end_guard {
         // Trailing format whitespace is emitted as an optional literal. Check
         // the field's end before that literal can consume a separator.
         let suffix_end = parts
@@ -374,7 +374,7 @@ fn parse_pattern_at_root(
             .strip_suffix(r"\s*")
             .filter(|_| pattern.trim_end() != pattern)
             .map_or(parts.1.len(), str::len);
-        parts.1.insert_str(suffix_end, &offset_end_guard());
+        parts.1.insert_str(suffix_end, &end_guard.pattern());
         parts.0 = format!("^{}$", parts.1);
     }
     Ok(parts)
@@ -387,7 +387,7 @@ fn parse_pattern_with_boundary(
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
     enclosing_boundary: &OffsetBoundary,
-    end_marker: &mut bool,
+    end_guard: &mut Option<OffsetEndGuard>,
 ) -> Result<ParsedPatternParts, FormatParseError> {
     // Pre-allocate with estimated capacity based on pattern length
     let estimated_fields = pattern.matches('{').count();
@@ -437,14 +437,17 @@ fn parse_pattern_with_boundary(
                 // Parse field specification
                 let (mut spec, name) = parse_field(&mut chars, nesting_depth)?;
                 let child = composed_child(&spec, composed_types);
-                let raw_datetime = match (&spec.field_type, child) {
-                    (FieldType::Custom(name), None) => custom_patterns
-                        .get(name)
-                        .and_then(|regex| embedded_global_datetime(regex)),
+                let raw_regex = match (&spec.field_type, child) {
+                    (FieldType::Custom(name), None) => custom_patterns.get(name),
                     _ => None,
                 };
+                let raw_datetime = raw_regex.and_then(|regex| embedded_global_datetime(regex));
+                let raw_guard = raw_regex
+                    .filter(|_| raw_datetime.is_none())
+                    .and_then(|regex| embedded_offset_guard(regex));
                 let offset_boundary = if child.is_some()
                     || raw_datetime.is_some()
+                    || raw_guard.is_some()
                     || matches!(
                         spec.field_type,
                         FieldType::DateTimeGlobal | FieldType::Nested
@@ -460,8 +463,10 @@ fn parse_pattern_with_boundary(
                     OffsetBoundary::Strict
                 };
 
-                if matches!(spec.field_type, FieldType::DateTimeGlobal) || raw_datetime.is_some() {
-                    *end_marker |= offset_boundary.end_marker_distance().is_some();
+                if (matches!(spec.field_type, FieldType::DateTimeGlobal) || raw_datetime.is_some())
+                    && offset_boundary.end_marker_distance().is_some()
+                {
+                    *end_guard = Some(OffsetEndGuard::DefineMarker);
                 }
 
                 let contextual_boundary = !matches!(
@@ -477,7 +482,7 @@ fn parse_pattern_with_boundary(
                         true,
                         0,
                         &offset_boundary,
-                        end_marker,
+                        end_guard,
                     )?;
                     Some(child_regex)
                 } else if let Some((before, after, trailing_captures)) =
@@ -487,6 +492,14 @@ fn parse_pattern_with_boundary(
                         "{before}{}{after}",
                         global_datetime_pattern(&offset_boundary, trailing_captures)
                     ))
+                } else if let Some((before, after, trailing_captures)) =
+                    raw_guard.filter(|_| contextual_boundary)
+                {
+                    if let Some(distance) = offset_boundary.terminal_capture_distance() {
+                        *end_guard =
+                            Some(OffsetEndGuard::ExistingMarker(distance + trailing_captures));
+                    }
+                    Some(format!("{before}{after}"))
                 } else if matches!(spec.field_type, FieldType::Nested) {
                     if nesting_depth >= MAX_NESTED_FORMAT_DEPTH {
                         return Err(FormatParseError::PatternError(
@@ -505,7 +518,7 @@ fn parse_pattern_with_boundary(
                         allow_empty_delimited_default_string,
                         nesting_depth + 1,
                         &offset_boundary,
-                        end_marker,
+                        end_guard,
                     )?;
                     Some(strip_regex_anchors(&inner_anchored))
                 } else {
