@@ -193,6 +193,22 @@ fn collect_literal(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
     literal
 }
 
+/// Width-only strings have an exact width before a field without precision.
+/// Use the same decision for the field body and the offset boundary probe.
+fn following_field_is_greedy(mut chars: std::iter::Peekable<std::str::Chars>) -> Option<bool> {
+    loop {
+        if chars.find(|c| !c.is_whitespace()) != Some('}')
+            || chars.find(|c| !c.is_whitespace()) != Some('{')
+        {
+            return None;
+        }
+        if chars.next_if_eq(&'{').is_none() {
+            let mut field = chars.take_while(|&c| c != '}');
+            return Some(field.any(|c| c == ':') && field.any(|c| c == '.'));
+        }
+    }
+}
+
 enum OffsetSuffixEnd {
     End,
     Literal(String),
@@ -225,8 +241,14 @@ fn collect_offset_suffix(
             return Ok(OffsetSuffixEnd::End);
         }
         let (next, _) = parse_field(&mut chars, nesting_depth)?;
+        let greedy = following_field_is_greedy(chars.clone());
         if chars.next() != Some('}') {
             return Ok(OffsetSuffixEnd::Other);
+        }
+        // A second global date delimits the first offset at its day separator.
+        // Its own offset must be checked independently against later fields.
+        if matches!(next.field_type, FieldType::DateTimeGlobal) {
+            return Ok(OffsetSuffixEnd::Literal(r"\d{1,2}[-/]".to_string()));
         }
         let end = if let Some(child) = composed_child(&next, composed_types) {
             fields.push(OffsetSuffixPart::EnclosingCapture);
@@ -246,7 +268,7 @@ fn collect_offset_suffix(
                 composed_types,
                 fields,
             )?
-        } else if let Some(field) = next.bounded_offset_suffix(custom_patterns) {
+        } else if let Some(field) = next.bounded_offset_suffix(custom_patterns, greedy) {
             fields.push(OffsetSuffixPart::Field(field));
             OffsetSuffixEnd::End
         } else {
@@ -531,81 +553,7 @@ fn parse_pattern_with_boundary(
                 let trailing_literal = trailing_literal_before_next_field(chars.clone());
                 let has_trailing_literal = literal_delimits_empty_field(&trailing_literal);
 
-                // Check if the next field (if any) is empty {} (non-greedy)
-                // This affects width-only string patterns: exact when followed by {}, greedy otherwise
-                let mut peek_chars = chars.clone();
-                let next_field_is_greedy = loop {
-                    // Skip whitespace and consume the expected closing '}'
-                    let mut found_closing = false;
-                    while let Some(&ch) = peek_chars.peek() {
-                        if ch.is_whitespace() {
-                            peek_chars.next();
-                        } else if ch == '}' {
-                            peek_chars.next(); // Consume the closing brace
-                            found_closing = true;
-                            break;
-                        } else {
-                            break;
-                        }
-                    }
-                    if !found_closing {
-                        break None; // No more fields
-                    }
-                    // Skip any whitespace after the closing brace
-                    while let Some(&ch) = peek_chars.peek() {
-                        if ch.is_whitespace() {
-                            peek_chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    // Check for opening brace (indicating another field)
-                    if peek_chars.peek() == Some(&'{') {
-                        peek_chars.next();
-                        // Check if it's escaped
-                        if peek_chars.peek() == Some(&'{') {
-                            peek_chars.next();
-                            continue; // Escaped brace, continue
-                        }
-                        // Found a field - check if it's empty {} or has precision
-                        if peek_chars.peek() == Some(&'}') {
-                            // Empty field {} - non-greedy, use exact width
-                            break Some(false);
-                        } else {
-                            // Check if the field has precision (like {:.4})
-                            let mut field_chars = peek_chars.clone();
-                            let mut has_precision = false;
-                            while let Some(&ch) = field_chars.peek() {
-                                if ch == '}' {
-                                    break;
-                                }
-                                if ch == ':' {
-                                    field_chars.next();
-                                    // Check for precision after colon
-                                    while let Some(&next_ch) = field_chars.peek() {
-                                        if next_ch == '}' {
-                                            break;
-                                        }
-                                        if next_ch == '.' {
-                                            has_precision = true;
-                                            break;
-                                        }
-                                        field_chars.next();
-                                    }
-                                    break;
-                                }
-                                field_chars.next();
-                            }
-                            // If next field has precision, it's greedy (so current should be greedy too)
-                            // If next field is empty {}, it's non-greedy (so current should be exact)
-                            break Some(has_precision);
-                        }
-                    } else {
-                        // No more fields - use greedy
-                        break None;
-                    }
-                };
-
+                let next_field_is_greedy = following_field_is_greedy(chars.clone());
                 let allow_empty_delimited = allow_empty_delimited_default_string
                     && spec.is_default_unconstrained_string()
                     && (had_leading_literal || has_trailing_literal);

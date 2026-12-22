@@ -133,6 +133,10 @@ fn delimiter_start_digits(info: &Info<'_>) -> Option<ClassUnicode> {
         Expr::Group(_) | Expr::AtomicGroup(_) | Expr::Repeat { lo: 1.., .. } => {
             delimiter_start_digits(&info.children[0])
         }
+        // A required non-digit later in the assertion distinguishes e.g.
+        // [0-9]END from an unrestricted numeric continuation. Exclude this
+        // branch from the set of possible digit-only continuations.
+        Expr::Concat(_) if requires_non_digit(info) => Some(ClassUnicode::empty()),
         Expr::Concat(_) => info
             .children
             .iter()
@@ -140,6 +144,23 @@ fn delimiter_start_digits(info: &Info<'_>) -> Option<ClassUnicode> {
             .and_then(delimiter_start_digits),
         Expr::Alt(_) => alternate_digits(info.children.iter().map(delimiter_start_digits)),
         _ => None,
+    }
+}
+
+fn requires_non_digit(info: &Info<'_>) -> bool {
+    match info.expr {
+        Expr::Literal { val, .. } => val.chars().any(|c| literal_digits(c).ranges().is_empty()),
+        Expr::GeneralNewline { .. } => true,
+        Expr::Delegate { inner, .. } => {
+            delimiter_atom_digits(inner).is_some_and(|digits| digits.ranges().is_empty())
+        }
+        Expr::Group(_)
+        | Expr::AtomicGroup(_)
+        | Expr::Repeat { lo: 1.., .. }
+        | Expr::LookAround(_, LookAround::LookAhead) => requires_non_digit(&info.children[0]),
+        Expr::Concat(_) => info.children.iter().any(requires_non_digit),
+        Expr::Alt(_) => info.children.iter().all(requires_non_digit),
+        _ => false,
     }
 }
 

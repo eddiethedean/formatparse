@@ -1,10 +1,17 @@
 """Comprehensive tests for datetime parsing formats"""
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
-from formatparse import FixedTzOffset, findall, findall_iter, parse, search, with_pattern
+from formatparse import (
+    FixedTzOffset,
+    findall,
+    findall_iter,
+    parse,
+    search,
+    with_pattern,
+)
 
 
 def test_iso8601_basic():
@@ -318,6 +325,22 @@ def test_global_offset_before_numeric_field(api, field, digits, suffix):
         ("{id:2.2d(?<=0)(?=7)}{seq:2.2d}", "042743", {"id": 42, "seq": 43}),
         ("{id:2.2d}{seq:2.2d}.5", "4243.5", {"id": 42, "seq": 43}),
         ("{code:2.2}", "42", {"code": "42"}),
+        ("{code:2.2ml}", "42", {"code": "42"}),
+        ("{code:2.2blk}", "42", {"code": "42"}),
+        ("{code:>3.2}", "42", {"code": "42"}),
+        ("{code:<3.2}", "42 ", {"code": "42 "}),
+        ("{code:2}{tail}", "42Z", {"code": "42", "tail": "Z"}),
+        ("{year:%Y}", "2024", {"year": date(2024, 1, 1)}),
+        ("{day:%Y-%m-%d}", "2024-12-31", {"day": date(2024, 12, 31)}),
+        ("{day:ti}", "2024-12-31", {"day": datetime.fromisoformat("2024-12-31")}),
+        ("{day:ta}", "1/20/1972", {"day": datetime.fromisoformat("1972-01-20")}),
+        ("{day:tg}", "1/2/2024", {"day": datetime.fromisoformat("2024-02-01")}),
+        ("{clock:tt}", "10:12:13", {"clock": time(10, 12, 13)}),
+        (
+            "{log:th}",
+            "21/Nov/2011:10:21:36 +0100",
+            {"log": datetime(2011, 11, 21, 10, 21, 36, tzinfo=FixedTzOffset(60, ""))},
+        ),
         ("{code:2.2}", "4A", {"code": "4A"}),
         ("{id:2.2x}", "4A", {"id": 74}),
         ("{id:2.2o}", "42", {"id": 34}),
@@ -523,6 +546,9 @@ def test_global_offset_rejects_partial_variable_width_backreference(api, tail):
         (r"[0-9]{2}(?=\.5)", 0, "42", ".5"),
         (r"[0-9]{2}(?=7)", 0, "42", "7"),
         (r"[0-9]{2}(?=7END)", 0, "42", "7END"),
+        (r"[0-9]{2}(?=[0-9]END)", 0, "42", "7END"),
+        (r"[0-9]{2}(?=\d(?:END|STOP))", 0, "42", "٧STOP"),
+        (r"(?P<code>[0-9]{2})(?=[0-9](?=END))", 1, "42", "7END"),
         (r"[0-9]{2}(?=7|8)", 0, "42", "7"),
         (r"[0-9]{2}(?=[78])", 0, "42", "7"),
         (r"[0-9]{2}(?=٧|٨)", 0, "42", "٧"),
@@ -551,6 +577,9 @@ def test_global_offset_accepts_an_explicit_custom_delimiter(
     [
         (r"[0-9]{2}(?=[.0-9])", "3"),
         (r"[0-9]{2}(?=[0-9])", "3"),
+        (r"[0-9]{2}(?=[0-9]{2})", "37"),
+        (r"[0-9]{2}(?=[0-9](?:END)?)", "3"),
+        (r"[0-9]{2}(?=[0-9](?:END|[0-9]))", "37"),
         (r"[0-9]{2}(?=0|1|2|3|4|5|6|7|8|9)", "3"),
         (r"[0-9]{2}(?=[٠-٩])", "٧"),
         (r"[0-9]{2}(?=٠|١|٢|٣|٤|٥|٦|٧|٨|٩)", "٧"),
@@ -689,6 +718,8 @@ def test_global_offset_at_nested_field_boundary(api, pattern, suffix, dt_path, i
         ("{id:2.2d}", "+01:0042B1"),
         ("{id:1.1d}", "+1990xF"),
         ("{id:2.2d}", "+01:00423"),
+        ("{id:%Y}", "+01:0020245"),
+        ("{id:ti}", "+01:002024-12-315"),
         ("{id:2.2d}", "+01:0042.5"),
         ("{id:2.2d}", "+01:0042e3"),
     ],

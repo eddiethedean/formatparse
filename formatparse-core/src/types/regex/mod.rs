@@ -108,15 +108,31 @@ impl FieldSpec {
     pub(crate) fn bounded_offset_suffix(
         &self,
         custom_patterns: &HashMap<String, String>,
+        next_field_is_greedy: Option<bool>,
     ) -> Option<OffsetSuffixField> {
         match &self.field_type {
-            FieldType::String => {
-                let width = self.precision.filter(|&width| width > 0)?;
-                (self.alignment.is_none() || self.width == Some(width)).then(|| OffsetSuffixField {
-                    bare: Some(string::pattern(self, None, false)),
+            FieldType::String | FieldType::Multiline | FieldType::IndentBlock => {
+                let width = self
+                    .precision
+                    .or_else(|| self.width.filter(|_| next_field_is_greedy == Some(false)))?;
+                (width > 0).then(|| OffsetSuffixField {
+                    bare: Some(string::pattern(self, next_field_is_greedy, false)),
                     ..OffsetSuffixField::default()
                 })
             }
+            FieldType::DateTimeStrftime => {
+                custom::bounded_offset_suffix(&strftime_to_regex(self.strftime_format.as_deref()?))
+            }
+            // These formats have a bounded initial digit run followed by a
+            // required separator, even if the rest allows variable padding.
+            FieldType::DateTimeISO
+            | FieldType::DateTimeTime
+            | FieldType::DateTimeUS
+            | FieldType::DateTimeHTTP => Some(OffsetSuffixField {
+                bare: Some(datetime_fragment::pattern(self, OffsetBoundary::Strict)),
+                variable_width: true,
+                ..OffsetSuffixField::default()
+            }),
             FieldType::Integer => numeric::bounded_offset_suffix(self),
             FieldType::Custom(name) => custom::bounded_offset_suffix(custom_patterns.get(name)?),
             _ => None,

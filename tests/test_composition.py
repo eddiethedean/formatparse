@@ -164,6 +164,22 @@ def test_raw_regex_subpattern_before_bounded_field(api, wrapper, extra_groups, p
     assert result.fixed == (42,)
 
 
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("separator", ["", " "])
+def test_copied_datetime_subpattern_with_optional_padding(api, separator):
+    child = compile("{dt:tg} ")
+    converter = with_pattern(
+        str(child.regex_subpattern), child.regex_capturing_group_count
+    )(lambda value: child.parse(value))
+    stamp = "20/1/1972 10:21:36 AM +01:00" + separator
+    matches = api("{sub:Child}{id:2.2d}", stamp + "42", extra_types={"Child": converter})
+    (result,) = [matches] if api in (parse, search) else matches
+    assert result is not None
+    assert result.spans["sub"] == (0, len(stamp))
+    assert result.named["sub"].named["dt"].utcoffset() == timedelta(hours=1)
+    assert result.named["id"] == 42
+
+
 def test_raw_regex_subpattern_before_a_lazy_backreference():
     child = compile("{dt:tg}")
     wrapped = with_pattern(

@@ -44,7 +44,7 @@ pub(crate) fn embedded_global_datetime(regex: &str) -> Option<(&str, &str, usize
     let after = &regex[end..];
     // A probe group identifies the generated fragment even when scoped flags
     // change the parsed datetime expression. Keep the caller's regex verbatim.
-    let captures = terminal_probe(before, after, assertion_only, None)?;
+    let captures = terminal_probe(before, after, None)?;
     Some((before, after, captures))
 }
 
@@ -70,16 +70,11 @@ pub(crate) fn embedded_offset_guard(regex: &str) -> Option<(&str, &str, usize)> 
     if index.parse::<usize>().ok()? == 0 || !rest.starts_with(")))?)?") {
         return None;
     }
-    let captures = terminal_probe(before, after, assertion_or_padding, Some(distance + 1))?;
+    let captures = terminal_probe(before, after, Some(distance + 1))?;
     Some((before, after, captures + distance))
 }
 
-fn terminal_probe(
-    before: &str,
-    after: &str,
-    allowed_trailer: fn(&Info<'_>) -> bool,
-    marker_distance: Option<usize>,
-) -> Option<usize> {
+fn terminal_probe(before: &str, after: &str, marker_distance: Option<usize>) -> Option<usize> {
     let mut probe = String::from("__formatparse_global_datetime");
     while before.contains(&probe) || after.contains(&probe) {
         probe.push('_');
@@ -101,7 +96,7 @@ fn terminal_probe(
                 .children
                 .iter()
                 .rev()
-                .find(|child| !allowed_trailer(child))?,
+                .find(|child| !assertion_or_padding(child))?,
             _ => return None,
         };
     }
@@ -134,16 +129,6 @@ impl SingleIndex for Vec<usize> {
     }
 }
 
-fn assertion_only(info: &Info<'_>) -> bool {
-    match info.expr {
-        Expr::Empty | Expr::LookAround(_, _) | Expr::Assertion(_) => true,
-        Expr::Group(_) | Expr::Concat(_) | Expr::Alt(_) | Expr::AtomicGroup(_) => {
-            info.children.iter().all(assertion_only)
-        }
-        _ => false,
-    }
-}
-
 fn assertion_or_padding(info: &Info<'_>) -> bool {
     match info.expr {
         Expr::Repeat { child, lo: 0, .. } => {
@@ -152,7 +137,8 @@ fn assertion_or_padding(info: &Info<'_>) -> bool {
         Expr::Group(_) | Expr::Concat(_) | Expr::Alt(_) | Expr::AtomicGroup(_) => {
             info.children.iter().all(assertion_or_padding)
         }
-        _ => assertion_only(info),
+        Expr::Empty | Expr::LookAround(_, _) | Expr::Assertion(_) => true,
+        _ => false,
     }
 }
 
