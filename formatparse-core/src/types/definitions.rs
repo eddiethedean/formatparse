@@ -85,6 +85,16 @@ impl FieldSpec {
         Self::default()
     }
 
+    /// Whether the alignment regex captures the unpadded value separately.
+    pub fn has_alignment_capture(&self) -> bool {
+        matches!(
+            self.field_type,
+            FieldType::String | FieldType::Multiline | FieldType::IndentBlock
+        ) && self.width.is_none()
+            && self.precision.is_none()
+            && matches!(self.alignment, Some('<' | '>' | '^'))
+    }
+
     /// True for `{}` / `{name}` with no width, precision, or alignment (the plain
     /// string branch in the regex builder). Used for empty-input `parse`
     /// handling (formatparse#16) without changing search/findall semantics.

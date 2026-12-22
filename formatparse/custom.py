@@ -2,13 +2,28 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, TypeVar, cast
+from typing import Any, Callable, TypeVar, cast, final
 
 from ._native import FormatParser, ParseResult
 from .types import ConverterProtocol
 
-
 F = TypeVar("F", bound=Callable[[str], Any])
+
+
+@final
+class _RegexSubpattern(str):
+    """Regex text that retains its compiled parser for custom composition."""
+
+    __slots__ = ("_formatparse_composed_parser",)
+    _formatparse_composed_parser: FormatParser
+
+    def __new__(cls, pattern: str, parser: FormatParser) -> _RegexSubpattern:
+        value = super().__new__(cls, pattern)
+        value._formatparse_composed_parser = parser
+        return value
+
+    def __reduce__(self) -> tuple[type[str], tuple[str]]:
+        return str, (str(self),)
 
 
 def with_pattern(
@@ -46,9 +61,10 @@ def with_pattern(
     """
 
     def decorator(func: F) -> ConverterProtocol:
-        setattr(func, "pattern", pattern)
-        setattr(func, "regex_group_count", regex_group_count)
-        return cast(ConverterProtocol, func)
+        converter = cast(ConverterProtocol, func)
+        converter.pattern = pattern
+        converter.regex_group_count = regex_group_count
+        return converter
 
     return decorator
 
@@ -69,6 +85,10 @@ class ComposedType:
         self._parser = parser
         self.pattern = parser.regex_subpattern
         self.regex_group_count = parser.regex_capturing_group_count
+
+    @property
+    def _formatparse_composed_parser(self) -> FormatParser:
+        return self._parser
 
     def __call__(self, text: str) -> ParseResult:
         result = self._parser.parse(text)

@@ -1,34 +1,90 @@
 //! Regex patterns for numeric field types.
 
 use super::helpers::{int_width_precision_bounds, wrap_field_lookbehind};
+use super::OffsetSuffixField;
 use crate::types::definitions::{FieldSpec, FieldType};
 use regex;
+
+const DECIMAL_DIGIT: &str = "[0-9]";
+const HEX_DIGIT: &str = "[0-9a-fA-F]";
+const OCTAL_DIGIT: &str = "[0-7]";
+const BINARY_DIGIT: &str = "[01]";
+
+fn bounded_integer_body(type_char: Option<char>, lo: usize, hi: usize) -> String {
+    let hex = format!("{HEX_DIGIT}{{{lo},{hi}}}");
+    let oct = format!("{OCTAL_DIGIT}{{{lo},{hi}}}");
+    let bin = format!("{BINARY_DIGIT}{{{lo},{hi}}}");
+    let dec = format!("{DECIMAL_DIGIT}{{{lo},{hi}}}");
+    match type_char {
+        Some('x' | 'X') => format!("(?:0[xX]{hex}|{hex})"),
+        Some('o') => format!("(?:0[oO]{oct}|{oct})"),
+        Some('b') => format!("(?:0[bB]{bin}|{bin})"),
+        // Decimal fields also accept radix prefixes and leading whitespace (#81).
+        _ => format!(r"(?:0[xX]{hex}|0[oO]{oct}|0[bB]{bin}|[ \t]*{dec})"),
+    }
+}
+
+fn numeric_sign(sign: Option<char>) -> &'static str {
+    match sign {
+        Some('+') => r"\+?",
+        Some('-') => "-?",
+        Some(' ') => "[- ]?",
+        _ => r"[+-]?",
+    }
+}
+
+/// With `=` alignment, padding goes between the optional sign and the digits.
+fn integer_padding(spec: &FieldSpec) -> String {
+    match (spec.alignment, spec.fill) {
+        (Some('='), Some(fill)) => format!("{}*", regex::escape(&fill.to_string())),
+        _ => String::new(),
+    }
+}
+
+/// Provide the bounded integer forms that can follow an offset.
+pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixField> {
+    let (lower, upper) = int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)
+        .or_else(|| spec.width.filter(|_| spec.zero_pad).map(|width| (1, width)))?;
+    if lower == 0 || lower > upper {
+        return None;
+    }
+    let digit = match (spec.zero_pad, spec.original_type_char) {
+        (false, Some('x' | 'X')) => HEX_DIGIT,
+        (false, Some('o')) => OCTAL_DIGIT,
+        (false, Some('b')) => BINARY_DIGIT,
+        _ => DECIMAL_DIGIT,
+    };
+    let padding = integer_padding(spec);
+    let digits = format!("{digit}{{{lower},{upper}}}");
+    let (prefix, lookbehind, suffix) = crate::rewrite_field_fragments_for_engine_anchor(
+        spec.regex_lookbehind.as_deref().unwrap_or(""),
+        spec.regex_lookahead.as_deref().unwrap_or(""),
+    );
+    let with_lookaround = |body: String| format!("{prefix}{lookbehind}{body}{suffix}");
+    let after_complete_offset = (!spec.zero_pad || spec.sign.is_some()).then(|| {
+        let body = if spec.zero_pad {
+            digits.clone()
+        } else {
+            bounded_integer_body(spec.original_type_char, lower, upper)
+        };
+        with_lookaround(format!("{}{padding}{body}", numeric_sign(spec.sign)))
+    });
+    Some(OffsetSuffixField {
+        // A sign specifier needs the full grammar after a complete offset.
+        bare: spec
+            .sign
+            .is_none()
+            .then(|| with_lookaround(format!("{padding}{digits}"))),
+        after_complete_offset,
+        ..OffsetSuffixField::default()
+    })
+}
 
 pub(crate) fn pattern(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::Integer => {
-            let sign = spec
-                .sign
-                .as_ref()
-                .map(|s| match s {
-                    '+' => r"\+?",
-                    '-' => "-?",
-                    ' ' => r"[- ]?",
-                    _ => r"[+-]?", // Default: allow optional + or -
-                })
-                .unwrap_or(r"[+-]?"); // Default: allow optional + or -
-
-            // Handle fill character with alignment (e.g., {:x=5d})
-            // For '=' alignment, fill goes between sign and digits
-            // Pattern should match: [sign][fill*][digits]
-            let (fill_prefix, fill_suffix) =
-                if let (Some(fill_ch), Some('=')) = (spec.fill, spec.alignment) {
-                    // For '=' alignment with fill, match fill characters between sign and number
-                    let fill_escaped = regex::escape(&fill_ch.to_string());
-                    (format!("{}*", fill_escaped), String::new())
-                } else {
-                    (String::new(), String::new())
-                };
+            let sign = numeric_sign(spec.sign);
+            let padding = integer_padding(spec);
 
             let width_precision =
                 int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad);
@@ -36,79 +92,38 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
             let base_pattern = if spec.zero_pad {
                 if let Some((lo, hi)) = width_precision {
                     // Both width and precision: bounded digit count (formatparse#82 / parse#107).
-                    format!(
-                        "{}{}{}[0-9]{{{},{}}}",
-                        sign, fill_prefix, fill_suffix, lo, hi
-                    )
+                    format!("{sign}{padding}{DECIMAL_DIGIT}{{{lo},{hi}}}")
                 } else if let Some(width) = spec.width {
                     // Zero-padded: if width is specified, match 1 to width digits
                     // This allows unpadded values (e.g., '9' for {c:02d}) but rejects values exceeding width
-                    format!("{}{}{}[0-9]{{1,{}}}", sign, fill_prefix, fill_suffix, width)
+                    format!("{sign}{padding}{DECIMAL_DIGIT}{{1,{width}}}")
                 } else {
-                    format!("{}{}{}[0-9]+", sign, fill_prefix, fill_suffix)
+                    format!("{sign}{padding}{DECIMAL_DIGIT}+")
                 }
             } else if let Some((lo, hi)) = width_precision {
-                let q_hex = format!("[0-9a-fA-F]{{{},{}}}", lo, hi);
-                let q_oct = format!("[0-7]{{{},{}}}", lo, hi);
-                let q_bin = format!("[01]{{{},{}}}", lo, hi);
-                let q_dec = format!("[0-9]{{{},{}}}", lo, hi);
-                match spec.original_type_char {
-                    Some('x') | Some('X') => {
-                        // Hex: bounded digit run after optional 0x (parse#107 / #82).
-                        format!(
-                            "{}{}{}(?:0[xX]{}|{})",
-                            sign, fill_prefix, fill_suffix, q_hex, q_hex
-                        )
-                    }
-                    Some('o') => {
-                        format!(
-                            "{}{}{}(?:0[oO]{}|{})",
-                            sign, fill_prefix, fill_suffix, q_oct, q_oct
-                        )
-                    }
-                    Some('b') => {
-                        format!(
-                            "{}{}{}(?:0[bB]{}|{})",
-                            sign, fill_prefix, fill_suffix, q_bin, q_bin
-                        )
-                    }
-                    _ => {
-                        // Decimal `d` / `i`: optional leading whitespace before digits (#81);
-                        // each radix branch uses the same inclusive min/max digit count.
-                        format!(
-                            "{}{}{}(?:0[xX]{}|0[oO]{}|0[bB]{}|[ \\t]*{})",
-                            sign, fill_prefix, fill_suffix, q_hex, q_oct, q_bin, q_dec
-                        )
-                    }
-                }
+                let digits = bounded_integer_body(spec.original_type_char, lo, hi);
+                format!("{sign}{padding}{digits}")
             } else {
                 // Check original type to determine what digits to match
                 match spec.original_type_char {
                     Some('x') | Some('X') => {
                         // Hex: match hex digits with or without 0x prefix
-                        format!(
-                            "{}{}{}(?:0[xX][0-9a-fA-F]+|[0-9a-fA-F]+)",
-                            sign, fill_prefix, fill_suffix
-                        )
+                        format!("{sign}{padding}(?:0[xX]{HEX_DIGIT}+|{HEX_DIGIT}+)")
                     }
                     Some('o') => {
                         // Octal: match octal digits with or without 0o prefix
-                        format!(
-                            "{}{}{}(?:0[oO][0-7]+|[0-7]+)",
-                            sign, fill_prefix, fill_suffix
-                        )
+                        format!("{sign}{padding}(?:0[oO]{OCTAL_DIGIT}+|{OCTAL_DIGIT}+)")
                     }
                     Some('b') => {
                         // Binary: match binary digits with or without 0b prefix
-                        format!("{}{}{}(?:0[bB][01]+|[01]+)", sign, fill_prefix, fill_suffix)
+                        format!("{sign}{padding}(?:0[bB]{BINARY_DIGIT}+|{BINARY_DIGIT}+)")
                     }
                     _ => {
                         // Decimal: optional leading whitespace before digits (parse#133 / #81)
                         // so values like "    0" match like str.format padding, without widening
                         // the 0x/0o/0b branches.
                         format!(
-                            "{}{}{}(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|[ \\t]*[0-9]+)",
-                            sign, fill_prefix, fill_suffix
+                            r"{sign}{padding}(?:0[xX]{HEX_DIGIT}+|0[oO]{OCTAL_DIGIT}+|0[bB]{BINARY_DIGIT}+|[ \t]*{DECIMAL_DIGIT}+)"
                         )
                     }
                 }

@@ -81,6 +81,7 @@ impl FormatParser {
                     Regex::new("^$").map_err(|e| crate::error::regex_error(&e.to_string()))?;
                 Ok(Self {
                     pattern: String::new(),
+                    source: Default::default(),
                     regex: empty_regex.clone(),
                     regex_str: String::new(),
                     regex_case_insensitive: None,
@@ -183,8 +184,20 @@ impl FormatParser {
     /// :meth:`_expression` for that purpose; it applies display-oriented transforms that are
     /// not guaranteed to be valid regex fragments.
     #[getter]
-    fn regex_subpattern(&self) -> String {
-        self.regex_str.clone()
+    fn regex_subpattern(slf: PyRef<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let pattern = slf.regex_str.clone();
+        let custom = match py.import("formatparse.custom") {
+            Ok(module) => module,
+            Err(error) if error.is_instance_of::<pyo3::exceptions::PyModuleNotFoundError>(py) => {
+                return Ok(PyString::new(py, &pattern).into_any().unbind());
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(custom
+            .getattr("_RegexSubpattern")?
+            .call1((pattern, slf))?
+            .unbind())
     }
 
     /// Number of capturing groups in :meth:`regex_subpattern`.
@@ -354,20 +367,7 @@ impl FormatParser {
             .ok_or_else(|| error::missing_field_error("pattern"))?
             .extract()?;
 
-        // Reconstruct the parser from the pattern
-        let reconstructed = Self::new_with_extra_types(&pattern, None)?;
-
-        // Copy all fields from reconstructed parser
-        self.pattern = reconstructed.pattern;
-        self.regex_str = reconstructed.regex_str;
-        self.regex = reconstructed.regex;
-        self.regex_case_insensitive = reconstructed.regex_case_insensitive;
-        self.search_regex = reconstructed.search_regex;
-        self.search_regex_case_insensitive = reconstructed.search_regex_case_insensitive;
-        self.fields = reconstructed.fields;
-        self.name_mapping = reconstructed.name_mapping;
-        self.stored_extra_types = reconstructed.stored_extra_types;
-        self.allows_empty_default_string_match = reconstructed.allows_empty_default_string_match;
+        *self = Self::new_with_extra_types(&pattern, None)?;
         Ok(())
     }
 }

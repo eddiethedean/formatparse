@@ -368,6 +368,100 @@ fn test_field_spec_datetime_iso() {
 }
 
 #[test]
+fn test_global_datetime_offset_in_substring() {
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::DateTimeGlobal;
+    let pattern = spec.to_regex_pattern(&HashMap::new(), None, false);
+    let regex = Regex::new(&pattern).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM";
+    for zone in [
+        "+10000", "+100:00", "-0530:45", "-05300", "+1:000", "+10:000",
+    ] {
+        let text = format!("on {stamp} {zone} end");
+        assert_eq!(regex.find(&text).unwrap().unwrap().as_str(), stamp);
+    }
+    for zone in ["+1000", "+100", "-5:30"] {
+        let expected = format!("{stamp} {zone}");
+        let text = format!("on {expected}, end");
+        assert_eq!(regex.find(&text).unwrap().unwrap().as_str(), expected);
+    }
+}
+
+#[test]
+fn test_global_datetime_before_digit_literal() {
+    let (pattern, ..) =
+        crate::parser::pattern::parse_pattern("{dt:tg}42", &HashMap::new(), true, 0).unwrap();
+    let regex = Regex::new(&pattern).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}42");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.name("dt").unwrap().as_str(), stamp);
+}
+
+#[test]
+fn test_global_datetime_before_numeric_field() {
+    let (pattern, ..) =
+        crate::parser::pattern::parse_pattern("{dt:tg}{id:2.2d}", &HashMap::new(), true, 0)
+            .unwrap();
+    let regex = Regex::new(&pattern).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}42");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.name("dt").unwrap().as_str(), stamp);
+    assert_eq!(captures.name("id").unwrap().as_str(), "42");
+}
+
+#[test]
+fn test_copied_fixed_width_child_keeps_captures_and_checks_parent_end() {
+    let (_, child, ..) = crate::parse_pattern("{:tg}{:2.2d}", &HashMap::new(), true, 0).unwrap();
+    let custom = HashMap::from([("Child".to_string(), child)]);
+    let (_, search, ..) = crate::parse_pattern("{:Child}{:2.2d}", &custom, false, 0).unwrap();
+    let regex = Regex::new(&search).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}4257");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.get(1).unwrap().as_str(), format!("{stamp}42"));
+    assert_eq!(captures.get(2).unwrap().as_str(), stamp);
+    assert_eq!(captures.get(3).unwrap().as_str(), "42");
+    assert_eq!(
+        captures.get(regex.captures_len() - 1).unwrap().as_str(),
+        "57"
+    );
+    assert!(!regex.is_match(&format!("{text}.5")).unwrap());
+    assert!(!regex.is_match(&format!("{text}1")).unwrap());
+}
+
+#[test]
+fn test_global_datetime_preserves_public_positional_capture_indices() {
+    let custom = HashMap::from([("Code".to_string(), "(?=42)[0-9]{2,4}".to_string())]);
+    let (pattern, ..) = crate::parse_pattern("{:tg}{:Code}", &custom, true, 0).unwrap();
+    let regex = Regex::new(&pattern).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}4243");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.get(1).unwrap().as_str(), stamp);
+    assert_eq!(captures.get(2).unwrap().as_str(), "4243");
+}
+
+#[test]
+fn test_global_datetime_public_search_checks_the_actual_lazy_capture_end() {
+    let custom = HashMap::from([(
+        "Code".to_string(),
+        r"(?P<digit>[0-9]{1,2}?)\k<digit>".to_string(),
+    )]);
+    let (_, search, ..) = crate::parse_pattern("{:tg}{:Code}", &custom, false, 0).unwrap();
+    let regex = Regex::new(&search).unwrap();
+    let stamp = "20/1/1972 10:21:36 AM +01:00";
+    let text = format!("{stamp}4444");
+    let captures = regex.captures(&text).unwrap().unwrap();
+    assert_eq!(captures.get(0).unwrap().as_str(), text);
+    assert_eq!(captures.get(1).unwrap().as_str(), stamp);
+    assert_eq!(captures.get(2).unwrap().as_str(), "4444");
+    let captures = regex.captures("20/1/19724444").unwrap().unwrap();
+    assert_eq!(captures.get(2).unwrap().as_str(), "44");
+}
+
+#[test]
 fn test_field_spec_datetime_strftime() {
     let mut spec = FieldSpec::new();
     spec.field_type = FieldType::DateTimeStrftime;

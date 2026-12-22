@@ -1,5 +1,5 @@
 use crate::error;
-use formatparse_core::{count_capturing_groups, FieldSpec, FieldType};
+use formatparse_core::{count_capturing_groups, FieldSpec};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
@@ -8,9 +8,6 @@ pub fn validate_custom_type_pattern(
     custom_converters: &HashMap<String, Py<PyAny>>,
     py: Python,
 ) -> PyResult<usize> {
-    if matches!(&field_spec.field_type, FieldType::Nested) {
-        return Ok(0);
-    }
     let mut pattern_groups = 0;
 
     if let formatparse_core::FieldType::Custom(type_name) = &field_spec.field_type {
@@ -64,5 +61,7 @@ pub fn validate_custom_type_pattern(
         }
     }
 
-    Ok(pattern_groups)
+    Ok(field_spec
+        .compiled_capture_count()
+        .unwrap_or(pattern_groups))
 }

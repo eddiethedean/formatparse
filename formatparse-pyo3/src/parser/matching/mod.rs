@@ -48,6 +48,7 @@ pub struct RegexMatchContext<'a> {
     pub field_specs: &'a [FieldSpec],
     pub field_names: &'a [Option<String>],
     pub normalized_names: &'a [Option<String>],
+    pub custom_type_groups: &'a [usize],
     pub nested_parsers: &'a [Option<Arc<FormatParser>>],
     pub py: Python<'a>,
     pub custom_converters: &'a HashMap<String, Py<PyAny>>,

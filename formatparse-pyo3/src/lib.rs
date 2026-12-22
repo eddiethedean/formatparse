@@ -19,7 +19,6 @@ mod results;
 mod types;
 mod unicode_offsets;
 
-pub(crate) use pattern_cache::extract_extra_types_identity;
 use pattern_cache::get_or_create_parser;
 use unicode_offsets::search_byte_range;
 

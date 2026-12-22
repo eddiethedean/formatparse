@@ -2,6 +2,7 @@
 
 use crate::parser::FormatParser;
 use crate::pattern_normalize;
+use formatparse_core::parser::pattern::ComposedPattern;
 use lru::LruCache;
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
@@ -21,21 +22,46 @@ fn lock_pattern_cache(
     })
 }
 
-/// Sorted `(type_name, with_pattern regex, regex_group_count tag)` for cache identity.
-/// Must stay aligned with [`create_cache_key_hash`].
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct ExtraTypeIdentity {
+    name: String,
+    pattern: String,
+    group_count: i64,
+    composed_source_id: Option<usize>,
+}
+
+/// Sorted metadata that determines the compiled form of each converter.
+/// On cache hits, read composition metadata from the source used at compilation.
 pub(crate) fn extract_extra_types_identity(
     py: Python<'_>,
     extra_types: &Option<HashMap<String, Py<PyAny>>>,
-) -> Vec<(String, String, i64)> {
+    compiled_source: Option<&ComposedPattern>,
+) -> Vec<ExtraTypeIdentity> {
     let mut out = Vec::new();
     if let Some(extra_types) = extra_types {
         for (name, converter_obj) in extra_types {
             let converter_ref = converter_obj.bind(py);
-            let pat = converter_ref
-                .getattr("pattern")
-                .ok()
-                .and_then(|a| a.extract::<String>().ok())
-                .unwrap_or_default();
+            let (pattern, composed_source_id) = match compiled_source {
+                Some(source) => (
+                    source
+                        .custom_patterns
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_default(),
+                    source
+                        .composed_types
+                        .get(name)
+                        .map(|child| Arc::as_ptr(child) as usize),
+                ),
+                None => FormatParser::converter_pattern(converter_ref)
+                    .map(|(pattern, child)| {
+                        (
+                            pattern,
+                            child.as_ref().map(|child| Arc::as_ptr(child) as usize),
+                        )
+                    })
+                    .unwrap_or_default(),
+            };
             const GC_MISSING: i64 = -1;
             const GC_NONE: i64 = -2;
             let gc_tag = match converter_ref.getattr("regex_group_count") {
@@ -50,34 +76,29 @@ pub(crate) fn extract_extra_types_identity(
                 }
                 Err(_) => GC_MISSING,
             };
-            out.push((name.clone(), pat, gc_tag));
+            out.push(ExtraTypeIdentity {
+                name: name.clone(),
+                pattern,
+                group_count: gc_tag,
+                composed_source_id,
+            });
         }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.sort_by(|a, b| a.name.cmp(&b.name));
     }
     out
 }
 
 /// Create a cache key hash from pattern and `extra_types`.
 ///
-/// Must match what affects compilation in [`FormatParser::new_with_extra_types`]:
-/// each converter's `pattern` string and `regex_group_count` (via
-/// `validate_custom_type_pattern`). Keys alone are insufficient (same key, different
-/// `with_pattern` / group count would incorrectly share a cached parser).
+/// Composition depends on a child's format and converters even when its standalone
+/// regex matches a plain converter's regex. Cached parsers retain the child source.
 ///
 /// Callers must verify cache hits (see `FormatParser::matches_pattern_cache_request`)
 /// because hash keys can theoretically collide.
-fn create_cache_key_hash(
-    py: Python<'_>,
-    pattern: &str,
-    extra_types: &Option<HashMap<String, Py<PyAny>>>,
-) -> u64 {
+fn create_cache_key_hash(pattern: &str, extra_types: &[ExtraTypeIdentity]) -> u64 {
     let mut hasher = DefaultHasher::new();
     pattern.hash(&mut hasher);
-    for (name, pat, gc_tag) in extract_extra_types_identity(py, extra_types) {
-        name.hash(&mut hasher);
-        pat.hash(&mut hasher);
-        gc_tag.hash(&mut hasher);
-    }
+    extra_types.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -88,7 +109,8 @@ pub(crate) fn get_or_create_parser(
 ) -> PyResult<Arc<FormatParser>> {
     let normalized = pattern_normalize::prepare_compiled_pattern(pattern)?;
     Python::attach(|py| -> PyResult<Arc<FormatParser>> {
-        let cache_key = create_cache_key_hash(py, &normalized, &extra_types);
+        let identity = extract_extra_types_identity(py, &extra_types, None);
+        let cache_key = create_cache_key_hash(&normalized, &identity);
 
         let cached = {
             let mut cache = lock_pattern_cache()?;
@@ -96,7 +118,7 @@ pub(crate) fn get_or_create_parser(
         };
 
         if let Some(cached_parser) = cached {
-            if cached_parser.matches_pattern_cache_request(py, &normalized, &extra_types) {
+            if cached_parser.matches_pattern_cache_request(py, &normalized, &identity) {
                 return Ok(cached_parser);
             }
             let warnings = py.import("warnings")?;
