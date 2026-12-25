@@ -1,6 +1,8 @@
 """Integer (and radix) fields with both width and precision (GitHub #82, parse#107)."""
 
-from formatparse import parse
+import pytest
+
+from formatparse import parse, search
 
 
 def test_issue82_hex_white_six_nibbles_three_fields():
@@ -56,3 +58,38 @@ def test_issue82_regression_leading_space_decimal_still_allowed():
     r = parse("x:{a:2.2d}", "x:  99")
     assert r is not None
     assert r.named["a"] == 99
+
+
+@pytest.mark.parametrize(
+    "spec", ["04x", "04X", "+06x", "#06x", "06o", "#08o", "010b", "#012b"]
+)
+@pytest.mark.parametrize("value", [0, 1, 10, 171, 255])
+def test_zero_padded_radix_round_trip(spec, value):
+    """Zero padding keeps the digits of the base (issue #169)."""
+    pattern = f"{{x:{spec}}}"
+    text = pattern.format(x=value)
+    assert parse(pattern, text).named["x"] == value
+    assert search(pattern, f"n = {text};").named["x"] == value
+
+
+@pytest.mark.parametrize(
+    "pattern, text",
+    [
+        ("{x:04b}", "0021"),
+        ("{x:04o}", "0099"),
+        ("{x:04x}", "00fg"),
+        ("{x:04d}", "00ff"),
+    ],
+)
+def test_zero_padded_radix_rejects_other_digits(pattern, text):
+    assert parse(pattern, text) is None
+
+
+def test_zero_padded_radix_keeps_width_limit():
+    assert parse("{a:02x}{b:02x}", "ff0a").named == {"a": 255, "b": 10}
+    assert parse("{x:02x}", "fff") is None
+
+
+def test_zero_padded_hex_after_datetime_offset():
+    result = parse("{dt:tg}{id:04x}", "20/1/1972 10:21:36 AM +01:0000ff")
+    assert result.named["id"] == 255
