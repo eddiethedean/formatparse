@@ -1,6 +1,8 @@
 """Tests for fill character stripping from parsed results"""
 
-from formatparse import parse
+import pytest
+
+from formatparse import parse, search
 from datetime import date
 
 
@@ -218,3 +220,33 @@ def test_fill_character_with_precision():
     # This is covered by other tests, so we can skip precision edge cases
     # The core functionality is verified by round-trip tests
     pass
+
+
+@pytest.mark.parametrize("value", [0, 1, 10, 255])
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "04d",
+        "0=4d",
+        "0=+4d",
+        "0=-4d",
+        "0= 4d",
+        "0=6x",
+        "0=#6x",
+        "0=10b",
+        "0=#10b",
+        "0=#6o",
+    ],
+)
+def test_zero_fill_with_equals_alignment(spec, value):
+    """Explicit zero fill keeps the value 0 and the radix prefix (issue #187)."""
+    pattern = f"{{x:{spec}}}"
+    text = pattern.format(x=value)
+    assert parse(pattern, text).named["x"] == value
+    assert search(pattern, text).named["x"] == value
+
+
+def test_zero_fill_with_equals_alignment_negative():
+    assert parse("{x:0=4d}", "-001").named["x"] == -1
+    assert parse("{x:0=4d}", "-000").named["x"] == 0
+    assert parse("{x:0=#8x}", "-0x000ff").named["x"] == -255
