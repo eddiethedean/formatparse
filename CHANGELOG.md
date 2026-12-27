@@ -14,10 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Compiled `parse()` calls without custom converters now reuse the parser directly, reducing overhead for both early mismatches and successful matches (#230).
 - Full parses of patterns such as `{name} | {message}` now capture the trailing text directly, reducing the cost of parsing long messages (#229).
 
 ### Fixed
 
+- Multiline patterns now keep a literal backslash and newline when a continuation is followed by a blank line, including in nested and pickled parsers.
 - Integer fields with explicit zero fill and `=` alignment, such as `{x:0=4d}`, now read zero and `0x`/`0o`/`0b` prefixed values instead of raising `ValueError` (#187).
 - `is_valid_url` now requires a non-empty hostname (port-only and user-only authorities are rejected) and raises `ValidationError` instead of leaking a plain `ValueError` for malformed bracketed hosts (#189).
 

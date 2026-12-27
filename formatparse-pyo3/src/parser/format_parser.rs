@@ -52,12 +52,14 @@ pub struct FormatParser {
     // The dead_code warning is a false positive - the compiler doesn't recognize PyO3 getter usage.
     pub pattern: String,
     pub(crate) source: Arc<ComposedPattern>,
-    pub(crate) regex: Regex,
+    // Cloning a Regex creates a fresh search cache. Share the warmed engines
+    // across parsers returned by repeated compile() calls.
+    pub(crate) regex: Arc<Regex>,
     pub(crate) capture_remainder: bool,
     pub(crate) regex_str: String, // Store the regex string for _expression property
-    pub(crate) regex_case_insensitive: Option<Regex>,
-    pub(crate) search_regex: Regex, // Pre-compiled search regex (case-sensitive, no anchors)
-    pub(crate) search_regex_case_insensitive: Option<Regex>, // Pre-compiled search regex (case-insensitive, no anchors)
+    pub(crate) regex_case_insensitive: Option<Arc<Regex>>,
+    pub(crate) search_regex: Arc<Regex>,
+    pub(crate) search_regex_case_insensitive: Option<Arc<Regex>>,
     pub(crate) fields: CompiledFields,
     #[allow(dead_code)]
     pub(crate) name_mapping: std::collections::HashMap<String, String>, // Map normalized -> original
@@ -106,6 +108,14 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Self> {
         let pattern_owned = crate::pattern_normalize::prepare_compiled_pattern(pattern)?;
+        Self::from_normalized_pattern(pattern_owned, extra_types)
+    }
+
+    /// Compile a validated pattern whose line continuations have already been folded.
+    pub(crate) fn from_normalized_pattern(
+        pattern_owned: String,
+        extra_types: Option<HashMap<String, Py<PyAny>>>,
+    ) -> PyResult<Self> {
         let source = Python::attach(|py| {
             let mut source = ComposedPattern {
                 format: pattern_owned.clone(),
@@ -164,8 +174,9 @@ impl FormatParser {
                             .map(|(k, v)| (k.clone(), v.clone_ref(py)))
                             .collect::<HashMap<_, _>>()
                     });
-                    out.push(Some(Arc::new(FormatParser::new_with_extra_types(
-                        sub, cloned_et,
+                    out.push(Some(Arc::new(Self::from_normalized_pattern(
+                        sub.clone(),
+                        cloned_et,
                     )?)));
                 } else {
                     out.push(None);
@@ -240,12 +251,12 @@ impl FormatParser {
         Ok(Self {
             pattern: pattern_owned,
             source,
-            regex,
+            regex: Arc::new(regex),
             regex_str,
             capture_remainder,
-            regex_case_insensitive,
-            search_regex,
-            search_regex_case_insensitive,
+            regex_case_insensitive: regex_case_insensitive.map(Arc::new),
+            search_regex: Arc::new(search_regex),
+            search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: CompiledFields {
                 field_specs,
                 field_names,
@@ -410,11 +421,11 @@ impl Clone for FormatParser {
         Python::attach(|py| Self {
             pattern: self.pattern.clone(),
             source: Arc::clone(&self.source),
-            regex: self.regex.clone(),
+            regex: Arc::clone(&self.regex),
             capture_remainder: self.capture_remainder,
             regex_str: self.regex_str.clone(),
             regex_case_insensitive: self.regex_case_insensitive.clone(),
-            search_regex: self.search_regex.clone(),
+            search_regex: Arc::clone(&self.search_regex),
             search_regex_case_insensitive: self.search_regex_case_insensitive.clone(),
             fields: CompiledFields {
                 field_specs: self.fields.field_specs.clone(),

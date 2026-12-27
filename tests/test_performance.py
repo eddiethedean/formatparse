@@ -5,6 +5,9 @@ Run with: pytest tests/test_performance.py --benchmark-only
 Run without benchmarks: pytest tests/test_performance.py --benchmark-skip
 """
 
+import copy
+import pickle
+
 import pytest
 
 from formatparse import BidirectionalPattern, compile, findall, parse, search
@@ -81,12 +84,40 @@ def test_findall_operation(benchmark):
 
 
 @pytest.mark.benchmark
+def test_reject_leading_null_byte(benchmark):
+    """Measure early rejection without including construction of the large pattern."""
+    pattern = "\0" + "x" * 1_000_000
+
+    def reject():
+        try:
+            compile(pattern)
+        except ValueError as exc:
+            return str(exc)
+        pytest.fail("Accepted a null byte in the pattern")
+
+    assert "contains null byte" in benchmark(reject)
+
+
+@pytest.mark.benchmark
 def test_compile_pattern(benchmark):
     """Benchmark: Pattern compilation"""
     pattern = "{name}: {age:d}"
     parser = benchmark(compile, pattern)
     assert parser is not None
     assert parser.pattern == pattern
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("operation", ["unpickle", "copy"])
+def test_restore_cached_parser(benchmark, operation):
+    """Measure restoration with the compiled pattern already in the cache."""
+    parser = compile("{id:d} | {city}")
+    if operation == "unpickle":
+        restored = benchmark(pickle.loads, pickle.dumps(parser))
+    else:
+        restored = benchmark(copy.copy, parser)
+    assert restored is not parser
+    assert restored.parse("42 | Rome").named == {"id": 42, "city": "Rome"}
 
 
 @pytest.mark.benchmark
@@ -167,6 +198,29 @@ def test_float_type_conversion(benchmark):
     assert result is not None
     assert result.named["value"] == 3.14159
     assert isinstance(result.named["value"], float)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("reuse_parser", [True, False], ids=["reuse", "compile-each"])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param("bad-42 | Rome", None, id="early-miss"),
+        pytest.param("42 | Rome", {"id": 42, "city": "Rome"}, id="match"),
+    ],
+)
+def test_compiled_leading_integer(benchmark, text, expected, reuse_parser):
+    """Measure hits and misses with a reused parser and repeated cache hits (#230)."""
+    pattern = "{id:d} | {city}"
+    parser = compile(pattern)
+    if reuse_parser:
+        result = benchmark(parser.parse, text)
+    else:
+        result = benchmark(lambda: compile(pattern).parse(text))
+    if expected is None:
+        assert result is None
+    else:
+        assert result.named == expected
 
 
 @pytest.mark.benchmark
