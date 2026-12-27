@@ -31,7 +31,10 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     }
 
     let mut trimmed_str = value.trim().to_string();
-    if let (Some(fill_ch), Some('=')) = (spec.fill, spec.alignment) {
+    // Zero fill is left alone: leading zeros don't change the value, and removing
+    // them would eat the value 0 itself and the 0 of a 0x/0o/0b prefix.
+    let fill = spec.fill.filter(|&fill_ch| fill_ch != '0');
+    if let (Some(fill_ch), Some('=')) = (fill, spec.alignment) {
         if trimmed_str.starts_with('-') || trimmed_str.starts_with('+') {
             let sign_char = &trimmed_str[..1];
             let rest = &trimmed_str[1..];
