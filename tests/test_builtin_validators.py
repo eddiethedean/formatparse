@@ -35,6 +35,8 @@ def test_is_valid_email_rejects():
 
 def test_is_valid_url_accepts_http_https():
     is_valid_url("https://example.com/path?q=1")
+    is_valid_url("https://user@example.com:443/x")
+    is_valid_url("https://[::1]:8080/")
     is_valid_url("http://127.0.0.1:8080/")
     is_valid_url("http://localhost/foo")
 
