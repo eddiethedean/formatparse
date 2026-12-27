@@ -4,12 +4,12 @@ This document explains how to release a new version of `formatparse` to PyPI.
 
 ## Current version
 
-The canonical version is **`0.8.8`** in the workspace [`Cargo.toml`](Cargo.toml) (`[workspace.package] version` and `[workspace.dependencies] formatparse-core` must match). Member crates use `version.workspace = true`. PyPI metadata uses `dynamic = ["version"]`; Maturin reads the workspace version when building wheels and sdist.
+The canonical version is **`0.8.9`** in the workspace [`Cargo.toml`](Cargo.toml) (`[workspace.package] version` and `[workspace.dependencies] formatparse-core` must match). Member crates use `version.workspace = true`. PyPI metadata uses `dynamic = ["version"]`; Maturin reads the workspace version when building wheels and sdist.
 
 Before tagging, confirm:
 
-- `[workspace.package] version` and `formatparse-core` dependency version in root [`Cargo.toml`](Cargo.toml) are both **`0.8.8`**.
-- [`CHANGELOG.md`](CHANGELOG.md) lists all 0.8.8 changes under `## [0.8.8]` (not only under `[Unreleased]`).
+- `[workspace.package] version` and `formatparse-core` dependency version in root [`Cargo.toml`](Cargo.toml) are both **`0.8.9`**.
+- [`CHANGELOG.md`](CHANGELOG.md) lists all 0.8.9 changes under `## [0.8.9]` (not only under `[Unreleased]`).
 - CI on `main` is green.
 
 If the workspace version is **already** `X.Y.Z` on `main` (for example after a merge that bumped it), you do **not** need `release.sh` to edit `Cargo.toml` again. Push the tag only (see [Tag without a version bump](#tag-without-a-version-bump) below).
@@ -30,7 +30,7 @@ Example for a patch after 0.8.0:
 
 This will:
 
-1. Set `version = "X.Y.Z"` on the `version` line in the root `Cargo.toml` (workspace package version).
+1. Update the workspace version and the `formatparse-core` dependency in `Cargo.toml`, then refresh `Cargo.lock`.
 2. Commit the change.
 3. Create and push a git tag `vX.Y.Z`.
 4. Push `main` to `origin`.
@@ -39,7 +39,7 @@ The [Release (PyPI and crates.io)](.github/workflows/publish.yml) workflow runs 
 
 - Run security checks, then publish **`formatparse-core`** and **`formatparse-pyo3`** to [crates.io](https://crates.io/) using the repository secret **`CARGO_REGISTRY_TOKEN`** (crates.io API token with `publish-new` / `publish-update` scopes). `formatparse-core` is published first so the path dependency in `formatparse-pyo3` resolves on the registry.
 - Build one `cp38-abi3` wheel for each Linux x86-64 (manylinux2014), Windows x86-64, and Windows ARM64 target. Each wheel supports standard CPython **3.8 through 3.14** on that target.
-- Build an sdist, then publish to PyPI (trusted publishing).
+- Build an sdist, then publish to PyPI using the `PYPI_API_TOKEN` repository secret.
 
 To publish macOS wheels for a version, manually run **Release (PyPI and crates.io)**
 from that version's tag with **Build and publish macOS wheels** enabled.
@@ -74,8 +74,8 @@ The publish workflow runs on the tag push.
 ## Manual release
 
 1. **Bump `[workspace.package] version` in the root `Cargo.toml`** and the matching **`[workspace.dependencies] formatparse-core` version** (required for `cargo publish` of `formatparse-pyo3`).
-2. **Update `CHANGELOG.md`** for the new version.
-3. **Commit:** `git add Cargo.toml CHANGELOG.md && git commit -m "Bump version to X.Y.Z"`
+2. **Refresh `Cargo.lock`** with `cargo metadata --format-version 1 > /dev/null` and update `CHANGELOG.md` and `RELEASING.md` for the new version.
+3. **Commit:** `git add Cargo.toml Cargo.lock CHANGELOG.md RELEASING.md && git commit -m "Bump version to X.Y.Z"`
 4. **Tag and push:**
    ```bash
    git tag -a vX.Y.Z -m "Release X.Y.Z"

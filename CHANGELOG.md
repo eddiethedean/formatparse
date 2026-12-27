@@ -12,17 +12,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
 - ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
 
+## [0.8.9] - 2026-12-27
+
 ### Changed
 
+- Release wheels use the `formatparse` distribution name and the stable CPython ABI. One wheel per platform supports CPython 3.8 through 3.14 (#202, #203).
+- Updated `fancy-regex` to 0.21.0, `regex` to 1.13.2, `rand` to 0.10.5, `serde` to 1.0.230 and `lru` to 0.19.2 (#204–#208).
+- Updated the documentation theme requirement and the Rust toolchain for Read the Docs (#209).
 - Compiled `parse()` calls without custom converters now reuse the parser directly, reducing overhead for both early mismatches and successful matches (#230).
 - Full parses of patterns such as `{name} | {message}` now capture the trailing text directly, reducing the cost of parsing long messages (#229).
 
 ### Fixed
 
+- Source distributions include the native type stub so wheels built from source retain type information.
+- Global datetime fields (`:tg`) preserve single-digit timezone offsets and reject malformed offset continuations (#170).
 - Multiline patterns now keep a literal backslash and newline when a continuation is followed by a blank line, including in nested and pickled parsers.
 - Integer fields with explicit zero fill and `=` alignment, such as `{x:0=4d}`, now read zero and `0x`/`0o`/`0b` prefixed values instead of raising `ValueError` (#187).
 - `is_valid_url` now requires a non-empty hostname (port-only and user-only authorities are rejected) and raises `ValidationError` instead of leaking a plain `ValueError` for malformed bracketed hosts (#189).
 - `_formatparse.extract_format` now returns the correct type for multibyte fill characters, including four-byte fills that could trigger a panic (#224).
+
+### Contributors
+
+Thanks to everyone who contributed to 0.8.9!
+
+- [@DanShinde](https://github.com/DanShinde) fixed parsing of zero-filled integers and radix prefixes ([#211](https://github.com/eddiethedean/formatparse/pull/211)).
+- [@eddiethedean](https://github.com/eddiethedean) improved wheel packaging ([#202](https://github.com/eddiethedean/formatparse/pull/202), [#203](https://github.com/eddiethedean/formatparse/pull/203)) and sped up trailing text captures and compiled parsing ([#231](https://github.com/eddiethedean/formatparse/pull/231), [#232](https://github.com/eddiethedean/formatparse/pull/232)).
+- [@hunkyukang](https://github.com/hunkyukang) fixed single-digit timezone offsets in global datetimes ([#210](https://github.com/eddiethedean/formatparse/pull/210)).
+- [@Pybsama](https://github.com/Pybsama) fixed type extraction for multibyte fill characters ([#228](https://github.com/eddiethedean/formatparse/pull/228)).
+- [@Vuap12](https://github.com/Vuap12) fixed hostname validation and error handling for malformed URLs ([#227](https://github.com/eddiethedean/formatparse/pull/227)).
+
+Dependabot updated Rust and documentation dependencies (#204–#209).
 
 ## [0.8.8] - 2026-12-19
 
@@ -208,6 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: load `pytest-cov` when `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`; bump `cargo-audit` in the main CI Ubuntu step for advisory DB compatibility.
 - Dependency updates (e.g. `lru` for RustSec advisories), formatting, and Clippy cleanups.
 
+[0.8.9]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.9
 [0.8.8]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.8
 [0.8.7]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.7
 [0.8.6]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.6
