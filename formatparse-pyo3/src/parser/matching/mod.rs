@@ -43,6 +43,7 @@ pub struct CapturedMatchContext<'a> {
 
 /// Inputs to [`match_with_regex`] beyond the compiled `Regex`.
 pub struct RegexMatchContext<'a> {
+    pub capture_remainder: bool,
     pub string: &'a str,
     pub pattern: &'a str,
     pub field_specs: &'a [FieldSpec],

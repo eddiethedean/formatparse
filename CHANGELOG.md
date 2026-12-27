@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
 - ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
 
+### Changed
+
+- Full parses of patterns such as `{name} | {message}` now capture the trailing text directly, reducing the cost of parsing long messages (#229).
+
 ### Fixed
 
 - Integer fields with explicit zero fill and `=` alignment, such as `{x:0=4d}`, now read zero and `0x`/`0o`/`0b` prefixed values instead of raising `ValueError` (#187).

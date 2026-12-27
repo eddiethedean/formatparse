@@ -6,7 +6,8 @@ Run without benchmarks: pytest tests/test_performance.py --benchmark-skip
 """
 
 import pytest
-from formatparse import parse, search, findall, compile, BidirectionalPattern
+
+from formatparse import BidirectionalPattern, compile, findall, parse, search
 
 
 @pytest.mark.benchmark
@@ -166,3 +167,14 @@ def test_float_type_conversion(benchmark):
     assert result is not None
     assert result.named["value"] == 3.14159
     assert isinstance(result.named["value"], float)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("length", [32, 96, 128, 256, 1024, 4096])
+def test_compiled_trailing_text(benchmark, length):
+    """Measure the cost of matching and returning a trailing message (#229)."""
+    parser = compile("{name} | {message}")
+    message = ("some text " * (1 + length // 10))[: length - 1] + "x"
+    text = f"User0 | {message}"
+    result = benchmark(parser.parse, text)
+    assert result.named == {"name": "User0", "message": message}
