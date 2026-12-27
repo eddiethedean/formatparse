@@ -6,6 +6,7 @@ use fancy_regex::Regex;
 use formatparse_core::count_capturing_groups;
 use formatparse_core::parser::validate_input_length;
 use formatparse_core::{FieldSpec, FieldType};
+use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyDict, PyList, PyString, PyTuple};
@@ -76,19 +77,17 @@ impl FormatParser {
         match pattern {
             Some(p) => Self::new_with_extra_types(p, extra_types),
             None => {
-                // Create a dummy instance for unpickling - __setstate__ will initialize it properly
-                // We need to create a valid but minimal instance
-                let empty_regex = Arc::new(
-                    Regex::new("^$").map_err(|e| crate::error::regex_error(&e.to_string()))?,
-                );
+                // Unpickling creates this placeholder before __setstate__ runs.
+                static EMPTY_REGEX: Lazy<Arc<Regex>> =
+                    Lazy::new(|| Arc::new(Regex::new("^$").expect("valid empty regex")));
                 Ok(Self {
                     pattern: String::new(),
                     source: Default::default(),
-                    regex: Arc::clone(&empty_regex),
+                    regex: Arc::clone(&EMPTY_REGEX),
                     regex_str: String::new(),
                     capture_remainder: false,
                     regex_case_insensitive: None,
-                    search_regex: empty_regex,
+                    search_regex: Arc::clone(&EMPTY_REGEX),
                     search_regex_case_insensitive: None,
                     fields: CompiledFields {
                         field_specs: Vec::new(),
@@ -380,7 +379,10 @@ impl FormatParser {
             .extract()?;
 
         crate::pattern_normalize::validate_normalized_pattern(&pattern)?;
-        *self = Self::from_normalized_pattern(pattern, None)?;
+        let cached = get_or_create_normalized_parser(&pattern, None)?;
+        *self = (*cached).clone();
+        // An empty extra_types map shares the same cache key as None.
+        self.stored_extra_types = None;
         Ok(())
     }
 }

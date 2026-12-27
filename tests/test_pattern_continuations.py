@@ -1,5 +1,6 @@
 """Pattern backslash line continuations (GitHub issue #68)."""
 
+import copy
 import pickle
 
 import pytest
@@ -69,6 +70,10 @@ def test_pickle_preserves_normalized_pattern():
     restored = pickle.loads(pickle.dumps(parser))
     assert restored.pattern == parser.pattern
     assert restored.parse("a\\\nb") is not None
+    copied = copy.copy(restored)
+    restored.__setstate__({"pattern": "other"})
+    assert copied.parse("a\\\nb") is not None
+    assert copied.parse("ab") is None
 
 
 @pytest.mark.parametrize("invalid", ["a\0b", "x" * 10001], ids=["null", "too-long"])

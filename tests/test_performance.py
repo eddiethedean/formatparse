@@ -5,6 +5,9 @@ Run with: pytest tests/test_performance.py --benchmark-only
 Run without benchmarks: pytest tests/test_performance.py --benchmark-skip
 """
 
+import copy
+import pickle
+
 import pytest
 
 from formatparse import BidirectionalPattern, compile, findall, parse, search
@@ -87,6 +90,19 @@ def test_compile_pattern(benchmark):
     parser = benchmark(compile, pattern)
     assert parser is not None
     assert parser.pattern == pattern
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("operation", ["unpickle", "copy"])
+def test_restore_cached_parser(benchmark, operation):
+    """Measure restoration with the compiled pattern already in the cache."""
+    parser = compile("{id:d} | {city}")
+    if operation == "unpickle":
+        restored = benchmark(pickle.loads, pickle.dumps(parser))
+    else:
+        restored = benchmark(copy.copy, parser)
+    assert restored is not parser
+    assert restored.parse("42 | Rome").named == {"id": 42, "city": "Rome"}
 
 
 @pytest.mark.benchmark
