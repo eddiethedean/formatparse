@@ -408,9 +408,9 @@ fn extract_format(
             }
         }
 
-        // Type is the rest
+        // The cursor counts characters, not UTF-8 bytes.
         if i < len {
-            format_string[i..].to_string()
+            chars[i..].iter().collect()
         } else {
             "s".to_string() // Default
         }
