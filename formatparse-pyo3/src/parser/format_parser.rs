@@ -108,6 +108,14 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Self> {
         let pattern_owned = crate::pattern_normalize::prepare_compiled_pattern(pattern)?;
+        Self::from_normalized_pattern(pattern_owned, extra_types)
+    }
+
+    /// Compile a validated pattern whose line continuations have already been folded.
+    pub(crate) fn from_normalized_pattern(
+        pattern_owned: String,
+        extra_types: Option<HashMap<String, Py<PyAny>>>,
+    ) -> PyResult<Self> {
         let source = Python::attach(|py| {
             let mut source = ComposedPattern {
                 format: pattern_owned.clone(),
@@ -166,8 +174,9 @@ impl FormatParser {
                             .map(|(k, v)| (k.clone(), v.clone_ref(py)))
                             .collect::<HashMap<_, _>>()
                     });
-                    out.push(Some(Arc::new(FormatParser::new_with_extra_types(
-                        sub, cloned_et,
+                    out.push(Some(Arc::new(Self::from_normalized_pattern(
+                        sub.clone(),
+                        cloned_et,
                     )?)));
                 } else {
                     out.push(None);

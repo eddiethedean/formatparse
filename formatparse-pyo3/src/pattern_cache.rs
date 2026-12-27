@@ -108,9 +108,17 @@ pub(crate) fn get_or_create_parser(
     extra_types: Option<HashMap<String, Py<PyAny>>>,
 ) -> PyResult<Arc<FormatParser>> {
     let normalized = pattern_normalize::prepare_compiled_pattern(pattern)?;
+    get_or_create_normalized_parser(&normalized, extra_types)
+}
+
+/// Look up a validated pattern without folding literal backslash-newline pairs again.
+pub(crate) fn get_or_create_normalized_parser(
+    normalized: &str,
+    extra_types: Option<HashMap<String, Py<PyAny>>>,
+) -> PyResult<Arc<FormatParser>> {
     Python::attach(|py| -> PyResult<Arc<FormatParser>> {
         let identity = extract_extra_types_identity(py, &extra_types, None);
-        let cache_key = create_cache_key_hash(&normalized, &identity);
+        let cache_key = create_cache_key_hash(normalized, &identity);
 
         let cached = {
             let mut cache = lock_pattern_cache()?;
@@ -118,7 +126,7 @@ pub(crate) fn get_or_create_parser(
         };
 
         if let Some(cached_parser) = cached {
-            if cached_parser.matches_pattern_cache_request(py, &normalized, &identity) {
+            if cached_parser.matches_pattern_cache_request(py, normalized, &identity) {
                 return Ok(cached_parser);
             }
             let warnings = py.import("warnings")?;
@@ -127,8 +135,8 @@ pub(crate) fn get_or_create_parser(
             warnings.call_method1("warn", (msg,))?;
         }
 
-        let parser = Arc::new(FormatParser::new_with_extra_types(
-            &normalized,
+        let parser = Arc::new(FormatParser::from_normalized_pattern(
+            normalized.to_owned(),
             extra_types,
         )?);
 

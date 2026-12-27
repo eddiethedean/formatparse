@@ -3,7 +3,7 @@
 //! A run of `k` backslashes immediately before a line ending (`\n` or `\r\n`) is handled
 //! like common escaping rules: if `k` is odd, the line continues (the last backslash
 //! plus the line break are removed, and `floor((k-1)/2)` literal backslashes are kept);
-//! if `k` is even, `k/2` literal backslashes are kept and the line break is preserved.
+//! if `k` is even, all backslashes and the line break are preserved.
 //! After a continuation, ASCII spaces and tabs at the start of the next physical line are
 //! stripped so indented continued fragments do not insert unwanted literals. Other
 //! characters—including a leading newline on the next line—are kept, so a blank
@@ -64,12 +64,16 @@ pub fn normalize_pattern_line_continuations(pattern: &str) -> String {
 }
 
 pub fn prepare_compiled_pattern(pattern: &str) -> PyResult<String> {
+    let normalized = normalize_pattern_line_continuations(pattern);
+    validate_normalized_pattern(&normalized)?;
+    Ok(normalized)
+}
+
+pub(crate) fn validate_normalized_pattern(pattern: &str) -> PyResult<()> {
     if pattern.contains('\0') {
         return Err(PyValueError::new_err("Pattern contains null byte"));
     }
-    let normalized = normalize_pattern_line_continuations(pattern);
-    formatparse_core::validate_pattern_length(&normalized).map_err(PyValueError::new_err)?;
-    Ok(normalized)
+    formatparse_core::validate_pattern_length(pattern).map_err(PyValueError::new_err)
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use crate::error;
 use crate::parser::findall_iter::FindallIter;
 use crate::parser::format_parser::{CompiledFields, FormatParser};
-use crate::pattern_cache::get_or_create_parser;
+use crate::pattern_cache::get_or_create_normalized_parser;
 use fancy_regex::Regex;
 use formatparse_core::count_capturing_groups;
 use formatparse_core::parser::validate_input_length;
@@ -141,7 +141,7 @@ impl FormatParser {
                     .map(|(k, v)| (k.clone(), v.clone_ref(py)))
                     .collect()
             });
-            get_or_create_parser(&self.pattern, cache_et)
+            get_or_create_normalized_parser(&self.pattern, cache_et)
         })?;
         let result = parser.parse_internal(
             string,
@@ -291,7 +291,7 @@ impl FormatParser {
                     .map(|(k, v)| (k.clone(), v.clone_ref(py)))
                     .collect()
             });
-            get_or_create_parser(&self.pattern, cache_et)
+            get_or_create_normalized_parser(&self.pattern, cache_et)
         })?;
         let result =
             parser.search_pattern(string, case_sensitive, merged_extra_types, evaluate_result)?;
@@ -334,7 +334,7 @@ impl FormatParser {
                         .collect(),
                 )
             };
-            get_or_create_parser(&self.pattern, cache_et)
+            get_or_create_normalized_parser(&self.pattern, cache_et)
         })?;
         Py::new(
             py,
@@ -349,15 +349,17 @@ impl FormatParser {
         )
     }
 
-    /// Pickle support: rebuild with ``compile(pattern)`` only (no ``extra_types``).
+    /// Restore normalized pattern state without treating it as raw source again.
     ///
     /// Custom type converters cannot be serialized reliably; use
     /// ``compile(pattern, extra_types=...)`` after unpickling if you need them.
     fn __reduce__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let m = py.import("_formatparse")?;
-        let compile_fn = m.getattr("compile")?;
-        let args = PyTuple::new(py, [&self.pattern])?;
-        PyTuple::new(py, [compile_fn.as_any(), args.as_any()])?.into_py_any(py)
+        (
+            py.get_type::<Self>(),
+            PyTuple::empty(py),
+            self.__getstate__(py)?,
+        )
+            .into_py_any(py)
     }
 
     /// Pickle state: pattern string only (see class doc for ``extra_types``).
@@ -377,7 +379,8 @@ impl FormatParser {
             .ok_or_else(|| error::missing_field_error("pattern"))?
             .extract()?;
 
-        *self = Self::new_with_extra_types(&pattern, None)?;
+        crate::pattern_normalize::validate_normalized_pattern(&pattern)?;
+        *self = Self::from_normalized_pattern(pattern, None)?;
         Ok(())
     }
 }
