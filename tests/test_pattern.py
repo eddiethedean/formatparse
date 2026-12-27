@@ -1,5 +1,6 @@
-import formatparse
 import pytest
+
+from _formatparse import extract_format
 from formatparse import Parser, parse
 
 
@@ -42,12 +43,8 @@ def test_bird():
 
 
 def test_format_variety():
-    # extract_format is not part of the public API
-    # This test is skipped as formatparse doesn't expose this internal function
-    pytest.skip("extract_format is not part of the public API")
-
     def _(fmt, matches):
-        d = formatparse.extract_format(fmt, {"spam": "spam"})
+        d = extract_format(fmt, {"spam": "spam"})
         for k in matches:
             assert d.get(k) == matches[k]
 
@@ -69,6 +66,22 @@ def test_format_variety():
     _(".^010d", {"type": "d", "width": "10", "align": "^", "fill": ".", "zero": True})
     _(".2f", {"type": "f", "precision": "2"})
     _("10.2f", {"type": "f", "width": "10", "precision": "2"})
+
+
+@pytest.mark.parametrize("fill", ["x", "é", "界", "🌟"])
+@pytest.mark.parametrize(
+    "suffix, expected",
+    [
+        ("5d", {"width": "5", "type": "d"}),
+        ("12.2f", {"width": "12", "precision": "2", "type": "f"}),
+    ],
+)
+def test_extract_format_with_fill(fill, suffix, expected):
+    assert extract_format(f"{fill}>{suffix}") == {
+        "fill": fill,
+        "align": ">",
+        **expected,
+    }
 
 
 def test_dot_separated_fields():
