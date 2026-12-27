@@ -114,3 +114,8 @@ def test_search_continuation():
 def test_compile_stores_normalized_pattern():
     p = compile("a\\\nb")
     assert p.pattern == "ab"
+
+
+def test_length_limit_applies_after_folding_continuations():
+    pattern = "a" + "\\\n" * 5000 + "b"
+    assert compile(pattern).pattern == "ab"

@@ -378,7 +378,8 @@ impl FormatParser {
             .ok_or_else(|| error::missing_field_error("pattern"))?
             .extract()?;
 
-        crate::pattern_normalize::validate_normalized_pattern(&pattern)?;
+        crate::pattern_normalize::reject_null_bytes(&pattern)?;
+        formatparse_core::validate_pattern_length(&pattern).map_err(PyValueError::new_err)?;
         let cached = get_or_create_normalized_parser(&pattern, None)?;
         *self = (*cached).clone();
         // An empty extra_types map shares the same cache key as None.

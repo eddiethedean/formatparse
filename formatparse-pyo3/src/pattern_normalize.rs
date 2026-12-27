@@ -64,16 +64,19 @@ pub fn normalize_pattern_line_continuations(pattern: &str) -> String {
 }
 
 pub fn prepare_compiled_pattern(pattern: &str) -> PyResult<String> {
+    // Reject null bytes before allocating the normalized pattern. The length
+    // limit applies after folding because continuations can shorten the source.
+    reject_null_bytes(pattern)?;
     let normalized = normalize_pattern_line_continuations(pattern);
-    validate_normalized_pattern(&normalized)?;
+    formatparse_core::validate_pattern_length(&normalized).map_err(PyValueError::new_err)?;
     Ok(normalized)
 }
 
-pub(crate) fn validate_normalized_pattern(pattern: &str) -> PyResult<()> {
+pub(crate) fn reject_null_bytes(pattern: &str) -> PyResult<()> {
     if pattern.contains('\0') {
         return Err(PyValueError::new_err("Pattern contains null byte"));
     }
-    formatparse_core::validate_pattern_length(pattern).map_err(PyValueError::new_err)
+    Ok(())
 }
 
 #[cfg(test)]

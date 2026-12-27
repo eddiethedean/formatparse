@@ -84,6 +84,21 @@ def test_findall_operation(benchmark):
 
 
 @pytest.mark.benchmark
+def test_reject_leading_null_byte(benchmark):
+    """Measure early rejection without including construction of the large pattern."""
+    pattern = "\0" + "x" * 1_000_000
+
+    def reject():
+        try:
+            compile(pattern)
+        except ValueError as exc:
+            return str(exc)
+        pytest.fail("Accepted a null byte in the pattern")
+
+    assert "contains null byte" in benchmark(reject)
+
+
+@pytest.mark.benchmark
 def test_compile_pattern(benchmark):
     """Benchmark: Pattern compilation"""
     pattern = "{name}: {age:d}"
