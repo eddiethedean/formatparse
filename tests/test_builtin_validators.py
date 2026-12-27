@@ -52,6 +52,14 @@ def test_is_valid_url_rejects():
         is_valid_url("https://")
     with pytest.raises(ValidationError, match="missing host"):
         is_valid_url("http:///path")
+    with pytest.raises(ValidationError, match="missing host"):
+        is_valid_url("https://:443")
+    with pytest.raises(ValidationError, match="missing host"):
+        is_valid_url("https://user@")
+    with pytest.raises(ValidationError, match="invalid URL") as excinfo:
+        is_valid_url("https://[broken")
+    assert isinstance(excinfo.value.__cause__, ValueError)
+    assert not isinstance(excinfo.value.__cause__, ValidationError)
     with pytest.raises(ValidationError, match="non-empty string"):
         is_valid_url(None)  # type: ignore[arg-type]
 
