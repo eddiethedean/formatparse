@@ -84,6 +84,7 @@ impl FormatParser {
                     source: Default::default(),
                     regex: empty_regex.clone(),
                     regex_str: String::new(),
+                    capture_remainder: false,
                     regex_case_insensitive: None,
                     search_regex: empty_regex.clone(),
                     search_regex_case_insensitive: None,

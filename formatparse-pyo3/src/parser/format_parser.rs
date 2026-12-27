@@ -53,6 +53,7 @@ pub struct FormatParser {
     pub pattern: String,
     pub(crate) source: Arc<ComposedPattern>,
     pub(crate) regex: Regex,
+    pub(crate) capture_remainder: bool,
     pub(crate) regex_str: String, // Store the regex string for _expression property
     pub(crate) regex_case_insensitive: Option<Regex>,
     pub(crate) search_regex: Regex, // Pre-compiled search regex (case-sensitive, no anchors)
@@ -125,7 +126,7 @@ impl FormatParser {
         });
 
         let (
-            regex_str_with_anchors,
+            mut regex_str_with_anchors,
             regex_str,
             field_specs,
             field_names,
@@ -199,6 +200,24 @@ impl FormatParser {
             .map(|name_opt| name_opt.as_ref().map(|n| n.contains('[')).unwrap_or(false))
             .collect();
 
+        // A final DOTALL .*? followed by $ always takes the entire remainder.
+        // Keep its empty group as a start marker so the prefix still determines
+        // delimiter choice, whitespace consumption and capture numbering. Leave
+        // regex_str intact for composition and use the original search pattern.
+        let capture_remainder = field_specs.last().is_some_and(|spec| {
+            if !spec.is_default_unconstrained_string() || spec.regex_lookahead.is_some() {
+                return false;
+            }
+            match normalized_names.last().and_then(Option::as_deref) {
+                Some(name) => regex_str_with_anchors.ends_with(&format!("(?P<{name}>.*?)$")),
+                None => regex_str_with_anchors.ends_with("(.*?)$"),
+            }
+        });
+        if capture_remainder {
+            regex_str_with_anchors.truncate(regex_str_with_anchors.len() - ".*?)$".len());
+            regex_str_with_anchors.push(')');
+        }
+
         // Build regex with DOTALL flag
         let regex = formatparse_core::build_regex(&regex_str_with_anchors)
             .map_err(crate::error::core_error_to_py_err)?;
@@ -223,6 +242,7 @@ impl FormatParser {
             source,
             regex,
             regex_str,
+            capture_remainder,
             regex_case_insensitive,
             search_regex,
             search_regex_case_insensitive,
@@ -273,6 +293,7 @@ impl FormatParser {
                     search_regex,
                     &crate::parser::matching::RegexMatchContext {
                         string,
+                        capture_remainder: false,
                         pattern: &self.pattern,
                         field_specs: &f.field_specs,
                         field_names: &f.field_names,
@@ -329,6 +350,7 @@ impl FormatParser {
                 regex,
                 &crate::parser::matching::RegexMatchContext {
                     string,
+                    capture_remainder: self.capture_remainder,
                     pattern: &self.pattern,
                     field_specs: &f.field_specs,
                     field_names: &f.field_names,
@@ -389,6 +411,7 @@ impl Clone for FormatParser {
             pattern: self.pattern.clone(),
             source: Arc::clone(&self.source),
             regex: self.regex.clone(),
+            capture_remainder: self.capture_remainder,
             regex_str: self.regex_str.clone(),
             regex_case_insensitive: self.regex_case_insensitive.clone(),
             search_regex: self.search_regex.clone(),

@@ -311,7 +311,11 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
             pyo3::exceptions::PyRuntimeError::new_err("regex match missing capture group 0")
         })?;
         let start = full_match.start();
-        let end = full_match.end();
+        let end = if ctx.capture_remainder {
+            string.len()
+        } else {
+            full_match.end()
+        };
 
         if !custom_converters.is_empty() {
             for spec in field_specs {
@@ -352,9 +356,13 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
             }
 
             if let Some(cap) = cap {
-                let value_str = cap.as_str();
                 let field_start = cap.start();
-                let field_end = cap.end();
+                let field_end = if ctx.capture_remainder && i + 1 == field_count {
+                    end
+                } else {
+                    cap.end()
+                };
+                let value_str = &string[field_start..field_end];
 
                 // Store capture for Match object (only if needed); fold input continuations for :ml/:blk
                 if !evaluate_result {
