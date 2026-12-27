@@ -31,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `is_valid_url` now requires a non-empty hostname (port-only and user-only authorities are rejected) and raises `ValidationError` instead of leaking a plain `ValueError` for malformed bracketed hosts (#189).
 - `_formatparse.extract_format` now returns the correct type for multibyte fill characters, including four-byte fills that could trigger a panic (#224).
 
+### Contributors
+
+Thanks to everyone who contributed to 0.8.9!
+
+- [@DanShinde](https://github.com/DanShinde) fixed parsing of zero-filled integers and radix prefixes ([#211](https://github.com/eddiethedean/formatparse/pull/211)).
+- [@eddiethedean](https://github.com/eddiethedean) improved wheel packaging ([#202](https://github.com/eddiethedean/formatparse/pull/202), [#203](https://github.com/eddiethedean/formatparse/pull/203)) and sped up trailing text captures and compiled parsing ([#231](https://github.com/eddiethedean/formatparse/pull/231), [#232](https://github.com/eddiethedean/formatparse/pull/232)).
+- [@hunkyukang](https://github.com/hunkyukang) fixed single-digit timezone offsets in global datetimes ([#210](https://github.com/eddiethedean/formatparse/pull/210)).
+- [@Pybsama](https://github.com/Pybsama) fixed type extraction for multibyte fill characters ([#228](https://github.com/eddiethedean/formatparse/pull/228)).
+- [@Vuap12](https://github.com/Vuap12) fixed hostname validation and error handling for malformed URLs ([#227](https://github.com/eddiethedean/formatparse/pull/227)).
+
+Dependabot updated Rust and documentation dependencies (#204–#209).
+
 ## [0.8.8] - 2026-12-19
 
 ### Added
