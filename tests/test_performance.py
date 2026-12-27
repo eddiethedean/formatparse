@@ -170,6 +170,7 @@ def test_float_type_conversion(benchmark):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("reuse_parser", [True, False], ids=["reuse", "compile-each"])
 @pytest.mark.parametrize(
     "text, expected",
     [
@@ -177,10 +178,14 @@ def test_float_type_conversion(benchmark):
         pytest.param("42 | Rome", {"id": 42, "city": "Rome"}, id="match"),
     ],
 )
-def test_compiled_leading_integer(benchmark, text, expected):
-    """Track early rejection separately from successful conversion (#230)."""
-    parser = compile("{id:d} | {city}")
-    result = benchmark(parser.parse, text)
+def test_compiled_leading_integer(benchmark, text, expected, reuse_parser):
+    """Measure hits and misses with a reused parser and repeated cache hits (#230)."""
+    pattern = "{id:d} | {city}"
+    parser = compile(pattern)
+    if reuse_parser:
+        result = benchmark(parser.parse, text)
+    else:
+        result = benchmark(lambda: compile(pattern).parse(text))
     if expected is None:
         assert result is None
     else:

@@ -11,6 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyDict, PyList, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 fn merge_call_extra_types(
     py: Python<'_>,
@@ -77,16 +78,17 @@ impl FormatParser {
             None => {
                 // Create a dummy instance for unpickling - __setstate__ will initialize it properly
                 // We need to create a valid but minimal instance
-                let empty_regex =
-                    Regex::new("^$").map_err(|e| crate::error::regex_error(&e.to_string()))?;
+                let empty_regex = Arc::new(
+                    Regex::new("^$").map_err(|e| crate::error::regex_error(&e.to_string()))?,
+                );
                 Ok(Self {
                     pattern: String::new(),
                     source: Default::default(),
-                    regex: empty_regex.clone(),
+                    regex: Arc::clone(&empty_regex),
                     regex_str: String::new(),
                     capture_remainder: false,
                     regex_case_insensitive: None,
-                    search_regex: empty_regex.clone(),
+                    search_regex: empty_regex,
                     search_regex_case_insensitive: None,
                     fields: CompiledFields {
                         field_specs: Vec::new(),
