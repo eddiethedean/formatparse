@@ -170,6 +170,24 @@ def test_float_type_conversion(benchmark):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param("bad-42 | Rome", None, id="early-miss"),
+        pytest.param("42 | Rome", {"id": 42, "city": "Rome"}, id="match"),
+    ],
+)
+def test_compiled_leading_integer(benchmark, text, expected):
+    """Track early rejection separately from successful conversion (#230)."""
+    parser = compile("{id:d} | {city}")
+    result = benchmark(parser.parse, text)
+    if expected is None:
+        assert result is None
+    else:
+        assert result.named == expected
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize("length", [32, 96, 128, 256, 1024, 4096])
 def test_compiled_trailing_text(benchmark, length):
     """Measure the cost of matching and returning a trailing message (#229)."""

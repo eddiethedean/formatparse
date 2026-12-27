@@ -124,6 +124,13 @@ impl FormatParser {
         if string.contains('\0') {
             return Err(PyValueError::new_err("Input string contains null byte"));
         }
+
+        // Only custom converters can change the compiled regex between calls.
+        if self.stored_extra_types.is_none() && extra_types.is_none() {
+            let result = self.parse_internal(string, case_sensitive, None, evaluate_result)?;
+            return crate::result::normalize_optional_python_result_spans(result, string);
+        }
+
         let merged_extra_types =
             Python::attach(|py| merge_call_extra_types(py, &self.stored_extra_types, extra_types))?;
         let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {

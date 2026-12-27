@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Compiled `parse()` calls without custom converters now reuse the parser directly, reducing overhead for both early mismatches and successful matches (#230).
 - Full parses of patterns such as `{name} | {message}` now capture the trailing text directly, reducing the cost of parsing long messages (#229).
 
 ### Fixed
