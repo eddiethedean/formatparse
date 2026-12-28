@@ -53,6 +53,8 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     } else {
         (false, trimmed)
     };
+    // Decimal fields accept padding between the sign and the digits.
+    let num_str = num_str.trim_start_matches([' ', '\t']);
 
     let v = if num_str.starts_with("0x") || num_str.starts_with("0X") {
         i64::from_str_radix(&num_str[2..], 16).map(|n| if is_negative { -n } else { n })

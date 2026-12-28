@@ -1,50 +1,97 @@
 use fancy_regex::Captures;
 use formatparse_core::{FieldSpec, FieldType};
+use pyo3::prelude::*;
 use std::collections::HashMap;
 
-pub fn extract_capture<'a>(
-    captures: &'a Captures<'a, str>,
-    field_index: usize,
-    normalized_names: &'a [Option<String>],
-    field_spec: &'a FieldSpec,
-    actual_capture_index: usize,
-    group_offset: usize,
-) -> Option<fancy_regex::Match<'a>> {
-    // Fast path: check if this is a named group first (most common case)
-    if let Some(Some(norm_name)) = normalized_names.get(field_index) {
-        // Use normalized name to get the capture (direct lookup)
-        captures.name(norm_name)
-    } else {
-        // Unnamed group - use index directly
-        let capture_group_index = actual_capture_index + group_offset;
-        if field_spec.has_alignment_capture() {
-            // The inner capture omits the padding.
-            captures
-                .get(capture_group_index + 1)
-                .or_else(|| captures.get(capture_group_index))
-        } else {
-            captures.get(capture_group_index)
-        }
-    }
-}
+use crate::parser::format_parser::CompiledFields;
+use crate::result::{ChildCaptures, ParseResult};
+use crate::types::conversion::{convert_value, converter_key};
 
-/// For each field index, `(actual_capture_index, group_offset)` at the start of
-/// processing that field, matching the main match loops' bookkeeping.
-pub(crate) fn per_field_capture_geometry(
-    field_specs: &[FieldSpec],
-    pattern_groups: &[usize],
-) -> Vec<(usize, usize)> {
-    let mut go = 0usize;
-    let mut out = Vec::with_capacity(field_specs.len());
-    for (i, spec) in field_specs.iter().enumerate() {
-        // Capture group 0 is the full match, so field capture indices start at 1.
-        out.push((i + 1, go));
-        if spec.has_alignment_capture() {
-            go += 1;
+impl CompiledFields {
+    pub(crate) fn capture<'a>(
+        &self,
+        captures: &'a Captures<'a, str>,
+        i: usize,
+    ) -> Option<fancy_regex::Match<'a>> {
+        let group = self.capture_indices[i];
+        // Only positional alignment uses the unpadded inner group. Named
+        // fields have always included their padding in the outer capture.
+        if self.field_names[i].is_none() && self.field_specs[i].has_alignment_capture() {
+            captures.get(group + 1).or_else(|| captures.get(group))
+        } else {
+            captures.get(group)
         }
-        go += pattern_groups[i];
     }
-    out
+
+    /// Read the same fragments in pattern order from live or saved captures.
+    pub(crate) fn merged_datetime<'a>(
+        &self,
+        py: Python<'_>,
+        leader: usize,
+        text_at: impl Fn(usize) -> Option<&'a str>,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let mut parts = Vec::new();
+        for (i, group) in self.strftime_leader.iter().enumerate() {
+            if *group != Some(leader) {
+                continue;
+            }
+            let spec = &self.field_specs[i];
+            let (Some(fmt), Some(text)) = (&spec.strftime_format, text_at(i)) else {
+                return Ok(None);
+            };
+            if !crate::types::conversion::validate_alignment_precision_for_capture(spec, text) {
+                return Ok(None);
+            }
+            parts.push((fmt.clone(), text.to_owned()));
+        }
+        crate::datetime::parse_merged_strftime_datetime(py, &parts).map(Some)
+    }
+
+    /// Record each parser-produced child before dictionary insertion. A later
+    /// bracketed field can replace the value at the same dictionary root.
+    pub(crate) fn convert_capture(
+        &self,
+        py: Python<'_>,
+        i: usize,
+        position: usize,
+        text: &str,
+        converters: &HashMap<String, Py<PyAny>>,
+        children: &mut ChildCaptures,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let span_key = || {
+            self.field_names[i]
+                .clone()
+                .unwrap_or_else(|| position.to_string())
+        };
+        if let Some(parser) = &self.nested_parsers[i] {
+            let Some(child) = parser.parse_nested_capture(py, text, converters)? else {
+                return Ok(None);
+            };
+            children.insert(span_key(), child.clone_ref(py));
+            return Ok(Some(child.into_any()));
+        }
+
+        let spec = &self.field_specs[i];
+        let value = convert_value(spec, text, py, converters)?;
+        // The active converter can differ from the one that supplied the regex.
+        // A plain converter can also return a result from an unrelated input.
+        if !converters.is_empty() {
+            if let (Ok(child), Some(converter)) = (
+                value.bind(py).cast::<ParseResult>(),
+                converters.get(converter_key(spec)),
+            ) {
+                let composed = py.import("formatparse.custom")?.getattr("ComposedType")?;
+                let ty = converter.bind(py).get_type();
+                if ty.is(&composed)
+                    || (ty.is_subclass(&composed)?
+                        && ty.getattr("__call__")?.is(composed.getattr("__call__")?))
+                {
+                    children.insert(span_key(), child.clone().unbind());
+                }
+            }
+        }
+        Ok(Some(value))
+    }
 }
 
 /// `entry[i] == Some(L)` when field `i` merges with others under the same flat name `L`

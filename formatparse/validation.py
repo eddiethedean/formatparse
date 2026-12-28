@@ -365,14 +365,19 @@ def is_valid_url(value: Any) -> None:
     that the resource exists.
 
     :raises ValidationError: If the string is empty, the scheme is not ``http``/``https``,
-        or the parsed URL has no network location (host).
+        the parsed URL has no host, or the URL is malformed (for example a broken
+        bracketed host).
     """
     if not isinstance(value, str) or not value.strip():
         raise ValidationError("expected a non-empty string for URL")
-    parsed = urlparse(value.strip())
+    try:
+        parsed = urlparse(value.strip())
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise ValidationError(f"invalid URL: {exc}") from exc
     if parsed.scheme not in ("http", "https"):
         raise ValidationError("expected URL with http or https scheme")
-    if not parsed.netloc:
+    if not hostname:
         raise ValidationError("invalid URL: missing host")
 
 

@@ -35,6 +35,8 @@ def test_is_valid_email_rejects():
 
 def test_is_valid_url_accepts_http_https():
     is_valid_url("https://example.com/path?q=1")
+    is_valid_url("https://user@example.com:443/x")
+    is_valid_url("https://[::1]:8080/")
     is_valid_url("http://127.0.0.1:8080/")
     is_valid_url("http://localhost/foo")
 
@@ -50,6 +52,14 @@ def test_is_valid_url_rejects():
         is_valid_url("https://")
     with pytest.raises(ValidationError, match="missing host"):
         is_valid_url("http:///path")
+    with pytest.raises(ValidationError, match="missing host"):
+        is_valid_url("https://:443")
+    with pytest.raises(ValidationError, match="missing host"):
+        is_valid_url("https://user@")
+    with pytest.raises(ValidationError, match="invalid URL") as excinfo:
+        is_valid_url("https://[broken")
+    assert isinstance(excinfo.value.__cause__, ValueError)
+    assert not isinstance(excinfo.value.__cause__, ValidationError)
     with pytest.raises(ValidationError, match="non-empty string"):
         is_valid_url(None)  # type: ignore[arg-type]
 

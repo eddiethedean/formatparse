@@ -11,7 +11,13 @@ features = ["extension-module"]
 # wheels or local `maturin develop`.
 compatibility = "linux"
 manifest-path = "formatparse-pyo3/Cargo.toml"
-include = ["formatparse/**/*.py", "formatparse/py.typed"]
+include = [
+    "formatparse/**/*.py",
+    "formatparse/py.typed",
+    { path = "_formatparse.pyi", format = "sdist" },
+    { path = "LICENSE", format = "sdist" },
+    { path = "CHANGELOG.md", format = "sdist" },
+]
 
 [project]
 name = "formatparse"

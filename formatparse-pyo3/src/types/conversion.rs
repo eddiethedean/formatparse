@@ -188,6 +188,39 @@ pub(crate) fn trim_string_or_multiline_value<'a>(
     Cow::Borrowed(trimmed)
 }
 
+/// Lookup key shared by conversion and optional-layout validation.
+pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
+    match &spec.field_type {
+        FieldType::Custom(name) => name.as_str(),
+        FieldType::String => "s",
+        FieldType::Integer => "d",
+        FieldType::Float => "f",
+        FieldType::Boolean => "b",
+        FieldType::Letters => "l",
+        FieldType::Word => "w",
+        FieldType::NonLetters => "W",
+        FieldType::NonWhitespace => "S",
+        FieldType::NonDigits => "D",
+        FieldType::NumberWithThousands => "n",
+        FieldType::Scientific => "e",
+        FieldType::GeneralNumber => "g",
+        FieldType::Percentage => "%",
+        FieldType::DateTimeISO => "ti",
+        FieldType::DateTimeRFC2822 => "te",
+        FieldType::DateTimeGlobal => "tg",
+        FieldType::DateTimeUS => "ta",
+        FieldType::DateTimeCtime => "tc",
+        FieldType::DateTimeHTTP => "th",
+        FieldType::DateTimeTime => "tt",
+        FieldType::DateTimeSystem => "ts",
+        FieldType::DateTimeStrftime => "strftime",
+        FieldType::BracedContent => "brace",
+        FieldType::Multiline => "ml",
+        FieldType::IndentBlock => "blk",
+        FieldType::Nested => "nested",
+    }
+}
+
 pub fn convert_value(
     spec: &FieldSpec,
     value: &str,
@@ -196,39 +229,8 @@ pub fn convert_value(
 ) -> PyResult<Py<PyAny>> {
     // Fast path: if no custom converters, skip the lookup entirely
     if !custom_converters.is_empty() {
-        // Check if this type has a custom converter (even if it's a built-in type name)
-        let type_name = match &spec.field_type {
-            FieldType::Custom(name) => name.as_str(),
-            FieldType::String => "s",
-            FieldType::Integer => "d",
-            FieldType::Float => "f",
-            FieldType::Boolean => "b",
-            FieldType::Letters => "l",
-            FieldType::Word => "w",
-            FieldType::NonLetters => "W",
-            FieldType::NonWhitespace => "S",
-            FieldType::NonDigits => "D",
-            FieldType::NumberWithThousands => "n",
-            FieldType::Scientific => "e",
-            FieldType::GeneralNumber => "g",
-            FieldType::Percentage => "%",
-            FieldType::DateTimeISO => "ti",
-            FieldType::DateTimeRFC2822 => "te",
-            FieldType::DateTimeGlobal => "tg",
-            FieldType::DateTimeUS => "ta",
-            FieldType::DateTimeCtime => "tc",
-            FieldType::DateTimeHTTP => "th",
-            FieldType::DateTimeTime => "tt",
-            FieldType::DateTimeSystem => "ts",
-            FieldType::DateTimeStrftime => "strftime",
-            FieldType::BracedContent => "brace",
-            FieldType::Multiline => "ml",
-            FieldType::IndentBlock => "blk",
-            FieldType::Nested => "nested",
-        };
-
         // If there's a custom converter for this type name, use it instead of built-in
-        if let Some(converter) = custom_converters.get(type_name) {
+        if let Some(converter) = custom_converters.get(converter_key(spec)) {
             let args = (value,);
             return converter.call1(py, args);
         }
