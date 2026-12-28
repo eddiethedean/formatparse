@@ -18,6 +18,7 @@ impl FormatParser {
     fn needs_field_checks(&self) -> bool {
         !self.fields.repeated_fields.is_empty()
             || !self.fields.aliases.is_empty()
+            || !self.fields.dictionary_conflicts.is_empty()
             || !self.fields.checked_fields.is_empty()
     }
 
@@ -120,6 +121,15 @@ impl FormatParser {
                 }
             }
         }
+        // Optional roots are omitted or diagnosed by check_dictionary_roots
+        // during full matching. Search treats them as regular captures.
+        if fields
+            .dictionary_conflicts
+            .iter()
+            .any(|&i| !optional.is_some_and(|o| o.contains(&fields.field_names[i])))
+        {
+            return Ok(false);
+        }
         for &(first, next) in fields.repeated_fields.iter().chain(&fields.aliases) {
             // Optional roots are either omitted or reported as conflicts by
             // check_dictionary_roots. They never supply a value for equality.
@@ -142,6 +152,9 @@ impl FormatParser {
                 continue;
             };
             let equal = match (&fields.nested_parsers[first], &fields.nested_parsers[next]) {
+                // Only bracket insertion compares child results by their
+                // contents. Flat insertion compares distinct result objects.
+                (Some(_), Some(_)) if !fields.has_nested_dict_fields[next] => false,
                 (Some(left), Some(right)) => nested_equal(
                     captures,
                     (left, fields.capture_indices[first]),
@@ -154,6 +167,7 @@ impl FormatParser {
                     &fields.field_specs[next],
                     b,
                     converters,
+                    true,
                 ),
                 _ => false,
             };
@@ -168,12 +182,12 @@ impl FormatParser {
     }
 }
 
-impl CompiledFields {
-    fn value_indices(&self) -> &BTreeMap<FieldKey, usize> {
-        self.value_indices.get_or_init(|| {
+impl FormatParser {
+    fn value_indices(&self) -> &[(FieldKey, usize)] {
+        self.fields.value_indices.get_or_init(|| {
             let mut position = 0;
             let mut indices = BTreeMap::new();
-            for (i, name) in self.field_names.iter().enumerate() {
+            for (i, name) in self.fields.field_names.iter().enumerate() {
                 let key = match name {
                     Some(name) => FieldKey::Named(super::parse_field_path(name)),
                     None => {
@@ -182,9 +196,29 @@ impl CompiledFields {
                         key
                     }
                 };
-                indices.insert(key, i);
+                // A valid optional root cannot replace a required alias:
+                // it must be empty when both names refer to the same key.
+                if self.optional.as_ref().is_some_and(|o| o.contains(name)) {
+                    indices.entry(key).or_insert(i);
+                } else {
+                    indices.insert(key, i);
+                }
             }
-            indices
+            // Sorted paths put a parent immediately before its descendants.
+            // A later bracket insertion replaces the parent scalar with a
+            // dictionary, so only its leaves belong to the resulting value.
+            let mut leaves = Vec::with_capacity(indices.len());
+            for (key, i) in indices {
+                if let (Some((FieldKey::Named(parent), _)), FieldKey::Named(path)) =
+                    (leaves.last(), &key)
+                {
+                    if path.starts_with(parent) {
+                        leaves.pop();
+                    }
+                }
+                leaves.push((key, i));
+            }
+            leaves
         })
     }
 }
@@ -219,6 +253,7 @@ fn nested_equal(
                     &right.field_specs[j],
                     b.as_str(),
                     converters,
+                    false,
                 ),
                 (None, None) => true,
                 _ => false,
@@ -228,6 +263,10 @@ fn nested_equal(
     };
     if left_parser.optional.is_none()
         && right_parser.optional.is_none()
+        && !left
+            .has_nested_dict_fields
+            .iter()
+            .any(|&bracketed| bracketed)
         && left.field_names == right.field_names
     {
         return (0..left.field_count).all(|i| equal(i, i));
@@ -242,18 +281,18 @@ fn nested_equal(
                     .is_some_and(|m| m.as_str().is_empty())
         })
     };
-    let a = left
+    let a = left_parser
         .value_indices()
         .iter()
-        .filter(|(_, &i)| present(left_parser, lbase, i));
-    let mut b = right
+        .filter(|(_, i)| present(left_parser, lbase, *i));
+    let mut b = right_parser
         .value_indices()
         .iter()
-        .filter(|(_, &j)| present(right_parser, rbase, j));
-    for (key, &i) in a {
+        .filter(|(_, j)| present(right_parser, rbase, *j));
+    for (key, i) in a {
         if !b
             .next()
-            .is_some_and(|(other, &j)| key == other && equal(i, j))
+            .is_some_and(|(other, j)| key == other && equal(*i, *j))
         {
             return false;
         }
@@ -341,6 +380,7 @@ fn scalar_equal(
     right: &FieldSpec,
     b: &str,
     converters: Option<&Converters>,
+    allow_nan: bool,
 ) -> bool {
     use ConvertedScalar::{Decimal, Float, Integer};
     if converters.is_some_and(|m| {
@@ -353,7 +393,7 @@ fn scalar_equal(
     if left.alignment.is_none()
         && right.alignment.is_none()
         && field_specs_match_for_repeat(left, right)
-        && (a == b
+        && ((allow_nan && a == b)
             || matches!(
                 left.field_type,
                 FieldType::String
@@ -372,7 +412,16 @@ fn scalar_equal(
         convert_builtin_scalar(right, b),
     ) {
         (ConvertOutcome::Ok(x), ConvertOutcome::Ok(y)) => match (&x, &y) {
-            (Decimal(x), Decimal(y)) => super::scan::decimal_equal(x, y),
+            // Nested result equality uses ordinary Python numeric equality,
+            // without the signed NaN exception for direct repetitions.
+            (Decimal(x), Decimal(y)) => {
+                (allow_nan
+                    || !x
+                        .trim()
+                        .trim_start_matches(['+', '-'])
+                        .eq_ignore_ascii_case("nan"))
+                    && super::scan::decimal_equal(x, y)
+            }
             (Decimal(d), Integer(i)) | (Integer(i), Decimal(d)) => {
                 super::scan::decimal_equal(d, &i.to_string())
             }
@@ -381,7 +430,7 @@ fn scalar_equal(
                 // formatting at that precision preserves every binary digit.
                 !f.is_nan() && super::scan::decimal_equal(d, &format!("{f:.1074}"))
             }
-            (Float(x), Float(y)) => x == y || super::matching::same_nan(*x, *y),
+            (Float(x), Float(y)) => x == y || (allow_nan && super::matching::same_nan(*x, *y)),
             (Integer(i), Float(f)) | (Float(f), Integer(i)) => {
                 f.fract() == 0.0 && *f as i128 == i128::from(*i)
             }

@@ -338,3 +338,70 @@ def test_merged_datetime_aliases_do_not_validate_calendar_dates():
     parser = fp.compile("{a:%Y}-{a:%m-%d}|{[a]:%Y-%m-%d}")
     assert parser.is_match("2024-02-31|2024-02-31")
     assert not parser.is_match("2024-02-31|2024-02-29")
+
+
+@pytest.mark.parametrize(
+    "child, good, bad",
+    [
+        ("{[a]:d}/{a?}", "1/|1/", "1/|2/"),
+        ("{a?}/{[a]:d}", "/1|/1", "/1|/2"),
+    ],
+)
+def test_nested_optional_alias_preserves_required_value(child, good, bad):
+    field = "{r[i]:" + child + "}"
+    parser = fp.compile(field + "|" + field)
+    assert parser.parse(good) is not None
+    assert parser.parse(bad) is None
+    assert parser.is_match(good)
+    assert not parser.is_match(bad)
+    assert parser.match_mask([good, bad]) == [True, False]
+
+
+def test_nested_optional_alias_matches_required_only_child():
+    parser = fp.compile("{r[i]:{[a]:d}/{a?}}|{[r][i]:{a:d}}")
+    assert parser.parse("1/|1") is not None
+    assert parser.match_mask(["1/|1", "1/|2"]) == [True, False]
+
+
+@pytest.mark.parametrize(
+    "pattern, text, expected",
+    [
+        ("{a[b][c]:d}/{a[b]:d}", "1/2", False),
+        ("{a[b]:d}/{a:d}", "1/1", False),
+        ("{a[b]:d}/{[a]:d}", "1/1", False),
+        ("{a[b]:d}/{a[b][c]:d}/{a[b]:d}", "1/2/1", False),
+        ("{a[b]:d}/{a[b][c]:d}", "1/2", True),
+        ("{a[b][c]:d}/{a[b][d]:d}", "1/2", True),
+        ("{a[b][c]:d}/{a[bb]:d}", "1/2", True),
+        ("{child:{a[b][c]:d}/{a[b]:d}}", "1/2", False),
+        ("{r[i]:{a:d}/{a[b]:d}}|{[r][i]:{a[b]:d}}", "1/2|2", True),
+        ("{r[i]:{a:d}/{a[b]:d}}|{r[i]:{a:d}/{a[b]:d}}", "1/2|3/2", True),
+        ("{r[i]:{a:d}/{a[b]:d}}|{r[i]:{a:d}/{a[b]:d}}", "1/2|1/3", False),
+        ("{r:{n:d}}|{r:{n:d}}", "1|1", False),
+        ("{[r]:{n:d}}|{r:{n:d}}", "01|1", False),
+        ("{r:{n:d}}|{[r]:{n:d}}", "01|1", True),
+    ],
+)
+def test_dictionary_and_flat_field_order(pattern, text, expected):
+    parser = fp.compile(pattern)
+    assert (parser.parse(text) is not None) is expected
+    assert parser.is_match(text) is expected
+    assert parser.match_mask([text]) == [expected]
+    assert (
+        parser.count_matches(text)
+        == len(list(parser.findall_iter(text)))
+        == int(expected)
+    )
+
+
+@pytest.mark.parametrize("kind", ["f", "F", "g"])
+def test_nested_nan_uses_child_result_equality(kind):
+    field = "{r[i]:{n:" + kind + "}}"
+    parser = fp.compile("ID=" + field + "|" + field)
+    rows = ["ID=NaN|NaN", "ID=nan|NaN", "ID=-nan|-nan", "ID=inf|inf", "ID=1.0|1.0"]
+    expected = [False, False, False, True, True]
+    assert [parser.parse(s) is not None for s in rows] == expected
+    assert [parser.is_match(s) for s in rows] == expected
+    assert parser.match_mask(rows) == expected
+    text = " ".join(rows)
+    assert parser.count_matches(text) == len(list(parser.findall_iter(text))) == 2

@@ -55,9 +55,15 @@ integer or float. Split dates compare the captured date components without
 validating the calendar date. Empty optional fields are omitted from nested
 comparisons, while required empty strings count as values.
 
-Repeated nested fields compare their individual values,
-so ``01`` and ``1`` also agree inside a nested integer field. Nested literals
-follow the caller's ``case_sensitive`` setting.
+As in ``parse``, field order matters when paths overlap. A field such as
+``a[b]`` can replace a scalar ``a`` with a dictionary. A later scalar
+cannot replace that dictionary.
+
+Repeated bracketed fields such as ``{r[i]:{n:d}}|{r[i]:{n:d}}`` compare
+the contents of their nested results. Thus ``01|1`` matches, and two
+nested NaN values compare unequal. Repeating a flat field such as
+``{r:{n:d}}`` compares distinct result objects and fails even for identical
+input. Nested literals follow the caller's ``case_sensitive`` setting.
 
 Fields that require Python conversion, including custom types, compare
 the captured text exactly. If a custom converter would make different

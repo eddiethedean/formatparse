@@ -35,8 +35,10 @@ pub(crate) struct CompiledFields {
     /// Different spellings of the same dictionary path, e.g. a[b] and [a][b].
     /// Keep these separate from the name pairs used for scan retries.
     pub aliases: Vec<(usize, usize)>,
-    /// Only needed if two aliased children use different field names or order.
-    pub(super) value_indices: OnceLock<BTreeMap<FieldKey, usize>>,
+    /// Captures targeting a path already populated as a dictionary.
+    pub dictionary_conflicts: Vec<usize>,
+    /// Final output keys for comparing nested results by value.
+    pub(super) value_indices: OnceLock<Vec<(FieldKey, usize)>>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -230,17 +232,30 @@ impl FormatParser {
         let mut first_by_name = HashMap::new();
         let mut repeated_fields = Vec::new();
         let mut aliases = Vec::new();
-        let mut first_by_path = HashMap::new();
+        let mut first_by_path = BTreeMap::<Vec<String>, usize>::new();
+        let mut dictionary_conflicts = Vec::new();
         let has_brackets = has_nested_dict_fields.iter().any(|&v| v);
         for (i, name) in field_names.iter().enumerate() {
             if let Some(name) = name {
                 let first = *first_by_name.entry(name).or_insert(i);
                 if first != i {
                     repeated_fields.push((first, i));
-                } else if has_brackets {
+                }
+                if has_brackets {
+                    use std::ops::Bound::{Excluded, Unbounded};
                     let path = super::parse_field_path(name);
+                    // A descendant creates a dictionary at every prefix. In
+                    // path order the first strictly greater key suffices to
+                    // detect any descendant, even on a repeated field.
+                    if first_by_path
+                        .range::<Vec<String>, _>((Excluded(&path), Unbounded))
+                        .next()
+                        .is_some_and(|(key, _)| key.starts_with(&path))
+                    {
+                        dictionary_conflicts.push(i);
+                    }
                     let original = *first_by_path.entry(path).or_insert(i);
-                    if original != i {
+                    if first == i && original != i {
                         aliases.push((original, i));
                     }
                 }
@@ -276,6 +291,7 @@ impl FormatParser {
             fields: Arc::new(CompiledFields {
                 repeated_fields,
                 aliases,
+                dictionary_conflicts,
                 value_indices: OnceLock::new(),
                 checked_fields,
                 date_parts: OnceLock::new(),
