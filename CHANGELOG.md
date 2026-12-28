@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Planned
+
+- Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
+- ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
+
+## [0.9.0] - 2026-12-28
+
+### Changed
+
+- **Breaking change for Rust callers** (#247). The `build_regex`, `build_case_insensitive_regex`, and `build_search_regex` functions in `formatparse-core` now use `fancy_regex::Regex` from `fancy-regex` 0.22. Code that expects the 0.21 type will fail to compile. Update direct dependencies to `formatparse-core = "0.9"` and `fancy-regex = "0.22"` together. Python callers need no dependency changes.
+
 ### Added
 
 - `ParseResult.path_spans` maps tuple paths to character spans in the original input, including captures inside nested patterns, composed parsers and bracketed fields (#241).
@@ -22,10 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed offsets and timestamps parsed with them now preserve their offset and name through pickle and deep copy (#214).
 - RFC 2822 timestamps accept colon-separated offsets without a weekday (#220) and reject offsets with hours above 23 or minutes above 59.
 
-### Planned
+### Contributors
 
-- Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
-- ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
+- [@eddiethedean](https://github.com/eddiethedean) added optional fields and capture path spans (#246, #248).
+- [@monlex13](https://github.com/monlex13) fixed pickling and deep copying of fixed offsets (#239).
+- [@Pybsama](https://github.com/Pybsama) added negative positional indices (#261).
+- [@Vuap12](https://github.com/Vuap12) fixed RFC 2822 colon offsets without a weekday (#259).
+
+Dependabot updated `fancy-regex` (#247).
 
 ## [0.8.9] - 2026-12-27
 
@@ -242,6 +257,7 @@ Dependabot updated Rust and documentation dependencies (#204–#209).
 - CI: load `pytest-cov` when `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`; bump `cargo-audit` in the main CI Ubuntu step for advisory DB compatibility.
 - Dependency updates (e.g. `lru` for RustSec advisories), formatting, and Clippy cleanups.
 
+[0.9.0]: https://github.com/eddiethedean/formatparse/releases/tag/v0.9.0
 [0.8.9]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.9
 [0.8.8]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.8
 [0.8.7]: https://github.com/eddiethedean/formatparse/releases/tag/v0.8.7

@@ -22,6 +22,23 @@ The crate root re-exports the main building blocks; see [`src/lib.rs`](src/lib.r
 | `indent_block` | Strip common leading indent from captured block text |
 | `input_line_continuations` | Normalize backslash line continuations in input |
 
+## Upgrading from 0.8
+
+In 0.9, `build_regex`, `build_case_insensitive_regex`, and `build_search_regex`
+return a `fancy_regex::Regex` from `fancy-regex` 0.22. Rust treats the 0.21
+and 0.22 versions of `Regex` as distinct types. If your code names the return
+type or passes it to a function that expects a `Regex`, update both dependencies
+in `Cargo.toml` together.
+
+```toml
+[dependencies]
+formatparse-core = "0.9"
+fancy-regex = "0.22"
+```
+
+If you only use the returned value through type inference and its methods,
+you can upgrade `formatparse-core` without adding a direct `fancy-regex` dependency.
+
 ## Testing
 
 ```bash
