@@ -21,8 +21,12 @@ ParseResult
 - **path_spans** — ``dict[tuple[str | int, ...], tuple[int, int]]`` maps
   :ref:`capture paths <capture-paths>` to half-open character spans in the
   input of this result.
-- **\_\_getitem\_\_** — access by field name (``str``) or positional index (``int``).
-- **\_\_contains\_\_** — test whether a field name is present.
+- **\_\_getitem\_\_** — access by field name (``str``), positional index or slice.
+  Positional indices can be integers or objects that implement ``__index__``.
+  Integer indices follow ``fixed`` tuple indexing. For example, ``result[-1]`` returns the last
+  positional field, and out-of-range indices raise ``IndexError``.
+- **\_\_contains\_\_** — test whether a field name or positional index is valid,
+  including negative indices.
 
 FormatParser
 ------------
