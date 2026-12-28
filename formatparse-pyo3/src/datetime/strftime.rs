@@ -5,10 +5,11 @@ use pyo3::IntoPyObjectExt;
 use regex::Regex;
 use std::collections::HashMap;
 
-static GROUP_NAME: Lazy<Regex> = Lazy::new(|| Regex::new(r"\(\?P<\w+>").unwrap());
+static GROUP_NAME: Lazy<Regex> = Lazy::new(|| Regex::new(r"\(\?P<(\w+)>").unwrap());
 
 /// Share strptime's token boundaries between the outer scan and the
-/// duplicate-directive fallback. All internal groups must be noncapturing.
+/// duplicate-directive fallback. Keep group names until we know which
+/// components the caller needs to capture.
 fn directive_patterns(format: &str, codes: &str) -> PyResult<HashMap<char, String>> {
     let mut patterns = HashMap::new();
     if !format.contains('%') {
@@ -28,7 +29,7 @@ fn directive_patterns(format: &str, codes: &str) -> PyResult<HashMap<char, Strin
             let time_re = py.import("_strptime")?.getattr("TimeRE")?.call0()?;
             for (code, pattern) in &mut patterns {
                 let body: String = time_re.get_item(code.to_string())?.extract()?;
-                *pattern = format!("(?i:{})", GROUP_NAME.replace_all(&body, "(?:"));
+                *pattern = format!("(?i:{body})");
             }
             Ok(())
         })?;
@@ -37,22 +38,53 @@ fn directive_patterns(format: &str, codes: &str) -> PyResult<HashMap<char, Strin
 }
 
 pub(crate) fn locale_patterns(format: &str) -> PyResult<HashMap<char, String>> {
-    directive_patterns(format, "cxX")
+    let mut patterns = directive_patterns(format, "cxX")?;
+    for pattern in patterns.values_mut() {
+        *pattern = GROUP_NAME.replace_all(pattern, "(?:").into_owned();
+    }
+    Ok(patterns)
 }
 
-/// strptime cannot compile two groups for the same directive. Extract the
-/// last occurrence (as in the original fallback) and delegate all calendar,
-/// meridiem and offset handling to the same parser as an ordinary format.
-fn unique_directives(
-    datetime: &Bound<'_, PyAny>,
-    value: &str,
+/// Use one-based months and ISO weekday numbers (Monday = 1).
+pub(crate) fn calendar_names() -> PyResult<HashMap<(char, String), usize>> {
+    Python::attach(|py| {
+        let locale = py.import("_strptime")?.getattr("LocaleTime")?.call0()?;
+        let mut names = HashMap::new();
+        for (code, attr, start) in [
+            ('b', "a_month", 1),
+            ('B', "f_month", 1),
+            ('a', "a_weekday", 0),
+            ('A', "f_weekday", 0),
+        ] {
+            let table: Vec<String> = locale.getattr(attr)?.extract()?;
+            for (number, name) in table.into_iter().skip(start).enumerate() {
+                names.insert((code, name), number + 1);
+            }
+        }
+        Ok(names)
+    })
+}
+
+pub(crate) enum DirectiveMode {
+    /// Preserve each whole directive for the strptime fallback.
+    Parse,
+    /// Capture individual components using strptime's preferred boundaries.
+    Compact,
+    /// Allow out-of-range components accepted by the outer structural regex.
+    Structural,
+}
+
+pub(crate) fn directive_regex(
     format_str: &str,
-) -> PyResult<(String, String)> {
+    mode: DirectiveMode,
+) -> PyResult<(Regex, Vec<char>)> {
     // The outer regex already enforced the caller's case setting. Match
     // literals the same way as strptime when splitting accepted input.
-    let mut pattern = String::from("(?i)^");
+    let mut pattern = String::from(r"(?is)\A");
     // Greedy digit counts alone would split 930 as hour 93, minute 0.
-    let patterns = directive_patterns(format_str, "cxXHIMSmdjUWGVu")?;
+    let bounded = !matches!(mode, DirectiveMode::Structural);
+    let codes = if bounded { "cxXHIMSmdjUWGVu" } else { "cxX" };
+    let patterns = directive_patterns(format_str, codes)?;
     let mut directives = Vec::new();
     let mut chars = format_str.chars();
     while let Some(ch) = chars.next() {
@@ -65,22 +97,50 @@ fn unique_directives(
             pattern.push('%');
             continue;
         }
+        if matches!(code, 'x' | 'X' | 'c') && !matches!(mode, DirectiveMode::Parse) {
+            // TimeRE already describes the locale's order, spacing and names.
+            // Capture only date/time components, ignoring e.g. the weekday
+            // in %c. Anonymous groups allow later directives to repeat them.
+            let body = GROUP_NAME.replace_all(&patterns[&code], |group: &regex::Captures| {
+                let component = group[1].chars().next().unwrap();
+                if "YymbBdHIMSp".contains(component) {
+                    directives.push(component);
+                    "("
+                } else {
+                    "(?:"
+                }
+            });
+            pattern.push_str(&body);
+            continue;
+        }
         directives.push(code);
         pattern.push('(');
-        if code == 'z' {
+        if bounded && code == 'z' {
             // The permissive outer pattern leaves validation to strptime.
             // Here an invalid seconds pair can instead belong to the next
             // directive. TimeRE's z pattern has additional capturing groups.
             pattern.push_str(r"(?:Z|[+-]\d{2}(?:[0-5]\d(?:[0-5]\d(?:\.\d{1,6})?)?|:[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?))");
         } else if let Some(body) = patterns.get(&code) {
-            pattern.push_str(body);
+            pattern.push_str(&GROUP_NAME.replace_all(body, "(?:"));
         } else {
             pattern.push_str(&formatparse_core::strftime_to_regex(&format!("%{code}")));
         }
         pattern.push(')');
     }
-    pattern.push('$');
+    pattern.push_str(r"\z");
     let regex = Regex::new(&pattern).map_err(|e| regex_error(&e.to_string()))?;
+    Ok((regex, directives))
+}
+
+/// strptime cannot compile two groups for the same directive. Extract the
+/// last occurrence (as in the original fallback) and delegate all calendar,
+/// meridiem and offset handling to the same parser as an ordinary format.
+fn unique_directives(
+    datetime: &Bound<'_, PyAny>,
+    value: &str,
+    format_str: &str,
+) -> PyResult<(String, String)> {
+    let (regex, directives) = directive_regex(format_str, DirectiveMode::Parse)?;
     let captures = regex.captures(value).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err("Invalid repeated datetime format")
     })?;

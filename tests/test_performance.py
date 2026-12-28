@@ -328,3 +328,50 @@ def test_compiled_custom_converter(benchmark, pattern, text, expected):
         assert result is None
     else:
         assert result.named == expected
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("hits", [1, 9], ids=["miss-heavy", "hit-heavy"])
+@pytest.mark.parametrize(
+    "method", ["is_match", "match_mask", "deferred_parse", "deferred_batch"]
+)
+def test_match_only_rows(benchmark, hits, method):
+    """Compare full-string filters on the same 1,000 rows."""
+    pattern = "ID: {id:d}"
+    parser = compile(pattern)
+    expected = [i % 10 < hits for i in range(1000)]
+    rows = [f"ID: {i}" if hit else f"XX: {i}" for i, hit in enumerate(expected)]
+    if method == "match_mask":
+        mask = benchmark(parser.match_mask, rows)
+    elif method == "is_match":
+        mask = benchmark(lambda: [parser.is_match(row) for row in rows])
+    elif method == "deferred_parse":
+        mask = benchmark(
+            lambda: [
+                parser.parse(row, evaluate_result=False) is not None for row in rows
+            ]
+        )
+    else:
+        mask = benchmark(
+            lambda: [
+                item is not None
+                for item in parse_batch(pattern, rows, evaluate_result=False)
+            ]
+        )
+    assert mask == expected
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("hits", [1, 9], ids=["miss-heavy", "hit-heavy"])
+@pytest.mark.parametrize("method", ["count_matches", "deferred_iterator"])
+def test_match_only_count(benchmark, hits, method):
+    """Compare counting with and without one deferred Match per hit."""
+    parser = compile("ID: {id:d}")
+    text = ", ".join(f"ID: {i}" if i % 10 < hits else f"XX: {i}" for i in range(1000))
+    if method == "count_matches":
+        count = benchmark(parser.count_matches, text)
+    else:
+        count = benchmark(
+            lambda: sum(1 for _ in parser.findall_iter(text, evaluate_result=False))
+        )
+    assert count == 100 * hits

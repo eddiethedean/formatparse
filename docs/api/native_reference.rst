@@ -63,6 +63,15 @@ Compiled pattern object returned by :func:`~formatparse.compile`.
   find first match anywhere in ``string``.
 - **findall_iter(string, case_sensitive=False, extra_types=None, evaluate_result=True, max_matches=None)** —
   iterator over matches.
+- **is_match(string, case_sensitive=False, extra_types=None)** — return a
+  ``bool`` indicating whether the entire string matches.
+- **count_matches(string, case_sensitive=False, extra_types=None)** — return the
+  number of non-overlapping occurrences as an ``int``. Uses the search pattern
+  and the same rules for zero-width matches as ``findall_iter``.
+- **match_mask(strings, case_sensitive=False, extra_types=None)** — return a
+  ``list[bool]`` with one full-string result per input, in order. Accepts an
+  iterable of strings. An empty iterable returns ``[]``. Passing a single
+  ``str``, ``bytes`` or any non-string element raises ``TypeError``.
 - **named_fields** — list of named field names in the pattern.
 - **capture_metadata** — ordered capture descriptors (see below).
 - **field_constraints** — list of field constraint dicts from the pattern.
@@ -70,6 +79,10 @@ Compiled pattern object returned by :func:`~formatparse.compile`.
 - **regex_capturing_group_count** — number of capturing groups.
 - **format** — object with **format(\*args)** for bidirectional formatting when the
   pattern supports it.
+
+These three :ref:`match-only methods <match-only>` check structure without
+calling converters. A match can still fail during conversion. The usual
+input length and null byte checks apply to each string.
 
 Pickling stores only the pattern string; pass ``extra_types`` again after
 ``pickle.loads`` when the pattern uses custom types.

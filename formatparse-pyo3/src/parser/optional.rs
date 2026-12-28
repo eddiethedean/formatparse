@@ -172,6 +172,29 @@ impl OptionalFields {
         !self.repeated.is_empty()
     }
 
+    pub(super) fn has_dictionary_roots(&self) -> bool {
+        !self.dictionary_roots.is_empty()
+    }
+
+    pub(super) fn check_dictionary_roots<'a>(
+        &self,
+        fields: &super::format_parser::CompiledFields,
+        capture: impl Fn(usize) -> Option<&'a str>,
+    ) -> PyResult<()> {
+        if self.has_dictionary_roots() {
+            for (i, name) in fields.field_names.iter().enumerate() {
+                let Some(name) = name else { continue };
+                if self.dictionary_roots.contains(name) && capture(i).is_some_and(|s| !s.is_empty())
+                {
+                    return Err(PyValueError::new_err(format!(
+                        "Populated optional field '{name}' conflicts with a required dictionary"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Reject invalid captures before any user converter runs or a deferred
     /// match commits to a layout. Include positional fields and inner groups.
     pub(super) fn accepts(
@@ -186,11 +209,10 @@ impl OptionalFields {
             return Ok(true);
         }
         let mut seen = HashMap::new();
-        let mut conflict = None;
         for (i, spec) in ctx.fields.field_specs.iter().enumerate() {
-            let checked_name = ctx.fields.field_names[i].as_ref().filter(|name| {
-                self.repeated.contains(*name) || self.dictionary_roots.contains(*name)
-            });
+            let checked_name = ctx.fields.field_names[i]
+                .as_ref()
+                .filter(|name| self.repeated.contains(*name));
             let check_alignment = spec.alignment.is_some() && spec.precision.is_some();
             if !check_alignment && checked_name.is_none() {
                 continue;
@@ -207,12 +229,6 @@ impl OptionalFields {
                 return Ok(false);
             }
             let Some(name) = checked_name else { continue };
-            if self.dictionary_roots.contains(name) {
-                if !value.is_empty() {
-                    conflict = Some(name);
-                }
-                continue;
-            }
             // A custom converter can make different strings equal. Leave it,
             // merged dates and conversion errors to the normal evaluation path.
             if ctx.custom_converters.contains_key(converter_key(spec)) {
@@ -247,11 +263,10 @@ impl OptionalFields {
                 }
             }
         }
-        if let Some(name) = conflict {
-            return Err(PyValueError::new_err(format!(
-                "Populated optional field '{name}' conflicts with a required dictionary"
-            )));
-        }
+        self.check_dictionary_roots(ctx.fields, |i| {
+            ctx.fields
+                .capture_text(captures, i, ctx.string, ctx.capture_remainder)
+        })?;
         Ok(true)
     }
 
@@ -285,14 +300,13 @@ impl OptionalFields {
         blanks
     }
 
-    pub fn parse_shorter(
+    pub(super) fn try_shorter<'t, T>(
         &self,
         parser: &FormatParser,
-        string: &str,
+        string: &'t str,
         case_sensitive: bool,
-        extra_types: Option<&HashMap<String, Py<PyAny>>>,
-        evaluate: &crate::match_rs::Evaluation,
-    ) -> PyResult<Option<Py<PyAny>>> {
+        mut evaluate: impl FnMut(&FormatParser, LayoutMatch<'t>) -> PyResult<Option<T>>,
+    ) -> PyResult<Option<T>> {
         let mut attempts = 1;
         let n = self.names.len();
         for count in (0..n).rev() {
@@ -309,14 +323,7 @@ impl OptionalFields {
                 if let Some(matched) = candidate.capture_layout(string, case_sensitive)? {
                     let blanks = self.blank_required(&candidate, &matched, string.len());
                     if blanks == 0 || count == 0 {
-                        if let Some(obj) = candidate.evaluate_layout(
-                            parser,
-                            string,
-                            matched,
-                            case_sensitive,
-                            extra_types,
-                            evaluate,
-                        )? {
+                        if let Some(obj) = evaluate(&candidate, matched)? {
                             return Ok(Some(obj));
                         }
                     } else {
@@ -336,14 +343,7 @@ impl OptionalFields {
             // can rule out the best candidate, while conversion errors propagate.
             pending.sort_by_key(|(blanks, _, _)| *blanks);
             for (_, candidate, matched) in pending {
-                if let Some(obj) = candidate.evaluate_layout(
-                    parser,
-                    string,
-                    matched,
-                    case_sensitive,
-                    extra_types,
-                    evaluate,
-                )? {
+                if let Some(obj) = evaluate(&candidate, matched)? {
                     return Ok(Some(obj));
                 }
             }

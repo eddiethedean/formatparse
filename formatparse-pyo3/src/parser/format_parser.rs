@@ -12,14 +12,35 @@ use formatparse_core::{FieldSpec, FieldType};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+pub(super) type Converters = HashMap<String, Py<PyAny>>;
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FieldKey {
+    Positional(usize),
+    Named(Vec<String>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FieldCheck {
+    Validate(usize),
+    Conflict(usize),
+    Equal(usize, usize),
+}
 
 /// Field layout produced at pattern-compile time (narrow interface for matchers).
 #[derive(Default)]
 pub(crate) struct CompiledFields {
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
+    /// Only split dates into directives when comparing merged fields to aliases.
+    pub(super) date_parts: pyo3::sync::PyOnceLock<Vec<Option<super::match_only::DateParts>>>,
     pub repeated_fields: Vec<(usize, usize)>,
+    /// Checks in capture order, so rejected candidates stop before later errors.
+    pub(super) checks: Vec<FieldCheck>,
+    /// Final output keys for comparing nested results by value.
+    pub(super) value_indices: OnceLock<Vec<(FieldKey, usize)>>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -212,11 +233,62 @@ impl FormatParser {
 
         let mut first_by_name = HashMap::new();
         let mut repeated_fields = Vec::new();
+        let mut checks = Vec::new();
+        let strftime_leader = strftime_merge_leader_per_field(&field_specs, &field_names);
+        let mut first_by_path = BTreeMap::<Vec<String>, usize>::new();
+
+        let has_brackets = has_nested_dict_fields.iter().any(|&v| v);
         for (i, name) in field_names.iter().enumerate() {
+            let spec = &field_specs[i];
+            let alignment = spec.alignment.is_some()
+                && spec.precision.is_some()
+                && matches!(
+                    spec.field_type,
+                    FieldType::String | FieldType::Multiline | FieldType::IndentBlock
+                );
+            let nested = nested_parsers[i].as_ref().is_some_and(|child| {
+                // Assertions in a child must not see the parent's
+                // prefix or suffix. Custom regexes may contain either.
+                child.needs_capture_checks()
+                    || child.fields.field_specs.iter().any(|field| {
+                        matches!(field.field_type, FieldType::Custom(_))
+                            || field.regex_lookahead.is_some()
+                            || field.regex_lookbehind.is_some()
+                    })
+            });
+            if alignment || nested {
+                checks.push(FieldCheck::Validate(i));
+            }
             if let Some(name) = name {
                 let first = *first_by_name.entry(name).or_insert(i);
                 if first != i {
                     repeated_fields.push((first, i));
+                }
+                // Later fragments contribute to the leader, not a new
+                // assignment. Retain the pair above for the scan cursor.
+                if strftime_leader[i].is_some_and(|leader| leader != i) {
+                    continue;
+                }
+                if first != i {
+                    checks.push(FieldCheck::Equal(first, i));
+                }
+                if has_brackets {
+                    use std::ops::Bound::{Excluded, Unbounded};
+                    let path = super::parse_field_path(name);
+                    // A descendant creates a dictionary at every prefix. In
+                    // path order the first strictly greater key suffices to
+                    // detect any descendant, even on a repeated field.
+                    if first_by_path
+                        .range::<Vec<String>, _>((Excluded(&path), Unbounded))
+                        .next()
+                        .is_some_and(|(key, _)| key.starts_with(&path))
+                    {
+                        checks.push(FieldCheck::Conflict(i));
+                    }
+                    let original = *first_by_path.entry(path).or_insert(i);
+                    if first == i && original != i {
+                        checks.push(FieldCheck::Equal(original, i));
+                    }
                 }
             }
         }
@@ -233,7 +305,10 @@ impl FormatParser {
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
                 repeated_fields,
-                strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
+                checks,
+                value_indices: OnceLock::new(),
+                date_parts: pyo3::sync::PyOnceLock::new(),
+                strftime_leader,
                 field_specs,
                 field_names,
                 normalized_names,
@@ -322,7 +397,16 @@ impl FormatParser {
             }
         }
         if let Some(optional) = &self.optional {
-            return optional.parse_shorter(self, string, case_sensitive, extra_types, evaluation);
+            return optional.try_shorter(self, string, case_sensitive, |candidate, matched| {
+                candidate.evaluate_layout(
+                    self,
+                    string,
+                    matched,
+                    case_sensitive,
+                    extra_types,
+                    evaluation,
+                )
+            });
         }
         Ok(None)
     }
@@ -332,21 +416,26 @@ impl FormatParser {
         string: &'t str,
         case_sensitive: bool,
     ) -> PyResult<Option<LayoutMatch<'t>>> {
-        if string.is_empty()
-            && self.allows_empty_default_string_match
-            && self.fields.field_count > 0
-        {
+        if self.matches_empty_defaults(string) {
             return Ok(Some(LayoutMatch::EmptyDefaultStrings));
         }
-        let regex = if case_sensitive {
-            &self.regex
-        } else {
-            self.regex_case_insensitive.as_ref().unwrap_or(&self.regex)
-        };
-        Ok(regex
+        Ok(self
+            .full_regex(case_sensitive)
             .captures(string)
             .map_err(crate::error::fancy_regex_match_error)?
             .map(LayoutMatch::Regex))
+    }
+
+    pub(super) fn matches_empty_defaults(&self, string: &str) -> bool {
+        string.is_empty() && self.allows_empty_default_string_match && self.fields.field_count > 0
+    }
+
+    pub(super) fn full_regex(&self, case_sensitive: bool) -> &Regex {
+        if case_sensitive {
+            &self.regex
+        } else {
+            self.regex_case_insensitive.as_ref().unwrap_or(&self.regex)
+        }
     }
 
     pub(super) fn evaluate_layout(

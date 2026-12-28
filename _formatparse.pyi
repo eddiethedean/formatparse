@@ -1,6 +1,6 @@
 """Type stubs for the native ``_formatparse`` extension (PyO3)."""
 
-from collections.abc import Hashable, Iterator, Mapping, Sequence
+from collections.abc import Hashable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, SupportsIndex
 
 from formatparse.types import BatchConversionError, CaptureMetadata
@@ -41,6 +41,24 @@ class FormatParser:
         extra_types: Mapping[str, Any] | None = None,
         evaluate_result: bool = True,
     ) -> ParseResult | None: ...
+    def is_match(
+        self,
+        string: str,
+        case_sensitive: bool = False,
+        extra_types: Mapping[str, Any] | None = None,
+    ) -> bool: ...
+    def count_matches(
+        self,
+        string: str,
+        case_sensitive: bool = False,
+        extra_types: Mapping[str, Any] | None = None,
+    ) -> int: ...
+    def match_mask(
+        self,
+        strings: Iterable[str],
+        case_sensitive: bool = False,
+        extra_types: Mapping[str, Any] | None = None,
+    ) -> list[bool]: ...
     def search(
         self,
         string: str,

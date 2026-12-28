@@ -26,6 +26,22 @@ impl CompiledFields {
         }
     }
 
+    /// Full parsing may leave the last group empty as a marker for the remaining text.
+    pub(crate) fn capture_text<'a>(
+        &self,
+        captures: &'a Captures<'a, str>,
+        i: usize,
+        string: &'a str,
+        capture_remainder: bool,
+    ) -> Option<&'a str> {
+        let cap = self.capture(captures, i)?;
+        Some(if capture_remainder && i + 1 == self.field_count {
+            &string[cap.start()..]
+        } else {
+            cap.as_str()
+        })
+    }
+
     /// Read the same fragments in pattern order from live or saved captures.
     pub(crate) fn merged_datetime<'a>(
         &self,
