@@ -103,14 +103,19 @@ impl Match {
                         "capture failed alignment/precision validation",
                     ));
                 }
-                let converters = if self.fields.child_keys.contains_key(&i) {
+                let converters = if self.fields.child_fields.contains(&i) {
                     child_converters.as_ref().unwrap_or(&custom_converters)
                 } else {
                     &custom_converters
                 };
-                let Some(converted) =
-                    self.fields
-                        .convert_capture(py, i, value_str, converters, &mut children)?
+                let Some(converted) = self.fields.convert_capture(
+                    py,
+                    i,
+                    fixed.len(),
+                    value_str,
+                    converters,
+                    &mut children,
+                )?
                 else {
                     return Ok(py.None());
                 };
@@ -182,8 +187,8 @@ impl Match {
     ) -> Self {
         // Cached nested parsers may belong to another caller with the same
         // regex. Keep this call's converters for child evaluation only.
-        let child_converters =
-            (!init.fields.child_keys.is_empty() && !converters.is_empty()).then(|| {
+        let child_converters = (!init.fields.child_fields.is_empty() && !converters.is_empty())
+            .then(|| {
                 Arc::new(
                     converters
                         .iter()

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::parser::format_parser::CompiledFields;
 use crate::result::{ChildCaptures, ParseResult};
+use crate::types::conversion::{convert_value, converter_key};
 
 impl CompiledFields {
     pub(crate) fn capture<'a>(
@@ -28,33 +29,41 @@ impl CompiledFields {
         &self,
         py: Python<'_>,
         i: usize,
+        position: usize,
         text: &str,
         converters: &HashMap<String, Py<PyAny>>,
         children: &mut ChildCaptures,
     ) -> PyResult<Option<Py<PyAny>>> {
+        let span_key = || {
+            self.field_names[i]
+                .clone()
+                .unwrap_or_else(|| position.to_string())
+        };
         if let Some(parser) = &self.nested_parsers[i] {
             let Some(child) = parser.parse_nested_capture(py, text, converters)? else {
                 return Ok(None);
             };
-            children.insert(self.child_keys[&i].clone(), child.clone_ref(py));
+            children.insert(span_key(), child.clone_ref(py));
             return Ok(Some(child.into_any()));
         }
 
         let spec = &self.field_specs[i];
-        let value = crate::types::conversion::convert_value(spec, text, py, converters)?;
-        // A deferred override can return an unrelated ParseResult of exactly
-        // the same length. Only the actual composed parser owns child spans.
-        let FieldType::Custom(name) = &spec.field_type else {
-            return Ok(Some(value));
-        };
-        if let (Some(key), Some(converter), Ok(child)) = (
-            self.child_keys.get(&i),
-            converters.get(name),
-            value.bind(py).cast::<ParseResult>(),
-        ) {
-            let composed = py.import("formatparse.custom")?.getattr("ComposedType")?;
-            if converter.bind(py).get_type().is(&composed) {
-                children.insert(key.clone(), child.clone().unbind());
+        let value = convert_value(spec, text, py, converters)?;
+        // The active converter can differ from the one that supplied the regex.
+        // A plain converter can also return a result from an unrelated input.
+        if !converters.is_empty() {
+            if let (Ok(child), Some(converter)) = (
+                value.bind(py).cast::<ParseResult>(),
+                converters.get(converter_key(spec)),
+            ) {
+                let composed = py.import("formatparse.custom")?.getattr("ComposedType")?;
+                let ty = converter.bind(py).get_type();
+                if ty.is(&composed)
+                    || (ty.is_subclass(&composed)?
+                        && ty.getattr("__call__")?.is(composed.getattr("__call__")?))
+                {
+                    children.insert(span_key(), child.clone().unbind());
+                }
             }
         }
         Ok(Some(value))

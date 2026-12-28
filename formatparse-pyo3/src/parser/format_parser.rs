@@ -1,5 +1,6 @@
+use crate::parser::matching::{field_capture_count, GroupCount};
 use crate::parser::matching::{match_layout, LayoutMatch, RegexMatchContext};
-use crate::pattern_cache::{extract_extra_types_identity, ExtraTypeIdentity};
+use crate::pattern_cache::ConverterSnapshot;
 use crate::result::ParseResult;
 use fancy_regex::Regex;
 use formatparse_core::parser::pattern::ComposedPattern;
@@ -7,14 +8,14 @@ use formatparse_core::parser::MAX_FIELDS;
 use formatparse_core::{FieldSpec, FieldType};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Field layout produced at pattern-compile time (narrow interface for matchers).
 #[derive(Default)]
 pub(crate) struct CompiledFields {
-    /// Field index to span key for nested patterns and composed parsers.
-    pub child_keys: HashMap<usize, String>,
+    /// Fields that retain their original child converters for deferred evaluation.
+    pub child_fields: HashSet<usize>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -60,21 +61,6 @@ pub struct FormatParser {
 }
 
 impl FormatParser {
-    /// Returns true when this parser matches a cache lookup: same normalized pattern and
-    /// the same `extra_types` fingerprint as [`extract_extra_types_identity`].
-    /// Used after an LRU hit on the hash key to rule out collisions.
-    pub(crate) fn matches_pattern_cache_request(
-        &self,
-        py: Python<'_>,
-        normalized_pattern: &str,
-        identity: &[ExtraTypeIdentity],
-    ) -> bool {
-        if self.pattern != normalized_pattern {
-            return false;
-        }
-        identity == extract_extra_types_identity(py, &self.stored_extra_types, Some(&self.source))
-    }
-
     pub(crate) fn converter_pattern(
         converter: &Bound<'_, PyAny>,
     ) -> Option<(String, Option<Arc<ComposedPattern>>)> {
@@ -100,40 +86,19 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Self> {
         let pattern_owned = crate::pattern_normalize::prepare_compiled_pattern(pattern)?;
-        Self::from_normalized_pattern(pattern_owned, extra_types)
-    }
-
-    /// Compile a validated pattern whose line continuations have already been folded.
-    pub(crate) fn from_normalized_pattern(
-        pattern_owned: String,
-        extra_types: Option<HashMap<String, Py<PyAny>>>,
-    ) -> PyResult<Self> {
-        let source = Python::attach(|py| {
-            let mut source = ComposedPattern {
-                format: pattern_owned,
-                ..ComposedPattern::default()
-            };
-            if let Some(ref extra_types_map) = extra_types {
-                for (name, converter_obj) in extra_types_map {
-                    if let Some((pattern, child)) = Self::converter_pattern(converter_obj.bind(py))
-                    {
-                        if let Some(child) = child {
-                            source.composed_types.insert(name.clone(), child);
-                        }
-                        source.custom_patterns.insert(name.clone(), pattern);
-                    }
-                }
-            }
-            Arc::new(source)
-        });
-
-        Self::from_source(source, extra_types)
+        let mut snapshot = Python::attach(|py| ConverterSnapshot::read(py, extra_types.as_ref()));
+        snapshot.source.format = pattern_owned;
+        Self::from_source(
+            Arc::new(snapshot.source),
+            extra_types,
+            Some(&snapshot.group_counts),
+        )
     }
 
     /// Derive layouts from the already validated regex fragments. Evaluation
     /// overrides supply values only, even when a layout is first tried later.
     pub(super) fn shorter_layout(&self, pattern: String) -> PyResult<Self> {
-        Self::from_source(Self::source_for_pattern(&self.source, pattern), None)
+        Self::from_source(Self::source_for_pattern(&self.source, pattern), None, None)
     }
 
     fn source_for_pattern(source: &ComposedPattern, format: String) -> Arc<ComposedPattern> {
@@ -144,9 +109,10 @@ impl FormatParser {
         })
     }
 
-    fn from_source(
+    pub(crate) fn from_source(
         source: Arc<ComposedPattern>,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
+        group_counts: Option<&BTreeMap<String, GroupCount>>,
     ) -> PyResult<Self> {
         let (
             mut regex_str_with_anchors,
@@ -190,6 +156,7 @@ impl FormatParser {
                     out.push(Some(Arc::new(Self::from_source(
                         Self::source_for_pattern(&source, sub.clone()),
                         cloned_et,
+                        group_counts,
                     )?)));
                 } else {
                     out.push(None);
@@ -197,36 +164,13 @@ impl FormatParser {
             }
             Ok(out)
         })?;
-        // Derived layouts have no converter objects. Their capture offsets
-        // come from the original fragments or a context-specific compiled body.
-        let custom_type_groups = Python::attach(|py| -> PyResult<Vec<usize>> {
-            field_specs
-                .iter()
-                .map(|spec| {
-                    if let Some(converters) = &extra_types {
-                        return crate::parser::matching::validate_custom_type_pattern(
-                            spec, converters, py,
-                        );
-                    }
-                    Ok(spec
-                        .compiled_capture_count()
-                        .unwrap_or_else(|| match &spec.field_type {
-                            FieldType::Custom(name) => source
-                                .custom_patterns
-                                .get(name)
-                                .map_or(0, |regex| formatparse_core::count_capturing_groups(regex)),
-                            _ => 0,
-                        }))
-                })
-                .collect()
-        })?;
-
         // A nested or composed pattern can reuse a name from its parent.
         // Regex name lookup would then select the last group of that name.
         // Count each field wrapper and its inner groups once, at compile time.
         let mut capture_indices = Vec::with_capacity(field_specs.len());
         let mut next = 1usize;
-        for (spec, groups) in field_specs.iter().zip(custom_type_groups) {
+        for spec in &field_specs {
+            let groups = field_capture_count(spec, &source.custom_patterns, group_counts)?;
             capture_indices.push(next);
             next = next
                 .checked_add(groups)
@@ -277,17 +221,13 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
-        // Only parser-backed captures can supply child spans. Other custom
-        // converters may return arbitrary results unrelated to this input.
-        let mut child_keys = HashMap::new();
-        let mut position = 0usize;
-        for (i, (spec, name)) in field_specs.iter().zip(&field_names).enumerate() {
+        let mut child_fields = HashSet::new();
+        for (i, spec) in field_specs.iter().enumerate() {
             if matches!(spec.field_type, FieldType::Nested)
                 || matches!(&spec.field_type, FieldType::Custom(t) if source.composed_types.contains_key(t))
             {
-                child_keys.insert(i, name.clone().unwrap_or_else(|| position.to_string()));
+                child_fields.insert(i);
             }
-            position += usize::from(name.is_none());
         }
         let field_count = field_specs.len();
         Ok(Self {
@@ -301,7 +241,7 @@ impl FormatParser {
             search_regex: Arc::new(search_regex),
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
-                child_keys,
+                child_fields,
                 field_specs,
                 field_names,
                 normalized_names,

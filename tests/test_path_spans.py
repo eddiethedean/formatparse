@@ -278,3 +278,84 @@ def test_child_name_does_not_change_optional_layout_selection():
         assert result["child"]["id"] == 234
         assert text[slice(*result.path_spans["child", "id"])] == "234"
         assert result.path_spans[("id",)] == (len(text) - 1, len(text))
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+def test_dynamic_regex_uses_one_snapshot_for_matching_and_capture_indices(api):
+    class Code:
+        reads = 0
+        count_reads = 0
+
+        @property
+        def pattern(self):
+            self.reads += 1
+            return r"(\d+)" if self.reads <= 2 else r"(\d)(\d+)"
+
+        @property
+        def regex_group_count(self):
+            self.count_reads += 1
+            return 1 if self.reads <= 2 else 2
+
+        def __call__(self, text):
+            return int(text)
+
+    code = Code()
+    # Keep each API's first lookup cold. Subsequent calls cover a warm hit
+    # and a change to the number of groups between calls.
+    pattern = api.__name__ + ":{code:SnapshotCode}|{name}|{desc};"
+    text = api.__name__ + ":12|Ada|last;"
+    for call in range(1, 5):
+        result = api(pattern, text, extra_types={"SnapshotCode": code})
+        if api in (fp.findall, fp.findall_iter):
+            result = next(iter(result))
+        assert result.named == {"code": 12, "name": "Ada", "desc": "last"}
+        assert text[slice(*result.path_spans[("name",)])] == "Ada"
+        assert text[slice(*result.path_spans[("desc",)])] == "last"
+        assert code.reads == code.count_reads == call
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "path"),
+    [
+        ("雪{data:Code}", "雪042", ("data",)),
+        ("{:d}|{:Code}", "7|042", (1,)),
+        ("x={row:{data:Code}}", "x=042", ("row", "data")),
+        ("{p?}:{x}|{x}|{row[data]:Code}", "a|a|042", ("row", "data")),
+    ],
+)
+def test_plain_converter_replaced_by_composed_parser(pattern, text, path):
+    @fp.with_pattern(r"\d+")
+    def plain(value):
+        return value
+
+    raw = fp.parse(pattern, text, {"Code": plain}, evaluate_result=False)
+    child = fp.composed_type(fp.compile("0{number:d}"))
+    result = raw.evaluate_result(extra_types={"Code": child})
+    assert result.path_spans[path] == (len(text) - 3, len(text))
+    assert result.path_spans[path + ("number",)] == (len(text) - 2, len(text))
+    assert path + ("number",) not in raw.evaluate_result().path_spans
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_composed_subclass_inherits_child_paths(deferred):
+    class Child(fp.ComposedType):
+        pass
+
+    converter = Child(fp.compile("0{number:d}"))
+    result = fp.parse(
+        "雪{code:Child}", "雪042", {"Child": converter}, evaluate_result=not deferred
+    )
+    if deferred:
+        result = result.evaluate_result()
+    assert result["code"]["number"] == 42
+    assert result.path_spans == {("code",): (1, 4), ("code", "number"): (2, 4)}
+
+
+def test_composed_subclass_replacing_call_does_not_expose_unrelated_spans():
+    class Lookup(fp.ComposedType):
+        def __call__(self, text):
+            return fp.parse("B{tag}", "BY")
+
+    converter = Lookup(fp.compile("{number:d}"))
+    result = fp.parse("雪{code:Child}", "雪42", {"Child": converter})
+    assert result.path_spans == {("code",): (1, 3)}

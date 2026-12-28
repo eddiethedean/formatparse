@@ -151,6 +151,7 @@ pub fn match_with_captures(
                     let Some(converted) = ctx.fields.convert_capture(
                         py,
                         i,
+                        fixed.len(),
                         value_str,
                         custom_converters,
                         &mut children,
@@ -411,6 +412,7 @@ pub fn match_layout(
                         let Some(converted) = ctx.fields.convert_capture(
                             py,
                             i,
+                            fixed.len(),
                             value_str,
                             custom_converters,
                             &mut children,
