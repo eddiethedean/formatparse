@@ -36,12 +36,11 @@ impl FormatParser {
         case_sensitive: bool,
         converters: Option<&Converters>,
     ) -> PyResult<bool> {
-        if self.matches_empty_defaults(string) {
-            return Ok(true);
-        }
         let optional = self.optional.as_deref();
         let regex = self.full_regex(case_sensitive);
-        let matched = if self.needs_capture_checks() {
+        let matched = if self.matches_empty_defaults(string) {
+            self.fields.paths_compatible(optional)
+        } else if self.needs_capture_checks() {
             match regex.captures(string).map_err(fancy_regex_match_error)? {
                 Some(caps) => self.accepts_structure(
                     &caps,
@@ -62,7 +61,7 @@ impl FormatParser {
         // Preserve layout ordering, dictionary conflicts and the search limit.
         let found = layouts.try_shorter(self, string, case_sensitive, |candidate, matched| {
             let valid = match matched {
-                LayoutMatch::EmptyDefaultStrings => true,
+                LayoutMatch::EmptyDefaultStrings => candidate.fields.paths_compatible(optional),
                 LayoutMatch::Regex(caps) => candidate.accepts_structure(
                     &caps,
                     string,
@@ -110,6 +109,14 @@ impl FormatParser {
     ) -> PyResult<bool> {
         let fields = &self.fields;
         let capture = |i| fields.capture_text(captures, i, string, capture_remainder);
+        if let Some(layouts) = optional {
+            if let Err(conflict) = layouts.check_dictionary_roots(fields, capture) {
+                if fields.rejects_optional_layout(capture, converters) {
+                    return Ok(false);
+                }
+                return Err(conflict);
+            }
+        }
         for &i in &fields.checked_fields {
             let Some(text) = capture(i) else { continue };
             if !validate_alignment_precision_for_capture(&fields.field_specs[i], text) {
@@ -123,11 +130,7 @@ impl FormatParser {
         }
         // Optional roots are omitted or diagnosed by check_dictionary_roots
         // during full matching. Search treats them as regular captures.
-        if fields
-            .dictionary_conflicts
-            .iter()
-            .any(|&i| !optional.is_some_and(|o| o.contains(&fields.field_names[i])))
-        {
+        if !fields.paths_compatible(optional) {
             return Ok(false);
         }
         for &(first, next) in fields.repeated_fields.iter().chain(&fields.aliases) {
@@ -175,10 +178,44 @@ impl FormatParser {
                 return Ok(false);
             }
         }
-        if let Some(layouts) = optional {
-            layouts.check_dictionary_roots(fields, capture)?;
-        }
         Ok(true)
+    }
+}
+
+impl CompiledFields {
+    // Only needed on a conflicting layout. Mirror OptionalFields::accepts:
+    // alignment and repeated built-in scalar checks precede root errors,
+    // whereas aliases, nested results and custom values are checked later.
+    fn rejects_optional_layout<'a>(
+        &self,
+        capture: impl Fn(usize) -> Option<&'a str>,
+        converters: Option<&Converters>,
+    ) -> bool {
+        let builtin = |i: usize| {
+            let spec = &self.field_specs[i];
+            if converters.is_some_and(|m| m.contains_key(converter_key(spec))) {
+                return None;
+            }
+            match convert_builtin_scalar(spec, capture(i)?) {
+                ConvertOutcome::Ok(value) => Some(value),
+                _ => None,
+            }
+        };
+        self.checked_fields.iter().any(|&i| {
+            capture(i).is_some_and(|text| {
+                !validate_alignment_precision_for_capture(&self.field_specs[i], text)
+            })
+        }) || self.repeated_fields.iter().any(|&(i, j)| {
+            matches!((builtin(i), builtin(j)), (Some(a), Some(b)) if !builtin_equal(&a, &b, true))
+        })
+    }
+
+    // Empty default layouts have no regex captures, but required paths
+    // still create dictionaries. Empty optional roots are omitted.
+    fn paths_compatible(&self, optional: Option<&OptionalFields>) -> bool {
+        self.dictionary_conflicts
+            .iter()
+            .all(|&i| optional.is_some_and(|o| o.contains(&self.field_names[i])))
     }
 }
 
@@ -304,32 +341,52 @@ fn nested_equal(
 // Separators can differ between a single field and its split counterpart.
 pub(super) struct DateParts {
     regex: regex::Regex,
+    compact: Option<regex::Regex>,
     codes: Vec<char>,
 }
 
 impl DateParts {
     fn new(format: &str) -> Option<Self> {
         let mut pattern = String::from(r"(?is)\A");
+        let mut preferred = pattern.clone();
         let mut codes = Vec::new();
         let mut chars = format.chars();
         while let Some(c) = chars.next() {
             if c != '%' {
-                pattern.push_str(&regex::escape(&c.to_string()));
+                let literal = regex::escape(&c.to_string());
+                pattern.push_str(&literal);
+                preferred.push_str(&literal);
                 continue;
             }
             let code = chars.next()?;
             if code == '%' {
                 pattern.push('%');
+                preferred.push('%');
                 continue;
             }
             codes.push(code);
-            pattern.push('(');
-            pattern.push_str(&formatparse_core::strftime_to_regex(&format!("%{code}")));
-            pattern.push(')');
+            let fragment = formatparse_core::strftime_to_regex(&format!("%{code}"));
+            // Prefer strptime's month/day boundaries for adjacent digits
+            // (229 = February 29). Fall back to the structural regex when
+            // the input is out of range: matching never validates a date.
+            let bounded = match code {
+                'm' => r"1[0-2]|0?[1-9]",
+                'd' => r"3[01]|[12][0-9]|0?[1-9]",
+                _ => &fragment,
+            };
+            pattern.push_str(&format!("({fragment})"));
+            preferred.push_str(&format!("({bounded})"));
         }
         pattern.push_str(r"\z");
+        preferred.push_str(r"\z");
+        let compact = if format.contains("%m%d") || format.contains("%d%m") {
+            regex::Regex::new(&preferred).ok()
+        } else {
+            None
+        };
         Some(Self {
             regex: regex::Regex::new(&pattern).ok()?,
+            compact,
             codes,
         })
     }
@@ -356,7 +413,11 @@ fn dates_equal(
             }
             let part = part.as_ref()?;
             let text = fields.capture_at(captures, i, base)?.as_str();
-            let groups = part.regex.captures(text)?;
+            let groups = part
+                .compact
+                .as_ref()
+                .and_then(|re| re.captures(text))
+                .or_else(|| part.regex.captures(text))?;
             for (n, &code) in part.codes.iter().enumerate() {
                 let text = groups.get(n + 1)?.as_str();
                 let value = match code {
@@ -382,7 +443,6 @@ fn scalar_equal(
     converters: Option<&Converters>,
     allow_nan: bool,
 ) -> bool {
-    use ConvertedScalar::{Decimal, Float, Integer};
     if converters.is_some_and(|m| {
         m.contains_key(converter_key(left)) || m.contains_key(converter_key(right))
     }) {
@@ -411,31 +471,36 @@ fn scalar_equal(
         convert_builtin_scalar(left, a),
         convert_builtin_scalar(right, b),
     ) {
-        (ConvertOutcome::Ok(x), ConvertOutcome::Ok(y)) => match (&x, &y) {
-            // Nested result equality uses ordinary Python numeric equality,
-            // without the signed NaN exception for direct repetitions.
-            (Decimal(x), Decimal(y)) => {
-                (allow_nan
-                    || !x
-                        .trim()
-                        .trim_start_matches(['+', '-'])
-                        .eq_ignore_ascii_case("nan"))
-                    && super::scan::decimal_equal(x, y)
-            }
-            (Decimal(d), Integer(i)) | (Integer(i), Decimal(d)) => {
-                super::scan::decimal_equal(d, &i.to_string())
-            }
-            (Decimal(d), Float(f)) | (Float(f), Decimal(d)) => {
-                // The smallest binary64 quantum is 2^-1074. Fixed-point
-                // formatting at that precision preserves every binary digit.
-                !f.is_nan() && super::scan::decimal_equal(d, &format!("{f:.1074}"))
-            }
-            (Float(x), Float(y)) => x == y || (allow_nan && super::matching::same_nan(*x, *y)),
-            (Integer(i), Float(f)) | (Float(f), Integer(i)) => {
-                f.fract() == 0.0 && *f as i128 == i128::from(*i)
-            }
-            _ => x == y,
-        },
+        (ConvertOutcome::Ok(x), ConvertOutcome::Ok(y)) => builtin_equal(&x, &y, allow_nan),
         _ => a == b,
+    }
+}
+
+fn builtin_equal(x: &ConvertedScalar, y: &ConvertedScalar, allow_nan: bool) -> bool {
+    use ConvertedScalar::{Decimal, Float, Integer};
+    match (x, y) {
+        // Nested result equality uses ordinary Python numeric equality,
+        // without the signed NaN exception for direct repetitions.
+        (Decimal(x), Decimal(y)) => {
+            (allow_nan
+                || !x
+                    .trim()
+                    .trim_start_matches(['+', '-'])
+                    .eq_ignore_ascii_case("nan"))
+                && super::scan::decimal_equal(x, y)
+        }
+        (Decimal(d), Integer(i)) | (Integer(i), Decimal(d)) => {
+            super::scan::decimal_equal(d, &i.to_string())
+        }
+        (Decimal(d), Float(f)) | (Float(f), Decimal(d)) => {
+            // The smallest binary64 quantum is 2^-1074. Fixed-point
+            // formatting at that precision preserves every binary digit.
+            !f.is_nan() && super::scan::decimal_equal(d, &format!("{f:.1074}"))
+        }
+        (Float(x), Float(y)) => x == y || (allow_nan && super::matching::same_nan(*x, *y)),
+        (Integer(i), Float(f)) | (Float(f), Integer(i)) => {
+            f.fract() == 0.0 && *f as i128 == i128::from(*i)
+        }
+        _ => x == y,
     }
 }

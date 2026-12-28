@@ -271,9 +271,16 @@ impl FormatParser {
                         spec.field_type,
                         FieldType::String | FieldType::Multiline | FieldType::IndentBlock
                     );
-                let nested = nested_parsers[i]
-                    .as_ref()
-                    .is_some_and(|child| child.needs_capture_checks());
+                let nested = nested_parsers[i].as_ref().is_some_and(|child| {
+                    // Assertions in a child must not see the parent's
+                    // prefix or suffix. Custom regexes may contain either.
+                    child.needs_capture_checks()
+                        || child.fields.field_specs.iter().any(|field| {
+                            matches!(field.field_type, FieldType::Custom(_))
+                                || field.regex_lookahead.is_some()
+                                || field.regex_lookbehind.is_some()
+                        })
+                });
                 (alignment || nested).then_some(i)
             })
             .collect();

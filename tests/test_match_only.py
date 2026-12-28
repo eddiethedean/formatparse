@@ -405,3 +405,100 @@ def test_nested_nan_uses_child_result_equality(kind):
     assert parser.match_mask(rows) == expected
     text = " ".join(rows)
     assert parser.count_matches(text) == len(list(parser.findall_iter(text))) == 2
+
+
+@pytest.mark.parametrize(
+    "pattern, expected",
+    [
+        ("{a[b][c]}{a[b]}", False),
+        ("{a[b][c]}{a[b]}/{opt?}", False),
+        ("{a[b]}{a}", False),
+        ("{a}{a[b]}", True),
+        ("{a[b]}{a?}", True),
+    ],
+)
+def test_empty_layout_dictionary_conflicts(pattern, expected):
+    parser = fp.compile(pattern)
+    assert (parser.parse("") is not None) is expected
+    assert parser.is_match("") is expected
+    assert parser.match_mask([""]) == [expected]
+
+
+@pytest.mark.parametrize(
+    "pattern, regex, text, expected",
+    [
+        ("{child:{v:Token}}px", r"\d+(?=px)", "100px", False),
+        ("{child:{v:Token}px}", r"\d+(?=px)", "100px", True),
+        ("A{child:{v:Token}}", r"\B\d+", "A100", False),
+        ("{outer:{child:{v:Token}}}px", r"\d+(?=px)", "100px", False),
+    ],
+)
+def test_nested_assertions_respect_capture_boundaries(pattern, regex, text, expected):
+    @fp.with_pattern(regex)
+    def token(value):
+        pytest.fail("converter ran")
+
+    parser = fp.compile(pattern, {"Token": token})
+    assert parser.is_match(text) is expected
+    assert parser.match_mask([text]) == [expected]
+    assert parser.count_matches(text) == int(expected)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "split, compact, expected",
+    [
+        ("2024-02-29", "2024229", True),
+        ("2024-01-31", "2024131", True),
+        ("2024-02-28", "2024229", False),
+        ("2024-12-01", "2024121", True),
+        ("2024-01-21", "2024121", False),
+    ],
+)
+def test_compact_date_aliases(reverse, split, compact, expected):
+    def pair(left, right):
+        return f"ID={right}|{left}!" if reverse else f"ID={left}|{right}!"
+
+    parser = fp.compile(pair("{a:%Y}-{a:%m}-{a:%d}", "{[a]:%Y%m%d}"))
+    text = pair(split, compact)
+    assert (parser.parse(text) is not None) is expected
+    assert parser.is_match(text) is expected
+    assert parser.match_mask([text]) == [expected]
+    assert parser.count_matches(text) == int(expected)
+
+
+@pytest.mark.parametrize(
+    "pattern, text",
+    [
+        ("{a?}/{a[b]:d}/{x:d}/{[x]:d}", "z/1/2/3"),
+        ("{a?}/{a[b]:d}/{[a]:d}", "z/1/1"),
+        ("{a?}/{a[b]:d}/{c:{i:d}|{i:d}}", "z/1/1|2"),
+    ],
+)
+def test_optional_root_error_precedes_alias_and_child_checks(pattern, text):
+    parser = fp.compile(pattern)
+    for method in (parser.parse, parser.is_match, lambda s: parser.match_mask([s])):
+        with pytest.raises(ValueError, match="conflicts"):
+            method(text)
+
+
+def test_repeated_scalar_mismatch_still_rejects_layout_before_optional_root_error():
+    parser = fp.compile("{a?}/{a[b]:d}/{x:d}/{x:d}")
+    assert parser.parse("z/1/2/3") is None
+    assert not parser.is_match("z/1/2/3")
+
+
+def test_day_first_compact_date_alias():
+    parser = fp.compile("{a:%Y}-{a:%m}-{a:%d}|{[a]:%d%m%Y}")
+    text = "2024-02-04|4022024"
+    assert parser.parse(text) is not None
+    assert parser.is_match(text)
+
+
+@pytest.mark.parametrize("text", ["2024-02-31|2024231", "2024-99-99|20249999"])
+def test_compact_date_aliases_remain_structural(text):
+    parser = fp.compile("{a:%Y}-{a:%m}-{a:%d}|{[a]:%Y%m%d}")
+    with pytest.raises(ValueError):
+        parser.parse(text)
+    assert parser.is_match(text)
+    assert parser.count_matches(text) == 1
