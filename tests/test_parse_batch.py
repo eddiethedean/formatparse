@@ -169,6 +169,7 @@ def test_collect_errors_does_not_retry_or_skip_converters():
             (4, 14),
         ),
         ("{a[b]:ti}", "2024-02-31", ("a", "b"), "ti", (0, 10)),
+        ("{[day]:ti}", "2024-02-31", ("day",), "ti", (0, 10)),
         ("{dt:%Y} {dt:%m-%d}", "2024 02-31", ("dt",), "%Y %m-%d", None),
     ],
 )
@@ -303,14 +304,15 @@ def test_collect_errors_composed_mismatch_keeps_converter_exception():
     assert error.cause.args == raised.value.args
 
 
-@pytest.mark.parametrize(
-    "pattern, path", [("{[]:ti}", ("[]",)), ("{outer:{[]:ti}}", ("outer", "[]"))]
-)
-def test_collect_errors_empty_brackets_keep_field_name(pattern, path):
-    (error,) = parse_batch(pattern, ["2024-02-31"], collect_errors=True)
-    assert isinstance(error, fp.BatchConversionError)
-    assert error.field == "[]"
-    assert error.path == path
+@pytest.mark.parametrize("pattern", ["{[]:ti}", "{outer:{[]:ti}}", "{date[]:ti}"])
+def test_collect_errors_rejects_empty_keys_at_compile_time(pattern):
+    with pytest.raises(ValueError, match="bracket"):
+        parse_batch(pattern, ["2024-02-31"], collect_errors=True)
+
+
+def test_batch_conversion_error_requires_a_field():
+    with pytest.raises(ValueError, match="non-empty capture path"):
+        fp.BatchConversionError(0, ValueError(), (), "ti", None)
 
 
 def test_batch_type_hints_resolve_on_supported_python_versions():

@@ -36,8 +36,7 @@ class BatchConversionError:
 
     ``index`` is the zero-based input index and ``cause`` is the original
     exception. ``path`` contains the capture keys from outermost to innermost,
-    as in :attr:`ParseResult.path_spans`. A name with no path segments, such
-    as ``[]``, keeps its literal spelling. ``specifier`` identifies the type or
+    as in :attr:`ParseResult.path_spans`. ``specifier`` identifies the type or
     strftime format. ``span`` is the half-open character range in the input
     row, or ``None`` for a datetime assembled from multiple captures.
     """
@@ -47,6 +46,10 @@ class BatchConversionError:
     path: Tuple[Union[str, int], ...]
     specifier: str
     span: Optional[Tuple[int, int]]
+
+    def __post_init__(self) -> None:
+        if not self.path:
+            raise ValueError("A conversion error requires a non-empty capture path")
 
     @property
     def field(self) -> Union[str, int]:
