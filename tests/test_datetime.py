@@ -1,6 +1,6 @@
 """Comprehensive tests for datetime parsing formats"""
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
