@@ -50,7 +50,12 @@ A deferred ``Match`` can postpone checking repeated fields until evaluation.
 These methods check them immediately. Built-in scalar fields use their
 normal equality rules where possible, so ``01|1`` matches ``{x:d}|{x:d}``.
 Bracket aliases such as ``row[item]`` and ``[row][item]`` refer to the same
-dictionary key. Repeated nested fields compare their individual values,
+dictionary key. Decimal aliases compare against the exact value of an
+integer or float. Split dates compare the captured date components without
+validating the calendar date. Empty optional fields are omitted from nested
+comparisons, while required empty strings count as values.
+
+Repeated nested fields compare their individual values,
 so ``01`` and ``1`` also agree inside a nested integer field. Nested literals
 follow the caller's ``case_sensitive`` setting.
 

@@ -27,6 +27,8 @@ pub(super) enum FieldKey {
 pub(crate) struct CompiledFields {
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
+    /// Only split dates into directives when comparing merged fields to aliases.
+    pub(super) date_parts: OnceLock<Vec<Option<super::match_only::DateParts>>>,
     /// Fields whose alignment or nested pattern needs checking after a regex hit.
     pub checked_fields: Vec<usize>,
     pub repeated_fields: Vec<(usize, usize)>,
@@ -276,6 +278,7 @@ impl FormatParser {
                 aliases,
                 value_indices: OnceLock::new(),
                 checked_fields,
+                date_parts: OnceLock::new(),
                 strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
                 field_names,

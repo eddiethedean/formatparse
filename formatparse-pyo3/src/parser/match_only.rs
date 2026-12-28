@@ -121,8 +121,21 @@ impl FormatParser {
             }
         }
         for &(first, next) in fields.repeated_fields.iter().chain(&fields.aliases) {
-            // Date fragments with a shared name form one value.
-            if fields.strftime_leader[first].is_some() {
+            // Optional roots are either omitted or reported as conflicts by
+            // check_dictionary_roots. They never supply a value for equality.
+            if optional.is_some_and(|o| {
+                o.contains(&fields.field_names[first]) || o.contains(&fields.field_names[next])
+            }) {
+                continue;
+            }
+            // Skip only fragments of the same date. An independent alias
+            // still has to agree with the complete group in either order.
+            if fields.strftime_leader[first].is_some() || fields.strftime_leader[next].is_some() {
+                if fields.strftime_leader[first] != fields.strftime_leader[next]
+                    && !dates_equal(captures, (fields, 0, first), (fields, 0, next))
+                {
+                    return Ok(false);
+                }
                 continue;
             }
             let (Some(a), Some(b)) = (capture(first), capture(next)) else {
@@ -131,8 +144,8 @@ impl FormatParser {
             let equal = match (&fields.nested_parsers[first], &fields.nested_parsers[next]) {
                 (Some(left), Some(right)) => nested_equal(
                     captures,
-                    (&left.fields, fields.capture_indices[first]),
-                    (&right.fields, fields.capture_indices[next]),
+                    (left, fields.capture_indices[first]),
+                    (right, fields.capture_indices[next]),
                     converters,
                 ),
                 (None, None) => scalar_equal(
@@ -180,41 +193,144 @@ impl CompiledFields {
 // and source offsets are not part of a child's named or positional values.
 fn nested_equal(
     captures: &Captures<'_, str>,
-    (left, lbase): (&CompiledFields, usize),
-    (right, rbase): (&CompiledFields, usize),
+    (left_parser, lbase): (&FormatParser, usize),
+    (right_parser, rbase): (&FormatParser, usize),
     converters: Option<&Converters>,
 ) -> bool {
-    let equal = |i: usize, j: usize| match (&left.nested_parsers[i], &right.nested_parsers[j]) {
-        (Some(a), Some(b)) => nested_equal(
-            captures,
-            (&a.fields, lbase + left.capture_indices[i]),
-            (&b.fields, rbase + right.capture_indices[j]),
-            converters,
-        ),
-        (None, None) => match (
-            left.capture_at(captures, i, lbase),
-            right.capture_at(captures, j, rbase),
-        ) {
-            (Some(a), Some(b)) => scalar_equal(
-                &left.field_specs[i],
-                a.as_str(),
-                &right.field_specs[j],
-                b.as_str(),
+    let (left, right) = (&left_parser.fields, &right_parser.fields);
+    let equal = |i: usize, j: usize| {
+        if left.strftime_leader[i].is_some() || right.strftime_leader[j].is_some() {
+            return dates_equal(captures, (left, lbase, i), (right, rbase, j));
+        }
+        match (&left.nested_parsers[i], &right.nested_parsers[j]) {
+            (Some(a), Some(b)) => nested_equal(
+                captures,
+                (a, lbase + left.capture_indices[i]),
+                (b, rbase + right.capture_indices[j]),
                 converters,
             ),
-            (None, None) => true,
+            (None, None) => match (
+                left.capture_at(captures, i, lbase),
+                right.capture_at(captures, j, rbase),
+            ) {
+                (Some(a), Some(b)) => scalar_equal(
+                    &left.field_specs[i],
+                    a.as_str(),
+                    &right.field_specs[j],
+                    b.as_str(),
+                    converters,
+                ),
+                (None, None) => true,
+                _ => false,
+            },
             _ => false,
-        },
-        _ => false,
+        }
     };
-    if left.field_names == right.field_names {
+    if left_parser.optional.is_none()
+        && right_parser.optional.is_none()
+        && left.field_names == right.field_names
+    {
         return (0..left.field_count).all(|i| equal(i, i));
     }
-    let (a, b) = (left.value_indices(), right.value_indices());
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|((key, &i), (other, &j))| key == other && equal(i, j))
+    // Filter per match, keeping required empty strings as actual values.
+    let present = |parser: &FormatParser, base: usize, i: usize| {
+        !parser.optional.as_ref().is_some_and(|o| {
+            o.contains(&parser.fields.field_names[i])
+                && parser
+                    .fields
+                    .capture_at(captures, i, base)
+                    .is_some_and(|m| m.as_str().is_empty())
+        })
+    };
+    let a = left
+        .value_indices()
+        .iter()
+        .filter(|(_, &i)| present(left_parser, lbase, i));
+    let mut b = right
+        .value_indices()
+        .iter()
+        .filter(|(_, &j)| present(right_parser, rbase, j));
+    for (key, &i) in a {
+        if !b
+            .next()
+            .is_some_and(|(other, &j)| key == other && equal(i, j))
+        {
+            return false;
+        }
+    }
+    b.next().is_none()
+}
+
+// Compare directive text without constructing or validating calendar values.
+// Separators can differ between a single field and its split counterpart.
+pub(super) struct DateParts {
+    regex: regex::Regex,
+    codes: Vec<char>,
+}
+
+impl DateParts {
+    fn new(format: &str) -> Option<Self> {
+        let mut pattern = String::from(r"(?is)\A");
+        let mut codes = Vec::new();
+        let mut chars = format.chars();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                pattern.push_str(&regex::escape(&c.to_string()));
+                continue;
+            }
+            let code = chars.next()?;
+            if code == '%' {
+                pattern.push('%');
+                continue;
+            }
+            codes.push(code);
+            pattern.push('(');
+            pattern.push_str(&formatparse_core::strftime_to_regex(&format!("%{code}")));
+            pattern.push(')');
+        }
+        pattern.push_str(r"\z");
+        Some(Self {
+            regex: regex::Regex::new(&pattern).ok()?,
+            codes,
+        })
+    }
+}
+
+fn dates_equal(
+    captures: &Captures<'_, str>,
+    left: (&CompiledFields, usize, usize),
+    right: (&CompiledFields, usize, usize),
+) -> bool {
+    let components = |(fields, base, index): (&CompiledFields, usize, usize)| {
+        let parts = fields.date_parts.get_or_init(|| {
+            fields
+                .field_specs
+                .iter()
+                .map(|spec| spec.strftime_format.as_deref().and_then(DateParts::new))
+                .collect()
+        });
+        let leader = fields.strftime_leader[index];
+        let mut result = BTreeMap::new();
+        for (i, part) in parts.iter().enumerate() {
+            if i != index && (leader.is_none() || fields.strftime_leader[i] != leader) {
+                continue;
+            }
+            let part = part.as_ref()?;
+            let text = fields.capture_at(captures, i, base)?.as_str();
+            let groups = part.regex.captures(text)?;
+            for (n, &code) in part.codes.iter().enumerate() {
+                let text = groups.get(n + 1)?.as_str();
+                let value = match code {
+                    'm' | 'd' | 'H' | 'I' | 'M' | 'S' | 'j' | 'V' => text.trim_start_matches('0'),
+                    'f' => text.trim_end_matches('0'),
+                    _ => text,
+                };
+                result.insert(code, value);
+            }
+        }
+        Some(result)
+    };
+    matches!((components(left), components(right)), (Some(a), Some(b)) if a == b)
 }
 
 // Only repeated names need scalar normalization (e.g. 01 and 1). Types
@@ -257,6 +373,14 @@ fn scalar_equal(
     ) {
         (ConvertOutcome::Ok(x), ConvertOutcome::Ok(y)) => match (&x, &y) {
             (Decimal(x), Decimal(y)) => super::scan::decimal_equal(x, y),
+            (Decimal(d), Integer(i)) | (Integer(i), Decimal(d)) => {
+                super::scan::decimal_equal(d, &i.to_string())
+            }
+            (Decimal(d), Float(f)) | (Float(f), Decimal(d)) => {
+                // The smallest binary64 quantum is 2^-1074. Fixed-point
+                // formatting at that precision preserves every binary digit.
+                !f.is_nan() && super::scan::decimal_equal(d, &format!("{f:.1074}"))
+            }
             (Float(x), Float(y)) => x == y || super::matching::same_nan(*x, *y),
             (Integer(i), Float(f)) | (Float(f), Integer(i)) => {
                 f.fract() == 0.0 && *f as i128 == i128::from(*i)

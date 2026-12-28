@@ -252,3 +252,89 @@ def test_nested_equality_respects_custom_patterns_without_conversion():
     assert parser.count_matches(" ".join(rows)) == 1
     assert parser.is_match(rows[0])
     assert not parser.is_match(rows[0], extra_types={"d": token})
+
+
+@pytest.mark.parametrize(
+    "pattern, empty, populated",
+    [("{a?}/{[a]:d}", "/1", "z/1"), ("{[a]:d}/{a?}", "1/", "1/z")],
+)
+def test_optional_alias_omission_and_conflict(pattern, empty, populated):
+    parser = fp.compile(pattern)
+    assert parser.parse(empty).named == {"a": 1}
+    assert parser.is_match(empty)
+    assert parser.match_mask([empty, "1"]) == [True, True]
+    with pytest.raises(ValueError, match="conflicts"):
+        parser.is_match(populated)
+    with pytest.raises(ValueError, match="conflicts"):
+        parser.match_mask([empty, populated])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "kind, decimal, equal, unequal",
+    [
+        ("d", "1.00", "1", "2"),
+        ("d", "9007199254740993.0", "9007199254740993", "9007199254740992"),
+        ("f", "1.50", "1.5", "1.51"),
+        (
+            "f",
+            "0.1000000000000000055511151231257827021181583404541015625",
+            "0.1",
+            "0.2",
+        ),
+    ],
+)
+def test_mixed_decimal_aliases(reverse, kind, decimal, equal, unequal):
+    def pair(a, b):
+        return f"ID={b}|{a}!" if reverse else f"ID={a}|{b}!"
+
+    parser = fp.compile(pair("{r[i]:F}", "{[r][i]:" + kind + "}"))
+    good, bad = pair(decimal, equal), pair(decimal, unequal)
+    assert parser.parse(good) is not None
+    assert parser.parse(bad) is None
+    assert parser.is_match(good)
+    assert parser.match_mask([good, bad]) == [True, False]
+    assert parser.count_matches(f"{good} {bad}") == 1
+    if equal == "0.1":
+        assert not parser.is_match(pair("0.1", "0.1"))
+
+
+@pytest.mark.parametrize(
+    "pattern, good, bad",
+    [
+        ("{a:%Y}-{a:%m}|{[a]:%Y-%m}", "2024-11|2024-11", "2024-11|2024-12"),
+        ("{[a]:%Y-%m}|{a:%Y}-{a:%m}", "2024-11|2024-11", "2024-11|2023-11"),
+        ("{a:%Y}|{[a]:%Y-%m}-{a:%m}", "2024|2024-11-11", "2024|2024-12-11"),
+        ("{a:%m}/{a:%Y}|{[a]:%Y-%m}", "3/2024|2024-03", "3/2024|2024-04"),
+    ],
+)
+def test_merged_datetime_aliases(pattern, good, bad):
+    parser = fp.compile(pattern)
+    assert parser.parse(good) is not None
+    assert parser.parse(bad) is None
+    assert parser.is_match(good)
+    assert not parser.is_match(bad)
+    assert parser.match_mask([good, bad]) == [True, False]
+    assert parser.count_matches(f"{good} {bad}") == 1
+
+
+@pytest.mark.parametrize(
+    "pattern, text, expected",
+    [
+        ("{r[i]:{n:d}:{opt?}}|{[r][i]:{n:d}}", "1:|1", True),
+        ("{[r][i]:{n:d}}|{r[i]:{n:d}:{opt?}}", "1|1:", True),
+        ("{r[i]:{n:d}:{opt?}}|{[r][i]:{n:d}:{opt}}", "1:|1:", False),
+        ("{r[i]:{n:d}:{opt?}}|{[r][i]:{n:d}}", "1:x|1", False),
+    ],
+)
+def test_omitted_nested_alias_fields(pattern, text, expected):
+    parser = fp.compile(pattern)
+    assert (parser.parse(text) is not None) is expected
+    assert parser.is_match(text) is expected
+    assert parser.match_mask([text]) == [expected]
+
+
+def test_merged_datetime_aliases_do_not_validate_calendar_dates():
+    parser = fp.compile("{a:%Y}-{a:%m-%d}|{[a]:%Y-%m-%d}")
+    assert parser.is_match("2024-02-31|2024-02-31")
+    assert not parser.is_match("2024-02-31|2024-02-29")
