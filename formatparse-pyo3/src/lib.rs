@@ -8,7 +8,7 @@ use pyo3::types::{PyDict, PyList};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
-mod batch;
+mod conversion_context;
 mod datetime;
 mod error;
 mod field_spans;
@@ -148,11 +148,7 @@ fn parse_batch(
 
     Python::attach(|py| -> PyResult<Py<PyAny>> {
         let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
-        let evaluation = if collect_errors {
-            match_rs::Evaluation::Collect(Default::default())
-        } else {
-            match_rs::Evaluation::new(evaluate_result, extra_types.as_ref())?
-        };
+        let evaluation = match_rs::Evaluation::new(evaluate_result, extra_types.as_ref())?;
         for (index, s) in strings.iter().enumerate() {
             match parser.parse_with_evaluation(s, case_sensitive, extra_types.as_ref(), &evaluation)
             {
@@ -161,7 +157,8 @@ fn parse_batch(
                     out.push(obj);
                 }
                 Ok(None) => out.push(py.None()),
-                Err(err) => out.push(evaluation.batch_error(py, index, s, err)?),
+                Err(err) if collect_errors => out.push(evaluation.batch_error(py, index, s, err)?),
+                Err(err) => return Err(evaluation.annotate(err, s, Some(0))),
             }
         }
         evaluation.result_list(py, out)
@@ -206,9 +203,13 @@ fn search(
     let parser = get_or_create_parser(pattern, extra_types_cloned)?;
     let search_string = &string[byte_start..byte_end];
 
-    if let Some(result) =
-        parser.search_pattern(search_string, case_sensitive, extra_types, evaluate_result)?
-    {
+    if let Some(result) = parser.search_pattern_at(
+        search_string,
+        case_sensitive,
+        extra_types,
+        evaluate_result,
+        pos,
+    )? {
         // Adjust byte spans to absolute offsets, then expose character indices to Python.
         Python::attach(|py| {
             if let Ok(parse_result) = result.bind(py).cast::<ParseResult>() {

@@ -97,18 +97,35 @@ impl RawValue {
 
 /// Convert RawMatchData to ParseResult Python object (optimized batch conversion)
 impl RawMatchData {
+    fn convert_field(
+        &self,
+        py: Python<'_>,
+        value: &RawValue,
+        key: impl ToString,
+    ) -> PyResult<Py<PyAny>> {
+        value.to_py_object(py).inspect_err(|err| {
+            // Only F still needs a fallible conversion after the raw scan.
+            if matches!(value, RawValue::Decimal(_)) {
+                let key = key.to_string();
+                let span = self.field_spans.occurrences(&key).first().copied();
+                crate::conversion_context::annotate_decimal(py, err, key, span);
+            }
+        })
+    }
+
     pub fn to_parse_result(&self, py: Python) -> PyResult<pyo3::Py<crate::result::ParseResult>> {
         use crate::result::ParseResult;
 
         let fixed: Vec<Py<PyAny>> = self
             .fixed
             .iter()
-            .map(|v| v.to_py_object(py))
+            .enumerate()
+            .map(|(index, v)| self.convert_field(py, v, index))
             .collect::<PyResult<_>>()?;
 
         let mut named: HashMap<String, Py<PyAny>> = HashMap::with_capacity(self.named.len());
         for (k, v) in &self.named {
-            named.insert(k.clone(), v.to_py_object(py)?);
+            named.insert(k.clone(), self.convert_field(py, v, k)?);
         }
 
         let parse_result =

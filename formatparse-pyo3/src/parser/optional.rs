@@ -2,7 +2,8 @@
 //! the same compiler as explicit alternatives.
 use super::matching::{LayoutMatch, RegexMatchContext};
 use super::FormatParser;
-use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome};
+use crate::match_rs::Evaluation;
+use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome, ConvertedScalar};
 use crate::types::conversion::{converter_key, validate_alignment_precision_for_capture};
 use formatparse_core::parser::pattern::{parse_field, parse_field_path};
 use lru::LruCache;
@@ -218,7 +219,22 @@ impl OptionalFields {
                 continue;
             }
             if let ConvertOutcome::Ok(scalar) = convert_builtin_scalar(spec, value) {
-                let converted = scalar.to_py_object(ctx.py)?;
+                let converted = match scalar.to_py_object(ctx.py) {
+                    Ok(value) => value,
+                    Err(err)
+                        if matches!(scalar, ConvertedScalar::Decimal(_))
+                            && crate::conversion_context::is_conversion_error(ctx.py, &err) =>
+                    {
+                        // A deferred match can still override F. Its chosen layout
+                        // will be checked again when the caller evaluates it.
+                        let Evaluation::Eager(state) = ctx.evaluation else {
+                            continue;
+                        };
+                        state.record(name.clone(), "F".to_owned(), Some((cap.start(), cap.end())));
+                        return Err(err);
+                    }
+                    Err(err) => return Err(err),
+                };
                 if let Some(previous) = seen.insert(name, converted.clone_ref(ctx.py)) {
                     if !super::matching::repeated_equal(
                         ctx.py,

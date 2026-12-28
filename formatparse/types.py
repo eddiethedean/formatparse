@@ -30,8 +30,36 @@ class ConverterProtocol(Protocol):
 ExtraTypes = Dict[str, ConverterProtocol]
 
 
+class _CaptureDetails:
+    path: Tuple[Union[str, int], ...]
+
+    def __post_init__(self) -> None:
+        if not self.path:
+            raise ValueError("A conversion error requires a non-empty capture path")
+
+    @property
+    def field(self) -> Union[str, int]:
+        """Return the innermost field name or positional index."""
+        return self.path[-1]
+
+
 @dataclass(frozen=True)
-class BatchConversionError:
+class ConversionContext(_CaptureDetails):
+    """The capture that failed conversion, available as ``exc.formatparse_context``.
+
+    ``path`` lists keys from the outermost capture to the failing field.
+    Each key is a name or a zero-based positional index. ``specifier`` is
+    the type or strftime format. ``span`` is a half-open pair of character
+    indices in the original input, or ``None`` when there is no exact range.
+    """
+
+    path: Tuple[Union[str, int], ...]
+    specifier: str
+    span: Optional[Tuple[int, int]]
+
+
+@dataclass(frozen=True)
+class BatchConversionError(_CaptureDetails):
     """The first failed conversion in a row of :func:`parse_batch`.
 
     ``index`` is the zero-based input index and ``cause`` is the original
@@ -46,15 +74,6 @@ class BatchConversionError:
     path: Tuple[Union[str, int], ...]
     specifier: str
     span: Optional[Tuple[int, int]]
-
-    def __post_init__(self) -> None:
-        if not self.path:
-            raise ValueError("A conversion error requires a non-empty capture path")
-
-    @property
-    def field(self) -> Union[str, int]:
-        """Return the innermost field name or positional index."""
-        return self.path[-1]
 
 
 class FieldConstraint(TypedDict, total=False):

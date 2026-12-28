@@ -162,6 +162,7 @@ impl FormatParser {
         };
         let evaluation = Evaluation::new(evaluate_result, converters)?;
         self.parse_compiled(string, case_sensitive, converters, &evaluation)
+            .map_err(|err| evaluation.annotate(err, string, Some(0)))
     }
 
     /// Get the list of named field names (returns normalized names for compatibility)
