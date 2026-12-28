@@ -350,7 +350,8 @@ def test_rejected_pair_does_not_hide_later_match(api, kind, deferred):
     assert raw.span == (5, 12)
     result = raw.evaluate_result() if deferred else raw
     assert result["x"] == 1
-    assert result.spans["x"] == (9, 12)
+    assert result.spans["x"] == (5, 8)
+    assert result.spans_for("x") == [(5, 8), (9, 12)]
 
 
 @pytest.mark.parametrize("api", ["findall", "findall_iter"])
@@ -584,7 +585,8 @@ def test_deferred_converter_retries_original_scan(api, kind):
     assert calls == []
     result = raw.evaluate_result()
     assert result.span == (4, 11)
-    assert result.spans["x"] == (8, 11)
+    assert result.spans["x"] == (4, 7)
+    assert result.spans_for("x") == [(4, 7), (8, 11)]
     assert result["x"] == "yes"
     assert raw.evaluate_result(extra_types={kind: str}) is None
     assert raw.evaluate_result()["x"] == "yes"
