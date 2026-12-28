@@ -40,19 +40,33 @@ pub(crate) fn locale_patterns(format: &str) -> PyResult<HashMap<char, String>> {
     directive_patterns(format, "cxX")
 }
 
-/// strptime cannot compile two groups for the same directive. Extract the
-/// last occurrence (as in the original fallback) and delegate all calendar,
-/// meridiem and offset handling to the same parser as an ordinary format.
-fn unique_directives(
-    datetime: &Bound<'_, PyAny>,
-    value: &str,
-    format_str: &str,
-) -> PyResult<(String, String)> {
+/// Use the same one-based month tables as strptime for split aliases.
+pub(crate) fn month_names() -> PyResult<HashMap<(char, String), usize>> {
+    Python::attach(|py| {
+        let locale = py.import("_strptime")?.getattr("LocaleTime")?.call0()?;
+        let mut names = HashMap::new();
+        for (code, attr) in [('b', "a_month"), ('B', "f_month")] {
+            let months: Vec<String> = locale.getattr(attr)?.extract()?;
+            for (number, name) in months.into_iter().enumerate().skip(1) {
+                names.insert((code, name), number);
+            }
+        }
+        Ok(names)
+    })
+}
+
+/// Split captures using strptime's directive boundaries. The permissive
+/// variant keeps the outer pattern's widths for structural-only matching.
+pub(crate) fn directive_regex(format_str: &str, bounded: bool) -> PyResult<(Regex, Vec<char>)> {
     // The outer regex already enforced the caller's case setting. Match
     // literals the same way as strptime when splitting accepted input.
-    let mut pattern = String::from("(?i)^");
+    let mut pattern = String::from(r"(?is)\A");
     // Greedy digit counts alone would split 930 as hour 93, minute 0.
-    let patterns = directive_patterns(format_str, "cxXHIMSmdjUWGVu")?;
+    let patterns = if bounded {
+        directive_patterns(format_str, "cxXHIMSmdjUWGVu")?
+    } else {
+        HashMap::new()
+    };
     let mut directives = Vec::new();
     let mut chars = format_str.chars();
     while let Some(ch) = chars.next() {
@@ -67,7 +81,7 @@ fn unique_directives(
         }
         directives.push(code);
         pattern.push('(');
-        if code == 'z' {
+        if bounded && code == 'z' {
             // The permissive outer pattern leaves validation to strptime.
             // Here an invalid seconds pair can instead belong to the next
             // directive. TimeRE's z pattern has additional capturing groups.
@@ -79,8 +93,20 @@ fn unique_directives(
         }
         pattern.push(')');
     }
-    pattern.push('$');
+    pattern.push_str(r"\z");
     let regex = Regex::new(&pattern).map_err(|e| regex_error(&e.to_string()))?;
+    Ok((regex, directives))
+}
+
+/// strptime cannot compile two groups for the same directive. Extract the
+/// last occurrence (as in the original fallback) and delegate all calendar,
+/// meridiem and offset handling to the same parser as an ordinary format.
+fn unique_directives(
+    datetime: &Bound<'_, PyAny>,
+    value: &str,
+    format_str: &str,
+) -> PyResult<(String, String)> {
+    let (regex, directives) = directive_regex(format_str, true)?;
     let captures = regex.captures(value).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err("Invalid repeated datetime format")
     })?;

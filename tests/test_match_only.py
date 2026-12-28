@@ -583,3 +583,58 @@ def test_nested_aliases_compare_isolated_child_captures():
     rows = ["abpx|ab!", "abpx|a!"]
     assert parser.match_mask(rows) == [True, False]
     assert parser.count_matches(" ".join(rows)) == 1
+
+
+@pytest.mark.parametrize("suffix", ["|o", ""])
+def test_optional_layout_rejected_before_child_conflict(suffix):
+    parser = fp.compile("{child:{a?}/{a[b]:d}}|{x:d}|{x:d}|{opt?}")
+    row = "z/1|1|2" + suffix
+    assert parser.parse(row) is None
+    assert parser.parse(row, evaluate_result=False) is None
+    assert not parser.is_match(row)
+    assert parser.match_mask([row]) == [False]
+    with pytest.raises(ValueError, match="conflicts"):
+        parser.is_match("z/1|1|1" + suffix)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "split, alias, first, second, expected",
+    [
+        ("{t:%Y}-{t:%j} {t:%H}", "%Y-%j%H", "2024-099 12", "2024-9912", True),
+        ("{t:%Y}-{t:%j} {t:%H}", "%Y-%j%H", "2024-099 12", "2024-9913", False),
+        ("{t:%Y}-{t:%m}/{t:%b}", "%Y-%b/%m", "2024-01/Feb", "2024-Feb/01", False),
+        ("{t:%Y}-{t:%m}/{t:%b}", "%Y-%b/%m", "2024-01/Feb", "2024-Jan/02", True),
+        ("{t:%Y}/{t:%y}", "%y/%Y", "2024/25", "25/2024", False),
+        ("{t:%Y}/{t:%y}", "%y/%Y", "2024/25", "24/2025", True),
+        ("{t:%Y}/{t:%y}", "%Y", "2024/69", "1969", True),
+        ("{t:%Y}/{t:%y}", "%Y", "2024/68", "2068", True),
+        ("{t:%H}/{t:%I %p}", "%I %p/%H", "09/02 PM", "02 PM/09", False),
+        ("{t:%H}/{t:%I %p}", "%I %p/%H", "09/02 PM", "09 AM/14", True),
+        ("{t:%I}:{t:%M} {t:%p}", "%I%M%p", "09:30 PM", "930pm", True),
+        ("{t:%I}:{t:%M} {t:%p}", "%I%M%p", "09:30 AM", "930pm", False),
+        ("{t:%I}:{t:%M} {t:%p}", "%H:%M", "12:30 AM", "00:30", True),
+        ("{t:%I}:{t:%M} {t:%p}", "%H:%M", "12:30 PM", "12:30", True),
+        ("{t:%H}:{t:%M}{t:%z}", "%H:%M%z", "09:30+0000", "09:30Z", True),
+        ("{t:%H}:{t:%M}{t:%z}", "%H:%M%z", "09:30-00:00", "09:30Z", True),
+        ("{t:%H}:{t:%M}{t:%z}", "%H:%M%z", "09:30+05:30", "09:30+0530", True),
+        ("{t:%H}:{t:%M}{t:%z}", "%H:%M%z", "09:30+05:30", "09:30-0530", False),
+        ("{t:%H}:{t:%M}{t:%z}", "%H:%M%z", "09:30+05:30:01.50", "09:30+053001.5", True),
+    ],
+)
+def test_split_datetime_component_equality(
+    reverse, split, alias, first, second, expected
+):
+    def pair(a, b):
+        return f"ID={b}|{a}!" if reverse else f"ID={a}|{b}!"
+
+    parser = fp.compile(pair(split, "{[t]:" + alias + "}"))
+    row = pair(first, second)
+    assert (parser.parse(row) is not None) is expected
+    assert parser.is_match(row) is expected
+    assert parser.match_mask([row]) == [expected]
+    assert (
+        parser.count_matches(row)
+        == len(list(parser.findall_iter(row)))
+        == int(expected)
+    )

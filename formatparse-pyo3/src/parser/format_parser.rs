@@ -35,7 +35,7 @@ pub(crate) struct CompiledFields {
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
     /// Only split dates into directives when comparing merged fields to aliases.
-    pub(super) date_parts: OnceLock<Vec<Option<super::match_only::DateParts>>>,
+    pub(super) date_parts: pyo3::sync::PyOnceLock<Vec<Option<super::match_only::DateParts>>>,
     pub repeated_fields: Vec<(usize, usize)>,
     /// Checks in capture order, so rejected candidates stop before later errors.
     pub(super) checks: Vec<FieldCheck>,
@@ -307,7 +307,7 @@ impl FormatParser {
                 repeated_fields,
                 checks,
                 value_indices: OnceLock::new(),
-                date_parts: OnceLock::new(),
+                date_parts: pyo3::sync::PyOnceLock::new(),
                 strftime_leader,
                 field_specs,
                 field_names,

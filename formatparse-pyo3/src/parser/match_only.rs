@@ -12,6 +12,7 @@ use fancy_regex::Captures;
 use formatparse_core::parser::pattern::field_specs_match_for_repeat;
 use formatparse_core::{FieldSpec, FieldType};
 use pyo3::PyResult;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -116,12 +117,11 @@ impl FormatParser {
         let fields = &self.fields;
         let capture = |i| fields.capture_text(captures, i, string, capture_remainder);
         if let Some(layouts) = optional {
-            if let Err(conflict) = layouts.check_dictionary_roots(fields, capture) {
-                if fields.rejects_optional_layout(capture, converters) {
-                    return Ok(false);
-                }
-                return Err(conflict);
+            // Reject the entire candidate before descending into any child.
+            if fields.rejects_optional_layout(capture, converters) {
+                return Ok(false);
             }
+            layouts.check_dictionary_roots(fields, capture)?;
         }
         for &check in &fields.checks {
             let (first, next) = match check {
@@ -191,7 +191,7 @@ impl FormatParser {
 }
 
 impl CompiledFields {
-    // Only needed on a conflicting layout. Mirror OptionalFields::accepts:
+    // Mirror OptionalFields::accepts for both full and shortened layouts:
     // alignment and repeated built-in scalar checks precede root errors,
     // whereas aliases, nested results and custom values are checked later.
     fn rejects_optional_layout<'a>(
@@ -374,57 +374,54 @@ pub(super) struct DateParts {
     regex: regex::Regex,
     compact: Option<regex::Regex>,
     codes: Vec<char>,
+    months: std::collections::HashMap<(char, String), usize>,
 }
 
 impl DateParts {
     fn new(format: &str) -> Option<Self> {
-        let mut pattern = String::from(r"(?is)\A");
-        let mut preferred = pattern.clone();
-        let mut codes = Vec::new();
-        let mut chars = format.chars();
-        while let Some(c) = chars.next() {
-            if c != '%' {
-                let literal = regex::escape(&c.to_string());
-                pattern.push_str(&literal);
-                preferred.push_str(&literal);
-                continue;
-            }
-            let code = chars.next()?;
-            if code == '%' {
-                pattern.push('%');
-                preferred.push('%');
-                continue;
-            }
-            codes.push(code);
-            let fragment = formatparse_core::strftime_to_regex(&format!("%{code}"));
-            // Prefer strptime's component boundaries for adjacent digits
-            // (229 = February 29). Fall back to the structural regex when
-            // the input is out of range: matching never validates a date.
-            let bounded = match code {
-                'm' => r"1[0-2]|0?[1-9]",
-                'd' => r"3[01]|[12][0-9]|0?[1-9]",
-                'H' => r"2[0-3]|[01]?[0-9]",
-                'I' => r"1[0-2]|0?[1-9]",
-                'M' => r"[0-5]?[0-9]",
-                'S' => r"6[01]|[0-5]?[0-9]",
-                _ => &fragment,
-            };
-            pattern.push_str(&format!("({fragment})"));
-            preferred.push_str(&format!("({bounded})"));
-        }
-        pattern.push_str(r"\z");
-        preferred.push_str(r"\z");
-        let compact = if preferred != pattern {
-            regex::Regex::new(&preferred).ok()
+        use crate::datetime::strftime::directive_regex;
+        let (regex, codes) = directive_regex(format, false).ok()?;
+        // A single directive has no ambiguous boundaries. For compact
+        // dates prefer the same split as parsing (e.g. 9912 = 99 + 12).
+        let compact = if codes.len() > 1 {
+            directive_regex(format, true).ok().map(|(re, _)| re)
         } else {
             None
         };
+        let months = if codes.contains(&'b') || codes.contains(&'B') {
+            crate::datetime::strftime::month_names().unwrap_or_default()
+        } else {
+            Default::default()
+        };
         Some(Self {
-            regex: regex::Regex::new(&pattern).ok()?,
+            regex,
             compact,
             codes,
+            months,
         })
     }
+}
+
+// Canonicalize only the offset spelling, without validating calendar values
+// or converting a local time to another time zone.
+fn offset_key(text: &str) -> String {
+    if text.eq_ignore_ascii_case("Z") {
+        return "+000000".to_owned();
+    }
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let mut offset = whole.replace(':', "");
+    if offset.len() == 5 {
+        offset.push_str("00");
+    }
+    let fraction = fraction.trim_end_matches('0');
+    if !fraction.is_empty() {
+        offset.push('.');
+        offset.push_str(fraction);
+    }
+    if offset == "-000000" {
+        offset.replace_range(..1, "+");
+    }
+    offset
 }
 
 fn dates_equal<'a, 'b>(
@@ -433,15 +430,19 @@ fn dates_equal<'a, 'b>(
 ) -> bool {
     fn components<'t>(
         (fields, index, capture): (&CompiledFields, usize, impl Fn(usize) -> Option<&'t str>),
-    ) -> Option<BTreeMap<char, &'t str>> {
-        let parts = fields.date_parts.get_or_init(|| {
-            fields
-                .field_specs
-                .iter()
-                .map(|spec| spec.strftime_format.as_deref().and_then(DateParts::new))
-                .collect()
+    ) -> Option<BTreeMap<char, Cow<'t, str>>> {
+        let parts = pyo3::Python::attach(|py| {
+            fields.date_parts.get_or_init(py, || {
+                fields
+                    .field_specs
+                    .iter()
+                    .map(|spec| spec.strftime_format.as_deref().and_then(DateParts::new))
+                    .collect()
+            })
         });
         let leader = fields.strftime_leader[index];
+        let mut hour = None;
+        let mut pm = false;
         let mut result = BTreeMap::new();
         for (i, part) in parts.iter().enumerate() {
             if i != index && (leader.is_none() || fields.strftime_leader[i] != leader) {
@@ -456,13 +457,43 @@ fn dates_equal<'a, 'b>(
                 .or_else(|| part.regex.captures(text))?;
             for (n, &code) in part.codes.iter().enumerate() {
                 let text = groups.get(n + 1)?.as_str();
-                let value = match code {
-                    'm' | 'd' | 'H' | 'I' | 'M' | 'S' | 'j' | 'V' => text.trim_start_matches('0'),
-                    'f' => text.trim_end_matches('0'),
-                    _ => text,
-                };
-                result.insert(code, value);
+                // Apply directives in input order. Alternative spellings
+                // of the same component overwrite one another, as in strptime.
+                match code {
+                    'y' => {
+                        let year = text.parse::<u16>().ok()?;
+                        let century = if year <= 68 { 2000 } else { 1900 };
+                        result.insert('Y', Cow::Owned((century + year).to_string()));
+                    }
+                    'H' | 'I' => hour = Some((code, text)),
+                    'p' => pm = text.eq_ignore_ascii_case("pm"),
+                    'z' => {
+                        result.insert(code, Cow::Owned(offset_key(text)));
+                    }
+                    'b' | 'B' => {
+                        let key = (code, text.to_ascii_lowercase());
+                        let value = part.months.get(&key).map(usize::to_string).unwrap_or(key.1);
+                        result.insert('m', Cow::Owned(value));
+                    }
+                    _ => {
+                        let value = match code {
+                            'm' | 'd' | 'M' | 'S' | 'j' | 'V' => text.trim_start_matches('0'),
+                            'f' => text.trim_end_matches('0'),
+                            _ => text,
+                        };
+                        result.insert(code, Cow::Borrowed(value));
+                    }
+                }
             }
+        }
+        // %p can precede or follow %I. It has no effect if %H wins.
+        if let Some((code, text)) = hour {
+            let value = match (code, text.parse::<u8>()) {
+                ('I', Ok(h @ 1..=12)) => Cow::Owned((h % 12 + if pm { 12 } else { 0 }).to_string()),
+                ('H', Ok(h)) => Cow::Owned(h.to_string()),
+                _ => Cow::Borrowed(text),
+            };
+            result.insert('H', value);
         }
         Some(result)
     }

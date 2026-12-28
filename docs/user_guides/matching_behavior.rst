@@ -51,9 +51,13 @@ These methods check them immediately. Built-in scalar fields use their
 normal equality rules where possible, so ``01|1`` matches ``{x:d}|{x:d}``.
 Bracket aliases such as ``row[item]`` and ``[row][item]`` refer to the same
 dictionary key. Decimal aliases compare against the exact value of an
-integer or float. Split dates compare the captured date components without
-validating the calendar date. Empty optional fields are omitted from nested
-comparisons, while required empty strings count as values.
+integer or float. Empty optional fields are omitted from nested comparisons,
+while required empty strings count as values.
+
+Split dates compare the captured components without validating the calendar
+date. When directives such as ``%Y`` and ``%y`` specify the same component,
+the last one takes precedence. Matching treats ``PM`` and ``pm`` alike and
+recognizes equivalent UTC offsets such as ``Z``, ``+0000``, and ``+00:00``.
 
 As in ``parse``, field order matters when paths overlap. A field such as
 ``a[b]`` can replace a scalar ``a`` with a dictionary. A later scalar
