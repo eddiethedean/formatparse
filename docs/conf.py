@@ -55,6 +55,7 @@ _FORMATPARSE_EXPORTS = (
     "FormatParser",
     "FindallIter",
     "FixedTzOffset",
+    "OptionalFieldLimitError",
     "PatternParseMismatch",
     "Results",
 )
@@ -73,12 +74,15 @@ except ImportError:
             "FormatParser",
             "FindallIter",
             "FixedTzOffset",
+            "OptionalFieldLimitError",
             "PatternParseMismatch",
             "Results",
         ):
             bases: tuple[type, ...]
             if _name == "PatternParseMismatch":
                 bases = (ValueError,)
+            elif _name == "OptionalFieldLimitError":
+                bases = (RuntimeError,)
             elif _name == "FixedTzOffset":
                 bases = (tzinfo,)
             else:

@@ -1,10 +1,35 @@
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
+use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PySlice, PyString, PyTuple};
+use pyo3::types::{PyDict, PyInt, PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+pub(crate) type ChildCaptures = HashMap<String, Py<ParseResult>>;
+
+fn positional_index(key: &Bound<'_, PyAny>) -> PyResult<Option<isize>> {
+    if key.is_exact_instance_of::<PyString>() {
+        return Ok(None);
+    }
+    // Resolve __index__ once before narrowing its result. An OverflowError
+    // raised inside __index__ must not be mistaken for an oversized result.
+    let py = key.py();
+    let index = if key.is_instance_of::<PyInt>() {
+        key.extract::<isize>()
+    } else {
+        match py.import("operator")?.call_method1("index", (key,)) {
+            Ok(index) => index.extract::<isize>(),
+            Err(err) if err.is_instance_of::<PyTypeError>(py) => return Ok(None),
+            Err(err) => return Err(err),
+        }
+    };
+    index
+        .map(Some)
+        .map_err(|_| PyIndexError::new_err("Index out of range"))
+}
 
 #[pyclass(from_py_object)]
 pub struct ParseResult {
@@ -13,6 +38,7 @@ pub struct ParseResult {
     pub named: HashMap<String, Py<PyAny>>,
     pub span: (usize, usize),
     pub field_spans: HashMap<String, (usize, usize)>, // Maps field index/name to (start, end)
+    children: Option<Arc<ChildCaptures>>,
 }
 
 impl Clone for ParseResult {
@@ -26,6 +52,7 @@ impl Clone for ParseResult {
                 .collect(),
             span: self.span,
             field_spans: self.field_spans.clone(),
+            children: self.children.clone(),
         })
     }
 }
@@ -54,6 +81,7 @@ impl ParseResult {
             named,
             span,
             field_spans: HashMap::new(),
+            children: None,
         }
     }
 
@@ -68,7 +96,107 @@ impl ParseResult {
             named,
             span,
             field_spans,
+            children: None,
         }
+    }
+
+    pub(crate) fn with_children(mut self, children: ChildCaptures) -> Self {
+        if !children.is_empty() {
+            self.children = Some(Arc::new(children));
+        }
+        self
+    }
+
+    /// Repeated captures can produce separate child results with equal values
+    /// but different spellings and spans. Compare only the converted contents.
+    pub(crate) fn capture_values_equal(
+        py: Python<'_>,
+        left: &Py<PyAny>,
+        right: &Py<PyAny>,
+    ) -> PyResult<bool> {
+        let (left, right) = (left.bind(py), right.bind(py));
+        if !left.is_instance_of::<Self>() || !right.is_instance_of::<Self>() {
+            return left.eq(right);
+        }
+        // Child results can appear below bracket dictionaries. Walk these
+        // containers iteratively, including any shared or cyclic custom values.
+        let mut pending = vec![(left.clone(), right.clone())];
+        let mut seen = HashSet::new();
+        while let Some((x, y)) = pending.pop() {
+            if let (Ok(a), Ok(b)) = (x.cast::<Self>(), y.cast::<Self>()) {
+                if !seen.insert((x.as_ptr(), y.as_ptr())) {
+                    continue;
+                }
+                let (a, b) = (a.borrow(), b.borrow());
+                if a.fixed.len() != b.fixed.len() || a.named.len() != b.named.len() {
+                    return Ok(false);
+                }
+                for (v, w) in a.fixed.iter().zip(&b.fixed) {
+                    pending.push((v.bind(py).clone(), w.bind(py).clone()));
+                }
+                for (name, v) in &a.named {
+                    let Some(w) = b.named.get(name) else {
+                        return Ok(false);
+                    };
+                    pending.push((v.bind(py).clone(), w.bind(py).clone()));
+                }
+            } else if let (Ok(a), Ok(b)) = (x.cast_exact::<PyDict>(), y.cast_exact::<PyDict>()) {
+                if !seen.insert((x.as_ptr(), y.as_ptr())) {
+                    continue;
+                }
+                if a.len() != b.len() {
+                    return Ok(false);
+                }
+                for (key, v) in a.iter() {
+                    let Some(w) = b.get_item(key)? else {
+                        return Ok(false);
+                    };
+                    pending.push((v, w));
+                }
+            } else if !x.eq(&y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// All spans have already been normalized to Python character indices.
+    fn collect_path_spans(
+        &self,
+        output: &Bound<'_, PyDict>,
+        path: &mut Vec<Py<PyAny>>,
+        offset: usize,
+    ) -> PyResult<()> {
+        let py = output.py();
+        // A merged datetime may start before an alias but finish after it.
+        // Visit spans in order of their final fragment so the last capture wins.
+        let mut spans: Vec<_> = self.field_spans.iter().collect();
+        spans.sort_unstable_by_key(|&(key, &(start, end))| (end, start, key));
+        for (key, &(start, end)) in spans {
+            let depth = path.len();
+            if let Ok(index) = key.parse::<usize>() {
+                path.push(index.into_py_any(py)?);
+            } else {
+                for segment in crate::parser::parse_field_path(key) {
+                    path.push(segment.into_py_any(py)?);
+                }
+            }
+            output.set_item(
+                PyTuple::new(py, path.iter())?,
+                (offset + start, offset + end),
+            )?;
+            if let Some(child) = self
+                .children
+                .as_ref()
+                .and_then(|children| children.get(key))
+            {
+                child
+                    .borrow(py)
+                    .collect_path_spans(output, path, offset + start)?;
+            }
+            path.truncate(depth);
+        }
+        Ok(())
     }
 
     pub fn with_offset(mut self, offset: usize) -> Self {
@@ -93,6 +221,15 @@ impl ParseResult {
         cursor: &mut ByteCharIndexCursor,
     ) {
         spans_as_char_indices_with_cursor(haystack, &mut self.span, &mut self.field_spans, cursor);
+    }
+
+    fn fixed_at(&self, index: isize) -> Option<&Py<PyAny>> {
+        let position = if index < 0 {
+            self.fixed.len().checked_add_signed(index)?
+        } else {
+            index as usize
+        };
+        self.fixed.get(position)
     }
 
     /// Rich but bounded string for `__repr__` / `__str__` (sorted `named` keys for stability).
@@ -268,13 +405,10 @@ impl ParseResult {
 
                 let tuple = PyTuple::new(py, result)?;
                 Ok(tuple.into())
-            } else if let Ok(idx) = key.extract::<usize>() {
-                self.fixed
-                    .get(idx)
+            } else if let Some(idx) = positional_index(key)? {
+                self.fixed_at(idx)
                     .map(|obj| obj.clone_ref(py))
-                    .ok_or_else(|| {
-                        PyErr::new::<pyo3::exceptions::PyIndexError, _>("Index out of range")
-                    })
+                    .ok_or_else(|| PyIndexError::new_err("Index out of range"))
             } else if let Ok(name) = key.extract::<String>() {
                 self.named
                     .get(&name)
@@ -286,23 +420,29 @@ impl ParseResult {
                         ))
                     })
             } else {
-                Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
-                    "Key must be int, str, or slice",
-                ))
+                Err(PyTypeError::new_err("Key must be int, str, or slice"))
             }
         })
     }
 
     fn __contains__(&self, key: &Bound<'_, PyAny>) -> PyResult<bool> {
         Python::attach(|_py| {
-            if let Ok(idx) = key.extract::<usize>() {
-                Ok(idx < self.fixed.len())
+            if let Ok(Some(idx)) = positional_index(key) {
+                Ok(self.fixed_at(idx).is_some())
             } else if let Ok(name) = key.extract::<String>() {
                 Ok(self.named.contains_key(&name))
             } else {
                 Ok(false)
             }
         })
+    }
+
+    #[getter]
+    /// Map capture paths to half-open character spans in this result's input.
+    fn path_spans<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let output = PyDict::new(py);
+        self.collect_path_spans(&output, &mut Vec::new(), 0)?;
+        Ok(output)
     }
 
     #[getter]

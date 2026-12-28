@@ -2,20 +2,17 @@ use crate::parser::raw_match::{RawMatchData, RawValue};
 use fancy_regex::Captures;
 use formatparse_core::FieldType;
 
-use super::capture::extract_capture;
-use super::FieldCaptureSlices;
+use crate::parser::format_parser::CompiledFields;
 
 pub fn match_with_captures_raw(
     captures: &Captures<'_, str>,
     _string: &str,
     _match_start: usize,
-    fields: &FieldCaptureSlices<'_>,
+    fields: &CompiledFields,
 ) -> Result<Option<RawMatchData>, String> {
-    let field_specs = fields.field_specs;
-    let field_names = fields.field_names;
-    let normalized_names = fields.normalized_names;
-    let custom_type_groups = fields.custom_type_groups;
-    let has_nested_dict_fields = fields.has_nested_dict_fields;
+    let field_specs = &fields.field_specs;
+    let field_names = &fields.field_names;
+    let has_nested_dict_fields = &fields.has_nested_dict_fields;
 
     let full_match = captures
         .get(0)
@@ -27,19 +24,12 @@ pub fn match_with_captures_raw(
     let mut raw_data = RawMatchData::with_capacity(field_count);
     raw_data.span = (start, end);
 
-    let mut group_offset = 0;
-
     for (i, spec) in field_specs.iter().enumerate() {
-        let pattern_groups = custom_type_groups.get(i).copied().unwrap_or(0);
-
         if matches!(spec.field_type, FieldType::Nested) {
             return Err("Nested format fields require Python conversion".to_string());
         }
 
-        // Capture group 0 is the full match, so field capture indices start at 1.
-        let cap = extract_capture(captures, i, normalized_names, spec, i + 1, group_offset);
-
-        if let Some(cap) = cap {
+        if let Some(cap) = fields.capture(captures, i) {
             let value_str = cap.as_str();
             let field_start = cap.start();
             let field_end = cap.end();
@@ -72,6 +62,9 @@ pub fn match_with_captures_raw(
                             .field_spans
                             .insert(original_name.clone(), (field_start, field_end));
                     } else {
+                        raw_data
+                            .field_spans
+                            .insert(raw_data.fixed.len().to_string(), (field_start, field_end));
                         raw_data.fixed.push(raw_value);
                     }
                 }
@@ -80,13 +73,6 @@ pub fn match_with_captures_raw(
                     return Err("Type requires Python conversion".to_string());
                 }
             }
-        }
-
-        if spec.has_alignment_capture() {
-            group_offset += 1;
-        }
-        if pattern_groups > 0 {
-            group_offset += pattern_groups;
         }
     }
 

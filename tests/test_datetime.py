@@ -1,6 +1,8 @@
 """Comprehensive tests for datetime parsing formats"""
 
-from datetime import date, datetime, time, timedelta
+import copy
+import pickle
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
@@ -97,6 +99,41 @@ def test_rfc2822_with_colon_timezone():
     assert result is not None
     dt = result.named["dt"]
     assert dt.tzinfo is not None
+
+
+@pytest.mark.parametrize(
+    ("value", "offset"),
+    [
+        ("25 Dec 2023 10:30:00 +00:00", timedelta(0)),
+        ("25 Dec 2023 10:30:00 +05:30", timedelta(hours=5, minutes=30)),
+        ("25 Dec 2023 10:30:00 -05:00", timedelta(hours=-5)),
+        ("25 Dec 2023 10:30:00 +23:59", timedelta(hours=23, minutes=59)),
+        ("Mon, 25 Dec 2023 10:30:00 -2359", -timedelta(hours=23, minutes=59)),
+        ("Mon, 25 Dec 2023 10:30:00 +00:00", timedelta(0)),
+        ("25 Dec 2023 10:30:00 +0000", timedelta(0)),
+    ],
+)
+def test_rfc2822_colon_offset_without_weekday(value, offset):
+    """RFC 2822 colon offsets parse with or without a weekday (#220)."""
+    result = parse("{dt:te}", value)
+    assert result is not None
+    dt = result.named["dt"]
+    assert dt.utcoffset() == offset
+    assert dt == datetime(2023, 12, 25, 10, 30, tzinfo=timezone(offset))
+
+
+@pytest.mark.parametrize("weekday", ["", "Mon, "])
+@pytest.mark.parametrize("offset", ["+05:99", "-00:60", "+24:00", "-2400", "+0060"])
+def test_rfc2822_invalid_offset(weekday, offset):
+    """Reject invalid components before computing the total offset in minutes."""
+    value = f"{weekday}25 Dec 2023 10:30:00 {offset}"
+    with pytest.raises(ValueError, match="Invalid timezone offset"):
+        parse("{dt:te}", value)
+
+    match = parse("{dt:te}", value, evaluate_result=False)
+    assert match is not None
+    with pytest.raises(ValueError, match="Invalid timezone offset"):
+        match.evaluate_result()
 
 
 def test_rfc2822_no_timezone():
@@ -846,6 +883,23 @@ def test_fixed_tz_offset():
     dt = result.named["dt"]
     assert dt.tzinfo is not None
     assert isinstance(dt.tzinfo, FixedTzOffset)
+
+
+@pytest.mark.parametrize("offset", ["+05:30", "-03:30"])
+def test_fixed_tz_offset_round_trip(offset):
+    """Both the parsed timestamp and its offset survive pickling and copying."""
+    result = parse("{dt:ti}", f"2024-01-15T10:30:00{offset}")
+    assert result is not None
+    dt = result.named["dt"]
+    assert isinstance(dt.tzinfo, FixedTzOffset)
+    for restored in (pickle.loads(pickle.dumps(dt)), copy.deepcopy(dt)):
+        assert restored.isoformat() == dt.isoformat()
+        assert restored.tzname() == dt.tzname()
+
+    zone = FixedTzOffset(int(dt.utcoffset().total_seconds() // 60), "Local")
+    for restored in (pickle.loads(pickle.dumps(zone)), copy.deepcopy(zone)):
+        assert restored.utcoffset(None) == zone.utcoffset(None)
+        assert restored.tzname(None) == "Local"
 
 
 def test_fixed_tz_offset_utc():
