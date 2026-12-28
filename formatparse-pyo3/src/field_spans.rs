@@ -10,6 +10,11 @@ enum Captures {
     Repeated { spans: Vec<Span>, joined: bool },
 }
 
+pub(crate) enum Occurrence {
+    First,
+    Last,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FieldSpans(HashMap<String, Captures>);
 
@@ -44,10 +49,9 @@ impl FieldSpans {
         }
     }
 
-    /// Preserve the existing single-span views: the last capture, or the
-    /// full range from first to last for a split datetime.
-    pub(crate) fn primary(&self) -> impl Iterator<Item = (&String, Span)> {
-        self.0.iter().map(|(name, captures)| {
+    /// Split datetimes always cover the full range of their fragments.
+    pub(crate) fn primary(&self, occurrence: Occurrence) -> impl Iterator<Item = (&String, Span)> {
+        self.0.iter().map(move |(name, captures)| {
             let span = match captures {
                 Captures::Single(span) => *span,
                 Captures::Repeated { spans, joined } => {
@@ -55,7 +59,10 @@ impl FieldSpans {
                     if *joined {
                         (spans[0].0, last.1)
                     } else {
-                        last
+                        match occurrence {
+                            Occurrence::First => spans[0],
+                            Occurrence::Last => last,
+                        }
                     }
                 }
             };

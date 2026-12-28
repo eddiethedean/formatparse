@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ParseResult.spans` and `field_spans` now report the first occurrence of a repeated field name, matching `parse` (#234). `spans_for` still returns all occurrences.
+- Reject malformed dictionary field names such as `{a[]}` and `{a[b]c}` at compile time to prevent silent changes to result keys (#223).
 - Uppercase `:F` now returns `decimal.Decimal` directly from the input, preserving significant digits and trailing zeros. Use `:f` for a Python `float`. Both types accept signed `nan` and `inf`.
 - Time-only `%z` fields retain the UTC offset and fractional seconds (#171). Built-in date and time parsers reject out-of-range offset components before constructing a timezone (#182).
 - Deferred matches retain the converters supplied when matching. Passing `extra_types` to `evaluate_result()` overrides only those keys for that evaluation.
@@ -21,10 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ParseResult.spans_for(name)` returns all character spans of a repeated named field in capture order (#242).
-
-### Fixed
-
-- Reject malformed dictionary field names such as `{a[]}` and `{a[b]c}` at compile time to prevent silent changes to result keys (#223).
 
 ## [0.9.0] - 2026-12-28
 

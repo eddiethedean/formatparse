@@ -40,14 +40,17 @@ For example, the same integer can have different spellings in the input:
    >>> result = formatparse.search("[{x:d}|{x:d}|{x:d}]", text)
    >>> result.named
    {'x': 42}
+   >>> result.spans["x"]
+   (2, 5)
    >>> result.spans_for("x")
    [(2, 5), (6, 8), (9, 13)]
    >>> [text[start:end] for start, end in result.spans_for("x")]
    ['042', '42', '0042']
 
-``field_spans`` still reports one span per name. For a date assembled from
-several directives, that span covers the whole date and ``spans_for`` returns
-the individual fragments.
+For a repeated name, ``spans`` and ``field_spans`` report the first occurrence.
+For a date assembled from several directives, that span covers the whole
+date and ``spans_for`` returns the individual fragments. The separate
+``path_spans`` mapping keeps the last capture for a shared tuple path.
 
 FormatParser
 ------------

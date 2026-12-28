@@ -207,7 +207,8 @@ def test_repeated_mismatch_skips_converter_before_fallback(deferred, tail):
         assert calls == []
         result = result.evaluate_result(extra_types=types)
     assert result.named == {"word": "Hello", "x": "a:b"}
-    assert result.spans["x"] == (10, 13)
+    assert result.spans["x"] == (6, 9)
+    assert result.spans_for("x") == [(6, 9), (10, 13)]
     assert calls == ["Hello"]
 
 
@@ -299,7 +300,8 @@ def test_deferred_repeated_converter_retries_shorter_layout(field):
     result = raw.evaluate_result(extra_types=types)
     assert "prefix" not in result.named
     assert result.named == eager.named
-    assert result.spans == eager.spans == {field: (7, 10)}
+    assert result.spans == eager.spans == {field: (3, 6)}
+    assert result.spans_for(field) == [(3, 6), (7, 10)]
     assert raw.evaluate_result().named == eager.named
     assert parser.parse("ID=a:b|c", evaluate_result=False).evaluate_result() is None
 
@@ -381,7 +383,8 @@ def test_repeated_custom_override_uses_original_regex_for_untried_layout():
     result = raw.evaluate_result(extra_types={"Token": lower})
     assert result.named == {"x": "é:b"}
     assert result.fixed == ("tail",)
-    assert result.spans == {"x": (4, 7), 0: (8, 12)}
+    assert result.spans == {"x": (0, 3), 0: (8, 12)}
+    assert result.spans_for("x") == [(0, 3), (4, 7)]
     assert raw.evaluate_result() is None
     assert parser.parse("é:b|é:b|tail").named == {"x": "é:b"}
 
@@ -431,4 +434,5 @@ def test_deferred_match_freezes_custom_regex_across_eviction():
     word.pattern = r"\d+"
     result = raw.evaluate_result()
     assert result.named == {"x": "a", "code": "ab", "rest": "cd|ef"}
-    assert result.spans == {"x": (2, 3), "code": (4, 6), "rest": (7, 12)}
+    assert result.spans == {"x": (0, 1), "code": (4, 6), "rest": (7, 12)}
+    assert result.spans_for("x") == [(0, 1), (2, 3)]
