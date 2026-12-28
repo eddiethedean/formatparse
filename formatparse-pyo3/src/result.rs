@@ -21,7 +21,12 @@ pub(crate) fn append_capture_path(
     if let Ok(index) = key.parse::<usize>() {
         path.push(index.into_py_any(py)?);
     } else {
-        for segment in crate::parser::parse_field_path(key) {
+        let segments = crate::parser::parse_field_path(key);
+        // A bracket-only name such as "[]" still identifies a capture.
+        if segments.is_empty() {
+            path.push(key.into_py_any(py)?);
+        }
+        for segment in segments {
             path.push(segment.into_py_any(py)?);
         }
     }

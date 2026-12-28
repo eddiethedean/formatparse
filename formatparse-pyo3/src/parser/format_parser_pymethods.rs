@@ -1,4 +1,5 @@
 use crate::error;
+use crate::match_rs::Evaluation;
 use crate::parser::findall_iter::FindallIter;
 use crate::parser::format_parser::FormatParser;
 use crate::pattern_cache::get_or_create_normalized_parser;
@@ -35,32 +36,35 @@ pub(crate) fn merge_call_extra_types(
     Ok(Some(merged))
 }
 
-/// Parse an already-normalized pattern using the caller's actual converters,
-/// even if the cached regex was compiled with equivalent converter metadata.
-fn parse_with_converters(
-    pattern: &str,
-    string: &str,
-    case_sensitive: bool,
-    stored: &Option<HashMap<String, Py<PyAny>>>,
-    extra_types: Option<HashMap<String, Py<PyAny>>>,
-    evaluate_result: bool,
-) -> PyResult<Option<Py<PyAny>>> {
-    let merged_extra_types = Python::attach(|py| merge_call_extra_types(py, stored, extra_types))?;
-    let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {
-        let cache_et = merged_extra_types.as_ref().map(|m| {
-            m.iter()
-                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                .collect()
-        });
-        get_or_create_normalized_parser(pattern, cache_et)
-    })?;
-    let result = parser.parse_internal(
-        string,
-        case_sensitive,
-        merged_extra_types.as_ref(),
-        evaluate_result,
-    )?;
-    crate::result::normalize_optional_python_result_spans(result, string)
+impl FormatParser {
+    /// Both compiled calls and composed captures use the child's own converters
+    /// and refresh cached regexes when converter metadata or LC_TIME can change.
+    pub(crate) fn parse_compiled(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        converters: Option<&HashMap<String, Py<PyAny>>>,
+        evaluation: &Evaluation,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let cached;
+        let parser =
+            if converters.is_some() || crate::pattern_cache::uses_time_locale(&self.pattern) {
+                let cache_types = Python::attach(|py| {
+                    converters.map(|m| {
+                        m.iter()
+                            .map(|(k, v)| (k.clone(), v.clone_ref(py)))
+                            .collect()
+                    })
+                });
+                cached = get_or_create_normalized_parser(&self.pattern, cache_types)?;
+                cached.as_ref()
+            } else {
+                self
+            };
+        let result =
+            parser.parse_with_evaluation(string, case_sensitive, converters, evaluation)?;
+        crate::result::normalize_optional_python_result_spans(result, string)
+    }
 }
 
 fn field_type_validation_tag(spec: &FieldSpec) -> String {
@@ -147,24 +151,17 @@ impl FormatParser {
             return Err(PyValueError::new_err("Input string contains null byte"));
         }
 
-        // Locale composites must resolve against the current LC_TIME, just
-        // as they do for search and streaming matches.
-        if self.stored_extra_types.is_none()
-            && extra_types.is_none()
-            && !crate::pattern_cache::uses_time_locale(&self.pattern)
-        {
-            let result = self.parse_internal(string, case_sensitive, None, evaluate_result)?;
-            return crate::result::normalize_optional_python_result_spans(result, string);
-        }
-
-        parse_with_converters(
-            &self.pattern,
-            string,
-            case_sensitive,
-            &self.stored_extra_types,
-            extra_types,
-            evaluate_result,
-        )
+        let merged;
+        let converters = if extra_types.is_some() {
+            merged = Python::attach(|py| {
+                merge_call_extra_types(py, &self.stored_extra_types, extra_types)
+            })?;
+            merged.as_ref()
+        } else {
+            self.stored_extra_types.as_ref()
+        };
+        let evaluation = Evaluation::new(evaluate_result, converters)?;
+        self.parse_compiled(string, case_sensitive, converters, &evaluation)
     }
 
     /// Get the list of named field names (returns normalized names for compatibility)

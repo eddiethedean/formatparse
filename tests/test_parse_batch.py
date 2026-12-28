@@ -1,5 +1,7 @@
 """Tests for parse_batch (issue #14)."""
 
+from typing import get_type_hints
+
 import pytest
 
 import formatparse as fp
@@ -201,7 +203,8 @@ def test_collect_errors_propagates_interrupts_and_resource_errors(exc):
         parse_batch("{:Fail}", ["x"], {"Fail": fail}, collect_errors=True)
 
 
-def test_collect_errors_propagates_comparison_failures():
+@pytest.mark.parametrize("composed", [False, True])
+def test_collect_errors_propagates_comparison_failures(composed):
     class Broken:
         def __eq__(self, other):
             raise ValueError("comparison failed")
@@ -210,5 +213,107 @@ def test_collect_errors_propagates_comparison_failures():
     def convert(value):
         return Broken()
 
+    pattern = "{x:V}/{x:V}"
+    types: fp.ExtraTypes = {"V": convert}
+    if composed:
+        child = fp.compile(pattern, types)
+        pattern = "{outer:Child}"
+        types = {"Child": fp.composed_type(child)}
     with pytest.raises(ValueError, match="comparison failed"):
-        parse_batch("{x:V}/{x:V}", ["x/y"], {"V": convert}, collect_errors=True)
+        parse_batch(pattern, ["x/y"], types, collect_errors=True)
+
+
+def test_collect_errors_composed_child_context():
+    child = fp.composed_type(fp.compile("{name:w} {day:ti}"))
+    rows = ["🚀 foo 2024-02-31", "oops", "🚀 foo 2024-01-01"]
+    error, miss, result = parse_batch(
+        "🚀 {outer:Child}", rows, {"Child": child}, collect_errors=True
+    )
+    assert isinstance(error, fp.BatchConversionError)
+    assert isinstance(error.cause, ValueError)
+    assert (error.index, error.field, error.specifier) == (0, "day", "ti")
+    assert error.path == ("outer", "day")
+    assert error.span == (6, 16)
+    assert miss is None
+    assert result.path_spans[error.path] == error.span
+    assert result["outer"]["day"].day == 1
+
+
+def test_collect_errors_composed_uses_child_converters_once():
+    calls = []
+    cause = LookupError("bad code")
+
+    @with_pattern(r"\d+")
+    def code(value):
+        calls.append(value)
+        if value == "0":
+            raise cause
+        return int(value)
+
+    child = fp.composed_type(fp.compile("猫{:Code}", {"Code": code}))
+    wrapper = fp.composed_type(fp.compile("é{item[code]:Child}", {"Child": child}))
+    error, result = parse_batch(
+        "🚀{outer:Wrapper}",
+        ["🚀é猫0", "🚀é猫1"],
+        {"Wrapper": wrapper},
+        collect_errors=True,
+    )
+    assert calls == ["0", "1"]
+    assert isinstance(error, fp.BatchConversionError)
+    assert error.cause is cause
+    assert error.path == ("outer", "item", "code", 0)
+    assert (error.field, error.specifier, error.span) == (0, "Code", (3, 4))
+    assert result["outer"]["item"]["code"][0] == 1
+
+
+def test_collect_errors_composed_cycle_is_a_batch_failure():
+    converter = fp.composed_type(fp.compile("{x:w}"))
+    converter._parser = fp.compile("{x:Child}", {"Child": converter})
+    try:
+        with pytest.raises(RecursionError):
+            parse_batch(
+                "{outer:Child}", ["foo"], {"Child": converter}, collect_errors=True
+            )
+    finally:
+        converter._parser = fp.compile("{x:w}")
+
+
+def test_collect_errors_composed_override_stays_a_custom_converter():
+    class Override(fp.ComposedType):
+        def __call__(self, text):
+            raise LookupError("custom failure")
+
+    converter = Override(fp.compile("{day:ti}"))
+    (error,) = parse_batch(
+        "{outer:Child}", ["2024-02-31"], {"Child": converter}, collect_errors=True
+    )
+    assert isinstance(error, fp.BatchConversionError)
+    assert isinstance(error.cause, LookupError)
+    assert error.path == ("outer",)
+
+
+def test_collect_errors_composed_mismatch_keeps_converter_exception():
+    types: fp.ExtraTypes = {"Child": fp.composed_type(fp.compile("{x}/{x}"))}
+    with pytest.raises(ValueError) as raised:
+        parse_batch("{outer:Child}", ["a/b"], types)
+    (error,) = parse_batch("{outer:Child}", ["a/b"], types, collect_errors=True)
+    assert isinstance(error, fp.BatchConversionError)
+    assert error.path == ("outer",)
+    assert isinstance(error.cause, ValueError)
+    assert error.cause.args == raised.value.args
+
+
+@pytest.mark.parametrize(
+    "pattern, path", [("{[]:ti}", ("[]",)), ("{outer:{[]:ti}}", ("outer", "[]"))]
+)
+def test_collect_errors_empty_brackets_keep_field_name(pattern, path):
+    (error,) = parse_batch(pattern, ["2024-02-31"], collect_errors=True)
+    assert isinstance(error, fp.BatchConversionError)
+    assert error.field == "[]"
+    assert error.path == path
+
+
+def test_batch_type_hints_resolve_on_supported_python_versions():
+    assert "return" in get_type_hints(parse_batch)
+    assert "path" in get_type_hints(fp.BatchConversionError)
+    assert "return" in get_type_hints(fp.BatchConversionError.field.fget)

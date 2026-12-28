@@ -291,7 +291,7 @@ _BatchOutcomes = List[Union[ParseResult, BatchConversionError, None]]
 def parse_batch(
     pattern: str,
     strings: Sequence[str],
-    extra_types: ExtraTypes | None = None,
+    extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
@@ -303,7 +303,7 @@ def parse_batch(
 def parse_batch(
     pattern: str,
     strings: Sequence[str],
-    extra_types: ExtraTypes | None = None,
+    extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
@@ -315,23 +315,23 @@ def parse_batch(
 def parse_batch(
     pattern: str,
     strings: Sequence[str],
-    extra_types: ExtraTypes | None = None,
+    extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
     collect_errors: bool,
-) -> _BatchResults | _BatchOutcomes: ...
+) -> Union[_BatchResults, _BatchOutcomes]: ...
 
 
 def parse_batch(
     pattern: str,
     strings: Sequence[str],
-    extra_types: ExtraTypes | None = None,
+    extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
     collect_errors: bool = False,
-) -> _BatchResults | _BatchOutcomes:
+) -> Union[_BatchResults, _BatchOutcomes]:
     """Parse many strings with the same pattern (compile once, sequential apply).
 
     This is intended for workloads that apply one pattern to many strings: the

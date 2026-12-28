@@ -80,6 +80,10 @@ class ComposedType:
     """
 
     __slots__ = ("_parser", "pattern", "regex_group_count")
+    _mismatch_message = (
+        "Composed sub-parser did not match the captured text; the child "
+        "pattern must accept the substring matched by the parent field."
+    )
 
     def __init__(self, parser: FormatParser) -> None:
         self._parser = parser
@@ -93,10 +97,7 @@ class ComposedType:
     def __call__(self, text: str) -> ParseResult:
         result = self._parser.parse(text)
         if result is None:
-            raise ValueError(
-                "Composed sub-parser did not match the captured text; the child "
-                "pattern must accept the substring matched by the parent field."
-            )
+            raise ValueError(self._mismatch_message)
         return result
 
 

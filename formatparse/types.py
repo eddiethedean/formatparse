@@ -10,6 +10,7 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Tuple,
     TypedDict,
     Union,
 )
@@ -35,19 +36,20 @@ class BatchConversionError:
 
     ``index`` is the zero-based input index and ``cause`` is the original
     exception. ``path`` contains the capture keys from outermost to innermost,
-    as in :attr:`ParseResult.path_spans`. ``specifier`` identifies the type or
+    as in :attr:`ParseResult.path_spans`. A name with no path segments, such
+    as ``[]``, keeps its literal spelling. ``specifier`` identifies the type or
     strftime format. ``span`` is the half-open character range in the input
     row, or ``None`` for a datetime assembled from multiple captures.
     """
 
     index: int
     cause: Exception
-    path: tuple[str | int, ...]
+    path: Tuple[Union[str, int], ...]
     specifier: str
-    span: tuple[int, int] | None
+    span: Optional[Tuple[int, int]]
 
     @property
-    def field(self) -> str | int:
+    def field(self) -> Union[str, int]:
         """Return the innermost field name or positional index."""
         return self.path[-1]
 

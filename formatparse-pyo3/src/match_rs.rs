@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 pub(crate) enum Evaluation {
     Eager,
-    Collect(std::cell::Cell<Option<Box<crate::batch::ConversionContext>>>),
+    Collect(Box<crate::batch::BatchContext>),
     Deferred(Option<Py<PyDict>>),
 }
 

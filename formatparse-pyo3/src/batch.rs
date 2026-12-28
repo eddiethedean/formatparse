@@ -4,13 +4,42 @@
 use crate::match_rs::Evaluation;
 use crate::parser::matching::CapturedMatchContext;
 use crate::parser::optional::OptionalFieldLimitError;
+use crate::parser::FormatParser;
 use crate::types::conversion::converter_key;
 use crate::unicode_offsets::char_len;
 use pyo3::exceptions::{PyException, PyMemoryError, PyRecursionError};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
+use std::cell::{Cell, RefCell};
 
-pub(crate) struct ConversionContext {
+#[derive(Default)]
+pub(crate) struct BatchContext {
+    error: Cell<Option<ConversionContext>>,
+    active: RefCell<Vec<Py<FormatParser>>>,
+}
+
+impl BatchContext {
+    /// Composed parsers are mutable Python objects. Guard against cycles when
+    /// calling a child directly without going through Python's recursion check.
+    pub(crate) fn parse_composed(
+        &self,
+        parser: &Bound<'_, FormatParser>,
+        text: &str,
+        evaluation: &Evaluation,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if self.active.borrow().iter().any(|p| parser.is(p)) {
+            return Err(PyRecursionError::new_err("recursive composed parser"));
+        }
+        let child = parser.try_borrow()?;
+        self.active.borrow_mut().push(parser.clone().unbind());
+        let result =
+            child.parse_compiled(text, false, child.stored_extra_types.as_ref(), evaluation);
+        self.active.borrow_mut().pop();
+        result
+    }
+}
+
+struct ConversionContext {
     // Keys use the same convention as FieldSpans, innermost capture first.
     keys: Vec<String>,
     specifier: String,
@@ -48,11 +77,11 @@ impl CapturedMatchContext<'_> {
         } else {
             converter_key(spec).to_owned()
         };
-        context.set(Some(Box::new(ConversionContext {
+        context.error.set(Some(ConversionContext {
             keys: vec![key],
             specifier,
             span,
-        })));
+        }));
     }
 }
 
@@ -60,10 +89,10 @@ impl Evaluation {
     pub(crate) fn nested_failure(&self, key: String, offset: usize) {
         if let Self::Collect(context) = self {
             // Nested matching and layout errors have no conversion context.
-            if let Some(mut child) = context.take() {
+            if let Some(mut child) = context.error.take() {
                 child.keys.push(key);
                 child.span = child.span.map(|(a, b)| (offset + a, offset + b));
-                context.set(Some(child));
+                context.error.set(Some(child));
             }
         }
     }
@@ -78,7 +107,7 @@ impl Evaluation {
         let Self::Collect(context) = self else {
             return Err(err);
         };
-        let Some(context) = context.take() else {
+        let Some(context) = context.error.take() else {
             return Err(err);
         };
         if !err.is_instance_of::<PyException>(py)

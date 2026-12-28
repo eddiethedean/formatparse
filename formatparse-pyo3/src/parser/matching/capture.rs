@@ -3,7 +3,8 @@ use formatparse_core::{FieldSpec, FieldType};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
-use crate::parser::format_parser::CompiledFields;
+use crate::match_rs::Evaluation;
+use crate::parser::format_parser::{CompiledFields, FormatParser};
 use crate::result::{ChildCaptures, ParseResult};
 use crate::types::conversion::{convert_value, converter_key};
 
@@ -48,6 +49,19 @@ impl CompiledFields {
     }
 }
 
+/// Subclasses that override __call__ are ordinary converters. Their results
+/// need not describe the input capture or even come from the stored parser.
+fn is_composed(converter: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let composed = converter
+        .py()
+        .import("formatparse.custom")?
+        .getattr("ComposedType")?;
+    let ty = converter.get_type();
+    Ok(ty.is(&composed)
+        || (ty.is_subclass(&composed)?
+            && ty.getattr("__call__")?.is(composed.getattr("__call__")?)))
+}
+
 impl super::CapturedMatchContext<'_> {
     /// Record each parser-produced child before dictionary insertion. A later
     /// bracketed field can replace the value at the same dictionary root.
@@ -78,22 +92,40 @@ impl super::CapturedMatchContext<'_> {
         }
 
         let spec = &self.fields.field_specs[i];
+        // Inspect only the active converter, since it can differ from the one
+        // that supplied the regex. Keep child matching errors batch-wide.
+        let converter = if converters.is_empty() {
+            None
+        } else {
+            converters.get(converter_key(spec)).map(|c| c.bind(py))
+        };
+        if let (Evaluation::Collect(batch), Some(converter)) = (self.evaluation, converter) {
+            if is_composed(converter)? {
+                let parser = converter.getattr("_parser")?;
+                let child = batch
+                    .parse_composed(parser.cast::<FormatParser>()?, text, self.evaluation)
+                    .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?;
+                let Some(child) = child else {
+                    // ComposedType.__call__ rejects a mismatched child.
+                    let message = converter
+                        .getattr("_mismatch_message")?
+                        .extract::<String>()?;
+                    self.conversion_failed(i, position, Some((start, start + text.len())));
+                    return Err(pyo3::exceptions::PyValueError::new_err(message));
+                };
+                children.insert(
+                    span_key(),
+                    child.bind(py).cast::<ParseResult>()?.clone().unbind(),
+                );
+                return Ok(Some(child));
+            }
+        }
         let value = convert_value(spec, text, py, converters).inspect_err(|_| {
             self.conversion_failed(i, position, Some((start, start + text.len())));
         })?;
-        // The active converter can differ from the one that supplied the regex.
-        // A plain converter can also return a result from an unrelated input.
-        if !converters.is_empty() {
-            if let (Ok(child), Some(converter)) = (
-                value.bind(py).cast::<ParseResult>(),
-                converters.get(converter_key(spec)),
-            ) {
-                let composed = py.import("formatparse.custom")?.getattr("ComposedType")?;
-                let ty = converter.bind(py).get_type();
-                if ty.is(&composed)
-                    || (ty.is_subclass(&composed)?
-                        && ty.getattr("__call__")?.is(composed.getattr("__call__")?))
-                {
+        if let Some(converter) = converter {
+            if let Ok(child) = value.bind(py).cast::<ParseResult>() {
+                if is_composed(converter)? {
                     children.insert(span_key(), child.clone().unbind());
                 }
             }
