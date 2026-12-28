@@ -19,6 +19,18 @@ The simplest pattern is a named field:
    >>> result.named['name']
    'Alice'
 
+Use one pair of brackets per dictionary key. The root may also be
+bracketed, so ``{a[b][c]:d}`` and ``{[a][b][c]:d}`` produce the same path.
+
+.. doctest::
+
+   >>> parse("{a[b][c]:d}", "42").named
+   {'a': {'b': {'c': 42}}}
+
+Each key must be nonempty and unquoted. Malformed paths such as ``{a[]}``,
+``{a[b}`` and ``{a[b]c}`` raise ``ValueError`` when the pattern is compiled.
+Quoted keys remain unsupported and raise ``NotImplementedError``.
+
 Positional fields use empty braces:
 
 .. doctest::

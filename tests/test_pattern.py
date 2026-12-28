@@ -99,6 +99,21 @@ def test_dict_style_fields():
     assert res.named["simple"] == "c"
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["a[", "a[]", "[]", "a]", "a[b]c", "a[b][", "a[b]]", "a[b[c]", "a[][c]", "a[b!r]"],
+)
+def test_invalid_dict_fields_fail_during_compilation(name):
+    with pytest.raises(ValueError, match="bracket"):
+        Parser("{" + name + ":d}")
+
+
+@pytest.mark.parametrize("name", ["a[b][c]", "[a][b][c]"])
+def test_dict_fields_keep_each_key(name):
+    result = Parser("{" + name + ":d}").parse("42")
+    assert result.named == {"a": {"b": {"c": 42}}}
+
+
 def test_dot_separated_fields_name_collisions():
     # this should just work and provide the named value
     res = parse("{a_.b}_{a__b}_{a._b}_{a___b}", "a_b_c_d")

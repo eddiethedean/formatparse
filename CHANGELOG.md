@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ParseResult.spans_for(name)` returns all character spans of a repeated named field in capture order (#242).
 
+### Fixed
+
+- Reject malformed dictionary field names such as `{a[]}` and `{a[b]c}` at compile time to prevent silent changes to result keys (#223).
+
 ## [0.9.0] - 2026-12-28
 
 ### Changed
