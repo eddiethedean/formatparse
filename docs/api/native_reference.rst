@@ -64,6 +64,7 @@ Compiled pattern object returned by :func:`~formatparse.compile`.
 - **findall_iter(string, case_sensitive=False, extra_types=None, evaluate_result=True, max_matches=None)** —
   iterator over matches.
 - **named_fields** — list of named field names in the pattern.
+- **capture_metadata** — ordered capture descriptors (see below).
 - **field_constraints** — list of field constraint dicts from the pattern.
 - **regex_subpattern** — regex subpattern string used internally.
 - **regex_capturing_group_count** — number of capturing groups.
@@ -72,6 +73,38 @@ Compiled pattern object returned by :func:`~formatparse.compile`.
 
 Pickling stores only the pattern string; pass ``extra_types`` again after
 ``pickle.loads`` when the pattern uses custom types.
+
+Inspecting captures before a match
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Read ``parser.capture_metadata`` to check which keys a pattern can produce.
+Each read returns a fresh list of ``formatparse.CaptureMetadata`` dictionaries
+in pattern order, without matching input or running converters.
+
+.. doctest::
+
+   >>> import formatparse
+   >>> p = formatparse.compile("{user-id} {person[age]:d} {person.name} {user-id}")
+   >>> [(f["path"], f["occurrence"]) for f in p.capture_metadata]
+   [(('user-id',), 0), (('person', 'age'), 0), (('person.name',), 0), (('user-id',), 1)]
+   >>> person, = formatparse.compile("{person:{name}|{age:03d}}").capture_metadata
+   >>> [(f["key"], f["path"], f["format_spec"]) for f in person["children"]]
+   [('name', ('person', 'name'), ''), ('age', ('person', 'age'), '03d')]
+
+- ``key`` is the original field name or the zero-based index in the local
+  result's ``fixed`` tuple. ``path`` includes any parent captures and uses the
+  same segments as ``ParseResult.path_spans``. Brackets split keys, dots stay literal.
+- ``occurrence`` counts earlier uses of this key at the same level.
+  ``optional`` marks fields such as ``{prefix?}`` that can be absent.
+- ``format_spec`` preserves the specification in the compiled pattern, including
+  padding, precision and nested syntax. It excludes the colon and is empty
+  for an unspecified format.
+- ``children`` lists inline nested captures. A built-in leaf has an empty list.
+  Custom types and fields handled by compile-time converters (including
+  composed types) have ``None`` because the output depends on the callable.
+  Inline children inherit those converters. Merged date fragments such as
+  ``{day:%Y}-{day:%m}-{day:%d}`` stay built-in even with a ``strftime`` converter.
+  Per-call overrides do not change this compiled description.
 
 FindallIter
 -----------
