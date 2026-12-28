@@ -1,5 +1,7 @@
 """Structural matching on compiled parsers (issue #251)."""
 
+from datetime import datetime, timezone
+
 import pytest
 
 import formatparse as fp
@@ -609,6 +611,10 @@ def test_optional_layout_rejected_before_child_conflict(suffix):
         ("{t:%Y}/{t:%y}", "%y/%Y", "2024/25", "24/2025", True),
         ("{t:%Y}/{t:%y}", "%Y", "2024/69", "1969", True),
         ("{t:%Y}/{t:%y}", "%Y", "2024/68", "2068", True),
+        ("{t:%y}-{t:%m}", "%y-%m", "٢٤-03", "٢٤-03", True),
+        ("{t:%y}-{t:%m}", "%Y-%m", "٢٤-03", "2024-03", True),
+        ("{t:%y}-{t:%m}", "%Y-%m", "٦٩-03", "١٩٦٩-03", True),
+        ("{t:%y}-{t:%m}", "%Y-%m", "٢٤-03", "2025-03", False),
         ("{t:%H}/{t:%I %p}", "%I %p/%H", "09/02 PM", "02 PM/09", False),
         ("{t:%H}/{t:%I %p}", "%I %p/%H", "09/02 PM", "09 AM/14", True),
         ("{t:%I}:{t:%M} {t:%p}", "%I%M%p", "09:30 PM", "930pm", True),
@@ -625,6 +631,39 @@ def test_optional_layout_rejected_before_child_conflict(suffix):
 def test_split_datetime_component_equality(
     reverse, split, alias, first, second, expected
 ):
+    assert_split_datetime(reverse, split, alias, first, second, expected)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "composite, override, expanded",
+    [
+        ("%X", "%H", "%H:%M:%S"),
+        ("%x", "%Y", "%Y-%m-%d"),
+        ("%c", "%H", "%Y-%m-%d %H:%M:%S"),
+    ],
+)
+def test_split_locale_directive_order(reverse, composite, override, expanded):
+    stamp = datetime(2024, 1, 2, 1, 2, 3, tzinfo=timezone.utc)
+    updated = stamp.replace(year=2025) if override == "%Y" else stamp.replace(hour=4)
+    original = stamp.strftime(composite)
+    replacement = updated.strftime(override)
+    split = f"{{t:{composite}}} {{t:{override}}}"
+    first = f"{original} {replacement}"
+    assert_split_datetime(
+        reverse, split, expanded, first, updated.strftime(expanded), True
+    )
+    assert_split_datetime(
+        reverse,
+        split,
+        f"{override} {composite}",
+        first,
+        f"{replacement} {original}",
+        False,
+    )
+
+
+def assert_split_datetime(reverse, split, alias, first, second, expected):
     def pair(a, b):
         return f"ID={b}|{a}!" if reverse else f"ID={a}|{b}!"
 
@@ -638,3 +677,14 @@ def test_split_datetime_component_equality(
         == len(list(parser.findall_iter(row)))
         == int(expected)
     )
+
+
+@pytest.mark.parametrize("hour", ["00", "13"])
+def test_split_invalid_hour_preserves_meridiem(hour):
+    parser = fp.compile("{t:%I}:{t:%M} {t:%p}|{[t]:%I:%M %p}")
+    same = f"{hour}:30 PM|{hour}:30 pm"
+    different = f"{hour}:30 AM|{hour}:30 PM"
+    assert parser.is_match(same)
+    assert not parser.is_match(different)
+    assert parser.match_mask([same, different]) == [True, False]
+    assert parser.count_matches(f"{same} {different}") == 1

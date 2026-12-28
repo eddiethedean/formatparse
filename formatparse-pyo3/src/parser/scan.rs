@@ -636,7 +636,7 @@ fn decimal_width(number: &str, exact: bool) -> Option<i64> {
     Some(if exact { width } else { width.clamp(-324, 310) })
 }
 
-fn normalize_decimal_digits(left: &str, right: &str) -> Option<(String, String)> {
+pub(super) fn normalize_decimal_digits<const N: usize>(inputs: [&str; N]) -> Option<[String; N]> {
     Python::attach(|py| {
         let decimal = py.import("unicodedata").ok()?.getattr("decimal").ok()?;
         let mut cache = HashMap::new();
@@ -659,7 +659,11 @@ fn normalize_decimal_digits(left: &str, right: &str) -> Option<(String, String)>
                 })
                 .collect()
         };
-        Some((normalize(left)?, normalize(right)?))
+        let mut normalized = inputs.map(|_| String::new());
+        for (input, output) in inputs.into_iter().zip(&mut normalized) {
+            *output = normalize(input)?;
+        }
+        Some(normalized)
     })
 }
 
@@ -667,7 +671,7 @@ fn normalize_decimal_digits(left: &str, right: &str) -> Option<(String, String)>
 /// rounding through a binary float. The regex already validated both tokens.
 pub(super) fn decimal_equal(left: &str, right: &str) -> bool {
     if !left.is_ascii() || !right.is_ascii() {
-        return normalize_decimal_digits(left, right).is_some_and(|(a, b)| decimal_equal(&a, &b));
+        return normalize_decimal_digits([left, right]).is_some_and(|[a, b]| decimal_equal(&a, &b));
     }
     fn parts(s: &str) -> Option<(bool, i64, String)> {
         let s = s.trim();
@@ -694,7 +698,7 @@ fn decimal_suffix_start(left: &str, right: &str, exact: bool) -> Option<usize> {
     if !left.is_ascii() || !right.is_ascii() {
         // Match Decimal's Unicode digit semantics. Perform the arithmetic
         // in characters and translate the chosen position back to bytes.
-        let (a, b) = normalize_decimal_digits(left, right)?;
+        let [a, b] = normalize_decimal_digits([left, right])?;
         let skip = decimal_suffix_start(&a, &b, exact)?;
         return Some(left.char_indices().nth(skip).map_or(left.len(), |(i, _)| i));
     }

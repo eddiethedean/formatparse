@@ -379,12 +379,14 @@ pub(super) struct DateParts {
 
 impl DateParts {
     fn new(format: &str) -> Option<Self> {
-        use crate::datetime::strftime::directive_regex;
-        let (regex, codes) = directive_regex(format, false).ok()?;
+        use crate::datetime::strftime::{directive_regex, DirectiveMode};
+        let (regex, codes) = directive_regex(format, DirectiveMode::Structural).ok()?;
         // A single directive has no ambiguous boundaries. For compact
         // dates prefer the same split as parsing (e.g. 9912 = 99 + 12).
         let compact = if codes.len() > 1 {
-            directive_regex(format, true).ok().map(|(re, _)| re)
+            directive_regex(format, DirectiveMode::Compact)
+                .ok()
+                .map(|(re, _)| re)
         } else {
             None
         };
@@ -460,10 +462,20 @@ fn dates_equal<'a, 'b>(
                 // Apply directives in input order. Alternative spellings
                 // of the same component overwrite one another, as in strptime.
                 match code {
-                    'y' => {
-                        let year = text.parse::<u16>().ok()?;
-                        let century = if year <= 68 { 2000 } else { 1900 };
-                        result.insert('Y', Cow::Owned((century + year).to_string()));
+                    'y' | 'Y' => {
+                        // Both year directives accept Unicode decimal digits.
+                        let mut year = if text.is_ascii() {
+                            Cow::Borrowed(text)
+                        } else {
+                            let [digits] = super::scan::normalize_decimal_digits([text])?;
+                            Cow::Owned(digits)
+                        };
+                        if code == 'y' {
+                            let short = year.parse::<u16>().ok()?;
+                            let century = if short <= 68 { 2000 } else { 1900 };
+                            year = Cow::Owned((century + short).to_string());
+                        }
+                        result.insert('Y', year);
                     }
                     'H' | 'I' => hour = Some((code, text)),
                     'p' => pm = text.eq_ignore_ascii_case("pm"),
@@ -477,7 +489,9 @@ fn dates_equal<'a, 'b>(
                     }
                     _ => {
                         let value = match code {
-                            'm' | 'd' | 'M' | 'S' | 'j' | 'V' => text.trim_start_matches('0'),
+                            'm' | 'd' | 'M' | 'S' | 'j' | 'V' => {
+                                text.trim_start().trim_start_matches('0')
+                            }
                             'f' => text.trim_end_matches('0'),
                             _ => text,
                         };
@@ -488,8 +502,14 @@ fn dates_equal<'a, 'b>(
         }
         // %p can precede or follow %I. It has no effect if %H wins.
         if let Some((code, text)) = hour {
-            let value = match (code, text.parse::<u8>()) {
+            let value = match (code, text.trim_start().parse::<u8>()) {
                 ('I', Ok(h @ 1..=12)) => Cow::Owned((h % 12 + if pm { 12 } else { 0 }).to_string()),
+                ('I', _) => {
+                    // Out-of-range hours still match structurally. Keep the
+                    // meridiem because the hour cannot be converted to %H.
+                    result.insert('p', Cow::Borrowed(if pm { "pm" } else { "am" }));
+                    Cow::Borrowed(text)
+                }
                 ('H', Ok(h)) => Cow::Owned(h.to_string()),
                 _ => Cow::Borrowed(text),
             };
