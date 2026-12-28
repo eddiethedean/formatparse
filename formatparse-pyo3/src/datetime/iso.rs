@@ -1,4 +1,6 @@
-use crate::datetime::common::{create_fixed_tz, extract_microseconds, parse_timezone};
+use crate::datetime::common::{
+    create_fixed_tz, extract_microseconds, extract_seconds, parse_timezone,
+};
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -92,11 +94,8 @@ pub fn parse_iso_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
                 .as_str()
                 .parse()
                 .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute"))?;
-            let second: u8 = caps
-                .get(6)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
-            let microsecond: u32 = extract_microseconds(caps.get(7));
+            let second = extract_seconds(caps.get(6))?;
+            let microsecond = extract_microseconds(caps.get(7))?;
 
             let tzinfo = create_fixed_tz(py, 0, "UTC")?;
             let dt = datetime_class.call1((
@@ -150,11 +149,8 @@ pub fn parse_iso_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
                 .as_str()
                 .parse()
                 .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute"))?;
-            let second: u8 = caps
-                .get(6)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
-            let microsecond: u32 = extract_microseconds(caps.get(7));
+            let second = extract_seconds(caps.get(6))?;
+            let microsecond = extract_microseconds(caps.get(7))?;
 
             let tzinfo = parse_timezone(py, offset.as_str())?;
 
@@ -209,11 +205,8 @@ pub fn parse_iso_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
                 .as_str()
                 .parse()
                 .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute"))?;
-            let second: u8 = caps
-                .get(6)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
-            let microsecond: u32 = extract_microseconds(caps.get(7));
+            let second = extract_seconds(caps.get(6))?;
+            let microsecond = extract_microseconds(caps.get(7))?;
 
             let tzinfo = parse_timezone(py, offset.as_str())?;
 
@@ -266,11 +259,8 @@ pub fn parse_iso_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
                 .as_str()
                 .parse()
                 .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute"))?;
-            let second: u8 = caps
-                .get(6)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
-            let microsecond: u32 = extract_microseconds(caps.get(7));
+            let second = extract_seconds(caps.get(6))?;
+            let microsecond = extract_microseconds(caps.get(7))?;
 
             let dt = datetime_class.call1((
                 year,
