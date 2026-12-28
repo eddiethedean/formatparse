@@ -69,9 +69,27 @@ class _FixedDecimal:
         if not isinstance(self.value, Decimal):
             # Preserve Python's default precision and binary float rounding.
             return format(self.value, spec)
-        # Older Decimal implementations reject the redundant alternate
-        # form flag when the result already includes a decimal point.
-        if "#" in spec and not spec.endswith(".0F"):
+        if "#" in spec:
+            # Older Decimal implementations reject the alternate form flag.
+            # At zero precision its point occupies one column of the width.
+            if spec.endswith(".0F") and self.value.is_finite():
+                try:
+                    return format(self.value, spec)
+                except ValueError:
+                    pass
+                alternate = re.fullmatch(
+                    r"(?:(.?)([<>=^]))?([+ -]?)#(0?)(\d*)(,?)\.0F", spec
+                )
+                if alternate:
+                    fill, align, sign, zero, width, grouping = alternate.groups()
+                    text = format(self.value, sign + grouping + ".0F") + "."
+                    fill = fill or ("0" if zero else " ")
+                    align = align or ("=" if zero else ">")
+                    size = int(width or 0)
+                    if align == "=":
+                        start = int(text[0] in "+- ")
+                        return text[:start] + text[start:].rjust(size - start, fill)
+                    return format(text, f"{fill}{align}{size}")
             spec = re.sub(r"^((?:.?[<>=^])?[+ -]?)#(?=[\d,.F])", r"\1", spec)
         if self.value.is_nan():
             return format(self.value, spec).replace("NaN", "NAN")

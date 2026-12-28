@@ -816,6 +816,8 @@ def test_cached_locale_pattern_tracks_lc_time():
     try:
         locale.setlocale(locale.LC_TIME, "C")
         first = day.strftime("local %x")
+        compiled = fp.compile(pattern)
+        assert compiled.parse(first)[0] == day
         assert fp.parse(pattern, first)[0] == day
         for name in ("de_DE.UTF-8", "en_GB.UTF-8", "German_Germany.1252", ""):
             try:
@@ -829,7 +831,10 @@ def test_cached_locale_pattern_tracks_lc_time():
             pytest.skip("no alternative LC_TIME date format installed")
         assert fp.parse(pattern, second)[0] == day
         assert fp.search(pattern, second).span == (0, len(second))
+        assert compiled.parse(second)[0] == compiled.search(second)[0] == day
+        assert compiled.parse(second, evaluate_result=False).evaluate_result()[0] == day
         locale.setlocale(locale.LC_TIME, "C")
+        assert compiled.parse(first)[0] == day
         assert fp.parse(pattern, first)[0] == day
     finally:
         locale.setlocale(locale.LC_TIME, original)
@@ -1359,3 +1364,85 @@ def test_pending_values_keep_identity_and_spans(api):
     assert saved.spans[0] == (0, 1)
     assert saved.spans_for("x") == [(2, 3), (4, 5)]
     assert calls == ["猫", "a", "a", "b", "c", "c"]
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("override", [False, True])
+@pytest.mark.parametrize("read_first", [False, True])
+def test_pending_nested_converter_lifetime(api, override, read_first):
+    class Owner:
+        def __call__(self, text):
+            return self
+
+    def create_cycle():
+        owner = Owner()
+        extra = {"w": owner}
+        owner.items = deferred_items(
+            api,
+            "{child:{inner:{y:w}}}|{x:w}|{x:w}",
+            "猫|a|a|b|c|c",
+            None if override else extra,
+        )
+        first, second = owner.items
+        converters = extra if override else None
+        assert second.evaluate_result(extra_types=converters)["x"] is owner
+        if read_first:
+            result = first.evaluate_result(extra_types=converters)
+            assert result["child"]["inner"]["y"] is result["x"] is owner
+            assert result.path_spans["child", "inner", "y"] == (0, 1)
+        return weakref.ref(owner)
+
+    assert_collected(create_cycle())
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("first,second", [("-0.00", "0.0"), ("1.200", "1.2")])
+def test_repeated_bracketed_decimal_keeps_first_representation(api, first, second):
+    pattern = "{row[a]:F}|{row[a]:F}"
+    for deferred in (False, True):
+        raw = match(api, pattern, first + "|" + second, deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result["row"]["a"].as_tuple() == Decimal(first).as_tuple()
+        assert len(result.spans_for("row[a]")) == 2
+
+
+@pytest.mark.parametrize(
+    "spec,number,expected",
+    [
+        ("#08.0F", "2.", "0000002."),
+        ("+#08.0F", "2.", "+000002."),
+        ("#08.0F", "-0.", "-000000."),
+        ("*^#8.0F", "2.", "***2.***"),
+        ("*=#8.0F", "-2.", "-*****2."),
+        ("#<8.0F", "2", "2#######"),
+        ("#08.0F", "NaN", "     NAN"),
+        ("#.0F", "9007199254740993.", "9007199254740993."),
+    ],
+)
+def test_decimal_alternate_zero_precision_roundtrip(spec, number, expected):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    rendered = pattern.parse(number).format()
+    assert rendered == expected
+    assert pattern.parse(rendered).fixed[0].as_tuple() == Decimal(number).as_tuple()
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize(
+    "pattern,run,tail,accepted",
+    [
+        ("{x:.0F}{x:.0F}", "0", "122", "22"),
+        ("{x:g}{x:g}", "0", "122", "22"),
+        ("a{x:w}{x:w}", "a", "abb", "abb"),
+        ("猫{x:w}{x:w}", "猫", "猫éé", "猫éé"),
+        ("{x:1=8d}|{x:1=8d}", "1", "322|22", "22|22"),
+        ("{x:1=8d}|{x:1=8d}", "0", "11112|2", "11112|2"),
+        ("{x:*=8d}|{x:*=8d}", "*", "322|22", "22|22"),
+        ("{x:0=8d}|{x:0=8d}", "0", "322|22", "22|22"),
+    ],
+)
+def test_long_retries_keep_earliest_valid_suffix(api, pattern, run, tail, accepted):
+    text = run * 1000 + tail
+    for deferred in (False, True):
+        raw = match(api, pattern, text, deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result.span == (len(text) - len(accepted), len(text))

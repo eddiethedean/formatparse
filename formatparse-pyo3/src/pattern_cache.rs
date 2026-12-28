@@ -93,6 +93,10 @@ impl ConverterSnapshot {
     }
 }
 
+pub(crate) fn uses_time_locale(pattern: &str) -> bool {
+    pattern.contains('%') && ["%x", "%X", "%c"].iter().any(|code| pattern.contains(code))
+}
+
 /// Get or create a FormatParser from cache
 pub(crate) fn get_or_create_parser(
     pattern: &str,
@@ -111,10 +115,7 @@ pub(crate) fn get_or_create_normalized_parser(
         let mut snapshot = ConverterSnapshot::read(py, extra_types.as_ref());
         // Locale composites are expanded into concrete regexes at compile
         // time. Query LC_TIME only for formats which can depend on it.
-        let time_locale = if ["%x", "%X", "%c"]
-            .iter()
-            .any(|code| normalized.contains(code))
-        {
+        let time_locale = if uses_time_locale(normalized) {
             let locale = py.import("locale")?;
             Some(
                 locale

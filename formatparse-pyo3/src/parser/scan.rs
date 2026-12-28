@@ -35,6 +35,7 @@ struct LeadingPair {
 enum PairKind {
     Word,
     Integer {
+        left_fill: Option<char>,
         right_fill: Option<char>,
     },
     Number {
@@ -49,7 +50,30 @@ enum PairKind {
 fn unbounded_decimal_integer(spec: &FieldSpec) -> bool {
     matches!(spec.original_type_char, Some('d' | 'i') | None)
         && (spec.width.is_none() || (!spec.zero_pad && spec.precision.is_none()))
-        && (spec.alignment != Some('=') || spec.fill.is_none())
+}
+
+fn integer_fill(spec: &FieldSpec) -> Option<char> {
+    spec.fill.filter(|_| spec.alignment == Some('='))
+}
+
+// A literal word prefix moves by the same number of characters as the
+// capture. Its byte width may change under case folding (e.g. K and K).
+fn word_shift(prefix: &str, capture: &str, skip: usize) -> Option<usize> {
+    if prefix.is_empty() {
+        return Some(skip);
+    }
+    if !prefix.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let count = capture[..skip].chars().count();
+    Some(
+        prefix
+            .chars()
+            .chain(capture.chars())
+            .take(count)
+            .map(char::len_utf8)
+            .sum(),
+    )
 }
 
 impl ScanCursor {
@@ -67,12 +91,10 @@ impl ScanCursor {
             }
             let kind = match spec.field_type {
                 FieldType::Word | FieldType::Letters => PairKind::Word,
-                FieldType::Integer if unbounded_decimal_integer(spec) => {
-                    let right = &fields.field_specs[next];
-                    PairKind::Integer {
-                        right_fill: right.fill.filter(|_| right.alignment == Some('=')),
-                    }
-                }
+                FieldType::Integer if unbounded_decimal_integer(spec) => PairKind::Integer {
+                    left_fill: integer_fill(spec),
+                    right_fill: integer_fill(&fields.field_specs[next]),
+                },
                 FieldType::Float | FieldType::GeneralNumber | FieldType::Scientific => {
                     PairKind::Number {
                         exact: spec.original_type_char == Some('F'),
@@ -116,34 +138,38 @@ impl ScanCursor {
                 let skip = self.leading_pair.as_ref().and_then(|pair| {
                     let left = captures.get(pair.first)?;
                     let right = captures.get(pair.next)?;
-                    // A fixed digit prefix shifts together with the first capture.
                     let prefix = &text[full.start()..left.start()];
+                    let (a, b) = (left.as_str(), right.as_str());
+                    if matches!(pair.kind, PairKind::Word) {
+                        // The only equal suffix of a greedy word has the
+                        // same length as the second capture.
+                        let skip = if a.len() > b.len() && a.ends_with(b) {
+                            a.len() - b.len()
+                        } else {
+                            a.len()
+                        };
+                        return word_shift(prefix, a, skip);
+                    }
+                    // A fixed digit prefix shifts together with the first capture.
                     if !prefix.is_empty()
                         && (!left.as_str().is_ascii()
                             || !prefix.bytes().all(|b| b.is_ascii_digit()))
                     {
                         return None;
                     }
-                    let (a, b) = (left.as_str(), right.as_str());
                     match pair.kind {
-                        // A greedy unbounded first capture keeps its end on
-                        // shorter suffixes, even when the fields are adjacent.
-                        PairKind::Word if prefix.is_empty() => {
-                            // The only equal suffix has the same byte length.
-                            Some(if a.len() > b.len() && a.ends_with(b) {
-                                a.len() - b.len()
-                            } else {
-                                a.len()
-                            })
-                        }
-                        PairKind::Integer { right_fill } => {
-                            integer_suffix_start(a, b, &text[left.end()..], right_fill)
-                        }
+                        PairKind::Integer {
+                            left_fill,
+                            right_fill,
+                        } => integer_suffix_start(a, b, &text[left.end()..], left_fill, right_fill),
                         PairKind::Number {
                             exact,
                             left_pad,
                             right_pad,
-                        } if left.end() < right.start() || a.contains('.') => {
+                        } if left.end() < right.start()
+                            || a.contains('.')
+                            || a.bytes().all(|c| c.is_ascii_digit()) =>
+                        {
                             if left_pad.is_none() && right_pad.is_none() {
                                 return decimal_suffix_start(a, b, exact);
                             }
@@ -293,14 +319,17 @@ fn probe_start(caps: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>) -> usiz
         return next;
     };
     let prefix = &full.as_str()[..first.start() - full.start()];
+    let spec = &ctx.fields.field_specs[0];
+    if matches!(spec.field_type, FieldType::Word | FieldType::Letters) {
+        return word_shift(prefix, first.as_str(), first.as_str().len())
+            .map_or(next, |skip| next.max(full.start() + skip));
+    }
     if !prefix.is_empty()
         && (!first.as_str().is_ascii() || !prefix.bytes().all(|b| b.is_ascii_digit()))
     {
         return next;
     }
-    let spec = &ctx.fields.field_specs[0];
     match spec.field_type {
-        FieldType::Word | FieldType::Letters if prefix.is_empty() => first.end().max(next),
         FieldType::Integer if !unbounded_decimal_integer(spec) => next,
         FieldType::Integer
         | FieldType::Float
@@ -309,7 +338,10 @@ fn probe_start(caps: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>) -> usiz
             // Probe the last character of an unbounded run too. It may
             // introduce a radix prefix or double as the numeric sign.
             let token = first.as_str();
-            let rest = match spec.decimal_padding() {
+            let padding = spec
+                .decimal_padding()
+                .or_else(|| integer_fill(spec).map(|c| ('=', c)));
+            let rest = match padding {
                 Some(('>' | '^' | '=', fill)) if token.starts_with(decimal_fill(fill)) => {
                     token.trim_start_matches(decimal_fill(fill))
                 }
@@ -513,8 +545,20 @@ fn integer_suffix_start(
     left: &str,
     right: &str,
     rest: &str,
+    left_fill: Option<char>,
     right_fill: Option<char>,
 ) -> Option<usize> {
+    // Shortening an initial fill run preserves the token. An interior
+    // fill digit can become padding on a retry, changing the value.
+    let mut limit = left.len();
+    if let Some(fill) = left_fill.filter(|&c| c != '0') {
+        if left.starts_with(fill) {
+            return Some(left.len() - left.trim_start_matches(fill).len());
+        }
+        if let Some(index) = left.find(fill) {
+            limit = index;
+        }
+    }
     // Compare the actual target width after removing sign-aware padding
     // and converting radix prefixes, just as for the final capture.
     let decimal;
@@ -530,7 +574,7 @@ fn integer_suffix_start(
     } else {
         right
     };
-    let skip = decimal_suffix_start(left, target, true)?;
+    let skip = decimal_suffix_start(left, target, true)?.min(limit);
     // A final zero can combine with a separator to start a new token.
     if left.ends_with('0') && rest.starts_with(['x', 'X', 'o', 'O', 'b', 'B']) {
         return Some(skip.min((left.len() - 1).max(1)));
@@ -635,6 +679,10 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             for (pattern, text, expected) in [
+                ("a{x:w}{x:w}", "a".repeat(4000) + "b", 3999),
+                ("{x:1=8d}|{x:1=8d}", "1".repeat(4000) + "2|3", 3999),
+                ("{x:.0F}{x:.0F}", "0".repeat(4000) + "12", 4000),
+                ("{x:g}{x:g}", "0".repeat(4000) + "12", 4000),
                 ("1{x:F}|{x:F}", "1".repeat(4000) + ".0|2.0", 3998),
                 ("{x:X>8F}|{x:X>8F}", "x".repeat(4000) + "1.0|2.0", 3999),
                 (
@@ -666,6 +714,13 @@ mod tests {
         Python::initialize();
         Python::attach(|_| {
             for (pattern, digit, tail) in [
+                ("{x:.0F}{x:.0F}", "0", "12"),
+                ("{x:g}{x:g}", "0", "12"),
+                ("a{x:w}{x:w}", "a", "b"),
+                ("猫{x:w}{x:w}", "猫", "b"),
+                ("{x:1=8d}|{x:1=8d}", "1", "2|3"),
+                ("{x:1=8d}|{x:1=8d}", "0", "12|3"),
+                ("{x:*=8d}|{x:*=8d}", "*", "12|3"),
                 ("{x:d}|{x:d}", "0", "1|2"),
                 ("{x:d}{x:d}", "0", "12"),
                 ("{x:w}{x:w}", "a", "b"),

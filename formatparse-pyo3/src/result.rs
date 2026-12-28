@@ -81,12 +81,33 @@ impl ParseResult {
             fixed.append(value)?;
         }
         window.set_item("fixed", fixed)?;
-        window.set_item("named", std::mem::take(&mut self.named))
+        window.set_item("named", std::mem::take(&mut self.named))?;
+        // A child is itself a native result. Moving the parent mapping alone
+        // would leave the child's converter outputs invisible to Python.
+        if let Some(children) = &self.children {
+            let saved = PyDict::new(window.py());
+            for (key, child) in children.iter() {
+                let values = PyDict::new(window.py());
+                child.borrow_mut(window.py()).park_values(&values)?;
+                saved.set_item(key, values)?;
+            }
+            window.set_item("children", saved)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn restore_values(&mut self, window: &Bound<'_, PyDict>) -> PyResult<()> {
         self.fixed = window.call_method1("pop", ("fixed",))?.extract()?;
         self.named = window.call_method1("pop", ("named",))?.extract()?;
+        if let Some(children) = &self.children {
+            let saved = window.call_method1("pop", ("children",))?;
+            for (key, child) in children.iter() {
+                let values = saved.get_item(key)?;
+                child
+                    .borrow_mut(window.py())
+                    .restore_values(values.cast::<PyDict>()?)?;
+            }
+        }
         Ok(())
     }
 

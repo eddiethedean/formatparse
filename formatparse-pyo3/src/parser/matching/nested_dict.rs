@@ -49,12 +49,16 @@ pub(crate) fn insert_bracketed_capture(
     name: &str,
     value: Py<PyAny>,
     py: Python<'_>,
-    allow_nan: bool,
+    builtin_float: bool,
 ) -> PyResult<bool> {
     let path = crate::parser::parse_field_path(name);
     if let Some(existing) = get_nested_dict_value(named, &path, py)? {
-        if !crate::result::ParseResult::capture_values_equal(py, &existing, &value, allow_nan)? {
-            return Ok(false);
+        let equal =
+            crate::result::ParseResult::capture_values_equal(py, &existing, &value, builtin_float)?;
+        // As with flat numeric fields, preserve the first sign and scale.
+        // Child results still follow the last capture for path spans.
+        if !equal || builtin_float {
+            return Ok(equal);
         }
     }
     insert_nested_dict(named, &path, value, py)?;
