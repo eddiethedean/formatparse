@@ -1,5 +1,6 @@
 //! Non-overlapping findall scan (raw fast path and Python fallback).
 
+use super::scan::ScanCursor;
 use crate::parser::format_parser::FormatParser;
 use crate::parser::matching::{match_with_captures, match_with_captures_raw, CapturedMatchContext};
 use crate::parser::raw_match::RawMatchData;
@@ -34,33 +35,17 @@ pub(crate) fn findall_matches(
     if !has_custom_converters && evaluate_result && !has_nested_dicts && !has_nested_format_fields {
         let mut raw_results = Vec::new();
         let search_regex = parser.get_search_regex(case_sensitive);
-        let mut last_end = 0;
+        let mut cursor = ScanCursor::new(&parser.fields);
         let mut raw_path_failed = false;
 
-        for cap_result in search_regex.captures_iter(string) {
-            if at_limit(raw_results.len()) {
+        while !at_limit(raw_results.len()) {
+            let Some(captures) = cursor.next(search_regex, string)? else {
                 break;
-            }
-            let captures = cap_result.map_err(crate::error::fancy_regex_match_error)?;
-            let Some(full_match) = captures.get(0) else {
-                return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                    "regex match missing capture group 0",
-                ));
             };
-            let match_start = full_match.start();
-            let match_end = full_match.end();
-
-            if match_start < last_end {
-                continue;
-            }
-
-            match match_with_captures_raw(&captures, string, match_start, &parser.fields) {
+            match match_with_captures_raw(&captures, &parser.fields) {
                 Ok(Some(raw_data)) => {
+                    cursor.accept();
                     raw_results.push(raw_data);
-                    last_end = match_end;
-                    if match_start == match_end {
-                        last_end += 1;
-                    }
                 }
                 Ok(None) => {}
                 Err(_) => {
@@ -82,43 +67,23 @@ pub(crate) fn findall_matches(
     Python::attach(|py| -> PyResult<Py<PyAny>> {
         let search_regex = parser.get_search_regex(case_sensitive);
         let mut results = Vec::new();
-        let mut last_end = 0;
+        let mut cursor = ScanCursor::new(&parser.fields);
         let evaluation = crate::match_rs::Evaluation::new(evaluate_result, extra_types)?;
-        let empty_extra_types = HashMap::new();
-        let extra_types_for_matching = extra_types.unwrap_or(&empty_extra_types);
-
-        for cap_result in search_regex.captures_iter(string) {
-            if at_limit(results.len()) {
+        let empty = HashMap::new();
+        let ctx = CapturedMatchContext {
+            pattern: &parser.pattern,
+            fields: &parser.fields,
+            py,
+            custom_converters: extra_types.unwrap_or(&empty),
+            evaluation: &evaluation,
+        };
+        while !at_limit(results.len()) {
+            let Some(captures) = cursor.next(search_regex, string)? else {
                 break;
-            }
-            let captures = cap_result.map_err(crate::error::fancy_regex_match_error)?;
-            let Some(full_match) = captures.get(0) else {
-                return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                    "regex match missing capture group 0",
-                ));
             };
-            let match_start = full_match.start();
-            let match_end = full_match.end();
-
-            if match_start < last_end {
-                continue;
-            }
-
-            if let Some(result) = match_with_captures(
-                &captures,
-                &CapturedMatchContext {
-                    pattern: &parser.pattern,
-                    fields: &parser.fields,
-                    py,
-                    custom_converters: extra_types_for_matching,
-                    evaluation: &evaluation,
-                },
-            )? {
+            if let Some(result) = match_with_captures(&captures, &ctx)? {
+                cursor.accept();
                 results.push(result);
-                last_end = match_end;
-                if match_start == match_end {
-                    last_end += 1;
-                }
             }
         }
 

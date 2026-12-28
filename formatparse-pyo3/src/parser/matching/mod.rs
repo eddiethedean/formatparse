@@ -1,4 +1,5 @@
 use crate::parser::format_parser::{CompiledFields, FormatParser};
+use formatparse_core::{FieldSpec, FieldType};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -47,17 +48,28 @@ fn same_nan(a: f64, b: f64) -> bool {
     a.is_nan() && b.is_nan() && a.is_sign_negative() == b.is_sign_negative()
 }
 
+pub(crate) fn builtin_float(spec: &FieldSpec, converters: &HashMap<String, Py<PyAny>>) -> bool {
+    matches!(
+        spec.field_type,
+        FieldType::Float | FieldType::Scientific | FieldType::GeneralNumber
+    ) && !converters.contains_key(crate::types::conversion::converter_key(spec))
+}
+
 /// Repeated names compare converted values. NaN is unordered, but matching
 /// signed NaN tokens should still satisfy a repeated numeric field.
 pub(crate) fn repeated_equal(
     py: Python<'_>,
     left: &Py<PyAny>,
     right: &Py<PyAny>,
+    allow_nan: bool,
 ) -> PyResult<bool> {
     use pyo3::types::PyFloat;
     let (a, b) = (left.bind(py), right.bind(py));
     if a.eq(b)? {
         return Ok(true);
+    }
+    if !allow_nan {
+        return Ok(false);
     }
     if let (Ok(x), Ok(y)) = (a.cast_exact::<PyFloat>(), b.cast_exact::<PyFloat>()) {
         return Ok(same_nan(x.value(), y.value()));

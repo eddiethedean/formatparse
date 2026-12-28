@@ -1,6 +1,6 @@
 use crate::error;
 use crate::parser::format_parser::CompiledFields;
-use crate::parser::matching::insert_bracketed_capture;
+use crate::parser::matching::{builtin_float, insert_bracketed_capture};
 use crate::result::{ChildCaptures, ParseResult};
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
@@ -147,7 +147,13 @@ impl Match {
                 if let Some(original_name) = self.fields.field_names.get(i).and_then(|n| n.as_ref())
                 {
                     if self.fields.has_nested_dict_fields[i] {
-                        if !insert_bracketed_capture(&mut named, original_name, converted, py)? {
+                        if !insert_bracketed_capture(
+                            &mut named,
+                            original_name,
+                            converted,
+                            py,
+                            builtin_float(spec, converters),
+                        )? {
                             return Ok(py.None());
                         }
                     } else {
@@ -158,6 +164,7 @@ impl Match {
                                 py,
                                 existing_value,
                                 &converted,
+                                builtin_float(spec, converters),
                             )? {
                                 return Err(error::repeated_name_error(original_name));
                             }

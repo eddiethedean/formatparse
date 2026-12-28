@@ -130,6 +130,10 @@ Timezone Handling
 Time-only formats with ``%z`` return a timezone-aware ``datetime.time``.
 Omitting the offset produces a naive time.
 
+When a date omits the year, parsing uses the current local year to resolve
+week numbers and day-of-year values. If a directive occurs more than once,
+its last occurrence supplies the value.
+
 .. doctest::
 
    >>> parse("{:%H:%M%z}", "12:30+0530")[0].isoformat()

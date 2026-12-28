@@ -1,7 +1,7 @@
 use crate::match_rs::Evaluation;
 use crate::parser::matching::{
-    capture::strftime_merge_leader_per_field, field_capture_count, match_layout, GroupCount,
-    LayoutMatch, RegexMatchContext,
+    capture::strftime_merge_leader_per_field, field_capture_count, match_layout,
+    match_with_captures, CapturedMatchContext, GroupCount, LayoutMatch, RegexMatchContext,
 };
 use crate::pattern_cache::ConverterSnapshot;
 use crate::result::ParseResult;
@@ -19,6 +19,7 @@ use std::sync::Arc;
 pub(crate) struct CompiledFields {
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
+    pub repeated_floats: Vec<(usize, usize)>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -224,6 +225,21 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
+        let mut first_float = HashMap::new();
+        let mut repeated_floats = Vec::new();
+        for (i, (name, spec)) in field_names.iter().zip(&field_specs).enumerate() {
+            if let Some(name) = name {
+                if matches!(
+                    spec.field_type,
+                    FieldType::Float | FieldType::Scientific | FieldType::GeneralNumber
+                ) {
+                    let first = *first_float.entry(name).or_insert(i);
+                    if first != i {
+                        repeated_floats.push((first, i));
+                    }
+                }
+            }
+        }
         let field_count = field_specs.len();
         Ok(Self {
             optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
@@ -236,6 +252,7 @@ impl FormatParser {
             search_regex: Arc::new(search_regex),
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
+                repeated_floats,
                 strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
                 field_names,
@@ -258,39 +275,22 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        // Use pre-compiled search regex
-        let search_regex = if case_sensitive {
-            &self.search_regex
-        } else {
-            self.search_regex_case_insensitive
-                .as_ref()
-                .unwrap_or(&self.search_regex)
-        };
-
+        let regex = self.get_search_regex(case_sensitive);
         Python::attach(|py| {
-            if let Some(captures) = search_regex
-                .captures(string)
-                .map_err(crate::error::fancy_regex_match_error)?
-            {
-                let extra_types_ref = if let Some(ref et) = extra_types {
-                    et
-                } else {
-                    &HashMap::new()
-                };
-                return match_layout(
-                    LayoutMatch::Regex(captures),
-                    &RegexMatchContext {
-                        optional: None,
-                        case_sensitive,
-                        string,
-                        capture_remainder: false,
-                        original: self,
-                        fields: &self.fields,
-                        py,
-                        custom_converters: extra_types_ref,
-                        evaluation: &Evaluation::new(evaluate_result, extra_types.as_ref())?,
-                    },
-                );
+            let evaluation = Evaluation::new(evaluate_result, extra_types.as_ref())?;
+            let empty = HashMap::new();
+            let ctx = CapturedMatchContext {
+                pattern: &self.pattern,
+                fields: &self.fields,
+                py,
+                custom_converters: extra_types.as_ref().unwrap_or(&empty),
+                evaluation: &evaluation,
+            };
+            let mut cursor = super::scan::ScanCursor::new(&self.fields);
+            while let Some(captures) = cursor.next(regex, string)? {
+                if let Some(result) = match_with_captures(&captures, &ctx)? {
+                    return Ok(Some(result));
+                }
             }
             Ok(None)
         })

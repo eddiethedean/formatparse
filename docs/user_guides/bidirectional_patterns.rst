@@ -29,6 +29,10 @@ The `BidirectionalResult` object can format itself back using the original patte
    >>> result.format()
    '      John: 00042'
 
+With ``:F``, formatting preserves trailing fractional zeros. Integral decimals
+get a decimal point so the same pattern can parse them again. Use ``:.0F``
+to request an integer spelling.
+
 Modifying Values
 ----------------
 

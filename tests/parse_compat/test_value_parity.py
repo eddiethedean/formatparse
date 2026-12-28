@@ -331,3 +331,118 @@ def test_repeated_nan(api, kind):
 def test_repeated_nan_in_optional_and_bracketed_fields():
     assert fp.parse("{p?}/{x:F}|{x:F}", "a/nan|nan")["x"].is_nan()
     assert math.isnan(fp.parse("{d[x]:f}|{d[x]:f}", "nan|nan")["d"]["x"])
+
+
+@pytest.mark.parametrize(
+    "api",
+    ["search", "compiled.search", "findall", "findall_iter", "compiled.findall_iter"],
+)
+@pytest.mark.parametrize("kind", ["f", "F"])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_rejected_pair_does_not_hide_later_match(api, kind, deferred):
+    pattern = "{x:" + kind + "}|{x:" + kind + "}"
+    raw = match(api, pattern, "雪nan|1.0|1.0", deferred=deferred)
+    assert raw.span == (5, 12)
+    result = raw.evaluate_result() if deferred else raw
+    assert result["x"] == 1
+    assert result.spans["x"] == (9, 12)
+
+
+@pytest.mark.parametrize("api", ["findall", "findall_iter"])
+def test_retry_after_rejection_preserves_limits_and_unicode(api):
+    pattern = "{x:F}|{x:F}"
+    text = "雪inf|1.0|1.0|1.0 雪2.0|2.0"
+    for extra in [None, {"F": Decimal}]:
+        results = getattr(fp, api)(pattern, text, extra_types=extra, max_matches=2)
+        assert [(item["x"], item.span) for item in results] == [
+            (1, (5, 12)),
+            (2, (18, 25)),
+        ]
+    assert len(list(getattr(fp, api)(pattern, text, max_matches=1))) == 1
+    assert [m.span for m in getattr(fp, api)("", "雪a")] == [(0, 0), (1, 1), (2, 2)]
+
+
+def test_repeated_float_scan_distinguishes_values_near_zero():
+    pattern = "{x:f}|{x:f}"
+    text = "0.0|0.00000000000000001"
+    assert fp.search(pattern, text) is None
+    assert list(fp.findall(pattern, text)) == []
+    assert list(fp.findall_iter(pattern, text)) == []
+
+
+def test_decimal_inclusive_range_uses_decimal_bounds():
+    from decimal import FloatOperation
+
+    with localcontext() as ctx:
+        ctx.traps[FloatOperation] = True
+        for bounds in [(0.1, 0.3), (Decimal("0.1"), Decimal("0.3"))]:
+            validators = {"x": fp.in_range(*bounds)}
+            for value in ["0.1", "0.2", "0.3"]:
+                assert fp.parse("{x:F}", value, validators=validators)["x"] == Decimal(
+                    value
+                )
+                validators["x"](float(value))
+            for value in ["0.09999999999999999999", "0.30000000000000000001"]:
+                with pytest.raises(fp.ValidationError):
+                    fp.parse("{x:F}", value, validators=validators)
+
+
+@pytest.mark.parametrize(
+    "value", ["1.0e+2", "1.", "-0.", "inf", "-inf", "nan", "-nan", "1.2500"]
+)
+def test_bidirectional_decimal_formats_parseable_values(value):
+    pattern = fp.BidirectionalPattern("{n:F}|{:+F}")
+    result = pattern.parse(value + "|" + value)
+    rendered = result.format()
+    reparsed = pattern.parse(rendered, case_sensitive=True)
+    assert reparsed is not None
+    for actual in (reparsed.named["n"], reparsed.fixed[0]):
+        expected = Decimal(value)
+        assert actual.is_signed() == expected.is_signed()
+        assert actual.is_nan() if expected.is_nan() else actual == expected
+
+
+def test_bidirectional_decimal_respects_scale_and_explicit_precision():
+    pattern = fp.BidirectionalPattern("{:F}|{:.0F}|{:.2F}")
+    assert pattern.parse("1.0000|1|1.00").format() == "1.0000|1|1.00"
+
+
+@pytest.mark.parametrize("kind", ["Custom", "f", "F"])
+@pytest.mark.parametrize("name", ["x", "data[x]"])
+@pytest.mark.parametrize("nan", [float("nan"), Decimal("NaN")])
+def test_converter_nan_does_not_make_different_inputs_equal(kind, name, nan):
+    field = "{" + name + ":" + kind + "}"
+    pattern = field + "|" + field
+    extra = {kind: lambda _: nan}
+    assert fp.parse(pattern, "1.0|2.0", extra_types=extra) is None
+    assert list(fp.findall(pattern, "1.0|2.0", extra_types=extra)) == []
+    raw = fp.parse(pattern, "1.0|2.0", extra_types=extra, evaluate_result=False)
+    if name == "x":
+        with pytest.raises(ValueError, match="Repeated name"):
+            raw.evaluate_result()
+    else:
+        assert raw.evaluate_result() is None
+
+
+@pytest.mark.parametrize(
+    "fmt,text",
+    [
+        ("%U %w %z", "10 1 +0530"),
+        ("%W %w %z", "10 1 -0430"),
+        ("%Y %j %z", "2024 100 +0530"),
+        ("%m-%d %z", "02-03 +0200"),
+        ("%I:%M %p %z", "01:28 PM +0530"),
+    ],
+)
+def test_repeated_zone_preserves_other_directives(fmt, text):
+    expected = fp.parse("{:" + fmt + "}", text)[0]
+    repeated = fp.parse("{:" + fmt + " %z}", text + " " + text.split()[-1])[0]
+    assert repeated == expected
+    assert repeated.utcoffset() == expected.utcoffset()
+
+
+def test_repeated_hour_keeps_inferred_year_and_zone():
+    result = fp.parse("{:%H %H %m-%d %z}", "08 09 02-03 +0530")[0]
+    assert result.hour == 9
+    assert result.year == datetime.now().astimezone().year
+    assert result.utcoffset() == timedelta(hours=5, minutes=30)

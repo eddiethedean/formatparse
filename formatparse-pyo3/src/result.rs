@@ -113,6 +113,7 @@ impl ParseResult {
         py: Python<'_>,
         left: &Py<PyAny>,
         right: &Py<PyAny>,
+        allow_nan: bool,
     ) -> PyResult<bool> {
         let (left, right) = (left.bind(py), right.bind(py));
         if !left.is_instance_of::<Self>() || !right.is_instance_of::<Self>() {
@@ -120,6 +121,7 @@ impl ParseResult {
                 py,
                 left.as_unbound(),
                 right.as_unbound(),
+                allow_nan,
             );
         }
         // Child results can appear below bracket dictionaries. Walk these

@@ -1,3 +1,4 @@
+use super::scan::ScanCursor;
 use crate::parser::format_parser::FormatParser;
 use crate::parser::matching::{match_with_captures, match_with_captures_raw, CapturedMatchContext};
 use crate::unicode_offsets::ByteCharIndexCursor;
@@ -24,8 +25,7 @@ pub struct FindallIter {
     extra_types: HashMap<String, Py<PyAny>>,
     max_matches: Option<usize>,
     matches_emitted: usize,
-    last_end: usize,
-    search_pos: usize,
+    cursor: ScanCursor,
     span_cursor: ByteCharIndexCursor,
     ascii_haystack: bool,
 }
@@ -52,6 +52,7 @@ impl FindallIter {
             && !has_nested_dicts
             && !has_nested_format_fields;
         Ok(Self {
+            cursor: ScanCursor::new(&parser.fields),
             parser,
             haystack,
             case_sensitive,
@@ -60,8 +61,6 @@ impl FindallIter {
             extra_types,
             max_matches,
             matches_emitted: 0,
-            last_end: 0,
-            search_pos: 0,
             span_cursor: ByteCharIndexCursor::default(),
             ascii_haystack,
         })
@@ -102,112 +101,39 @@ impl FindallIter {
         slf
     }
 
-    fn __next__(mut slf: PyRefMut<'_, Self>, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        if slf.at_match_limit() {
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if self.at_match_limit() {
             return Ok(None);
         }
-        if slf.fast_path {
-            loop {
-                if slf.at_match_limit() || slf.search_pos > slf.haystack.len() {
-                    return Ok(None);
-                }
-                let search_regex = slf.parser.get_search_regex(slf.case_sensitive);
-                let Some(caps) = search_regex
-                    .captures_from_pos(slf.haystack.as_str(), slf.search_pos)
-                    .map_err(crate::error::fancy_regex_match_error)?
-                else {
-                    return Ok(None);
-                };
-                let Some(m0) = caps.get(0) else {
-                    return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                        "regex match missing capture group 0",
-                    ));
-                };
-                let match_start = m0.start();
-                let match_end = m0.end();
-
-                if match_start < slf.last_end {
-                    slf.search_pos = slf.last_end.max(match_start.saturating_add(1));
-                    continue;
-                }
-
-                match match_with_captures_raw(&caps, &slf.haystack, match_start, &slf.parser.fields)
-                {
-                    Ok(Some(mut raw_data)) => {
-                        slf.last_end = match_end;
-                        if match_start == match_end {
-                            slf.last_end += 1;
-                        }
-                        slf.search_pos = slf.last_end;
-                        slf.matches_emitted += 1;
-                        slf.normalize_raw_item_spans(&mut raw_data);
-                        let pr = raw_data.to_parse_result(py)?;
-                        return Ok(Some(pr.into_py_any(py)?));
+        let regex = self.parser.get_search_regex(self.case_sensitive);
+        while let Some(caps) = self.cursor.next(regex, &self.haystack)? {
+            if self.fast_path {
+                match match_with_captures_raw(&caps, &self.parser.fields) {
+                    Ok(Some(mut data)) => {
+                        self.cursor.accept();
+                        self.matches_emitted += 1;
+                        self.normalize_raw_item_spans(&mut data);
+                        return Ok(Some(data.to_parse_result(py)?.into_py_any(py)?));
                     }
-                    Ok(None) => {
-                        slf.search_pos = match_start.saturating_add(1);
-                        continue;
-                    }
-                    Err(_) => {
-                        slf.fast_path = false;
-                        if slf.last_end == 0 {
-                            slf.search_pos = 0;
-                        }
-                        break;
-                    }
+                    Ok(None) => continue,
+                    Err(_) => self.fast_path = false,
                 }
             }
-        }
-
-        loop {
-            if slf.at_match_limit() || slf.search_pos > slf.haystack.len() {
-                return Ok(None);
-            }
-            let search_regex = slf.parser.get_search_regex(slf.case_sensitive);
-            let Some(caps) = search_regex
-                .captures_from_pos(slf.haystack.as_str(), slf.search_pos)
-                .map_err(crate::error::fancy_regex_match_error)?
-            else {
-                return Ok(None);
-            };
-            let Some(m0) = caps.get(0) else {
-                return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                    "regex match missing capture group 0",
-                ));
-            };
-            let match_start = m0.start();
-            let match_end = m0.end();
-
-            if match_start < slf.last_end {
-                slf.search_pos = slf.last_end.max(match_start.saturating_add(1));
-                continue;
-            }
-
             let ctx = CapturedMatchContext {
-                pattern: &slf.parser.pattern,
-                fields: &slf.parser.fields,
+                pattern: &self.parser.pattern,
+                fields: &self.parser.fields,
                 py,
-                custom_converters: &slf.extra_types,
-                evaluation: &slf.evaluation,
+                custom_converters: &self.extra_types,
+                evaluation: &self.evaluation,
             };
-
-            match match_with_captures(&caps, &ctx)? {
-                Some(result) => {
-                    slf.last_end = match_end;
-                    if match_start == match_end {
-                        slf.last_end += 1;
-                    }
-                    slf.search_pos = slf.last_end;
-                    slf.matches_emitted += 1;
-                    slf.normalize_item_spans(result.bind(py))?;
-                    return Ok(Some(result));
-                }
-                None => {
-                    slf.search_pos = match_start.saturating_add(1);
-                    continue;
-                }
+            if let Some(result) = match_with_captures(&caps, &ctx)? {
+                self.cursor.accept();
+                self.matches_emitted += 1;
+                self.normalize_item_spans(result.bind(py))?;
+                return Ok(Some(result));
             }
         }
+        Ok(None)
     }
 
     fn __repr__(&self) -> String {

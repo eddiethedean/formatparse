@@ -12,6 +12,31 @@ pub fn match_with_captures(
     captures: &Captures<'_, str>,
     ctx: &CapturedMatchContext<'_>,
 ) -> PyResult<Option<Py<PyAny>>> {
+    // A deferred scan must still choose the right match. Only compare repeated
+    // built-in numeric captures here, never run a user converter during scanning.
+    if matches!(ctx.evaluation, Evaluation::Deferred(_)) {
+        for &(first, next) in &ctx.fields.repeated_floats {
+            let spec = &ctx.fields.field_specs[first];
+            if !super::builtin_float(spec, ctx.custom_converters) {
+                continue;
+            }
+            let Some(a) = ctx.fields.capture(captures, first) else {
+                continue;
+            };
+            let Some(b) = ctx.fields.capture(captures, next) else {
+                continue;
+            };
+            use crate::parser::raw_match::convert_value_raw;
+            if let (Ok(left), Ok(right)) = (
+                convert_value_raw(spec, a.as_str()),
+                convert_value_raw(spec, b.as_str()),
+            ) {
+                if matches!(super::raw::values_equal(&left, &right), Ok(false)) {
+                    return Ok(None);
+                }
+            }
+        }
+    }
     let full = captures.get(0).ok_or_else(|| {
         pyo3::exceptions::PyRuntimeError::new_err("regex match missing capture group 0")
     })?;
@@ -147,11 +172,22 @@ fn materialize<'a>(
             continue;
         };
         if fields.has_nested_dict_fields[i] {
-            if !insert_bracketed_capture(&mut named, name, value, py)? {
+            if !insert_bracketed_capture(
+                &mut named,
+                name,
+                value,
+                py,
+                super::builtin_float(spec, ctx.custom_converters),
+            )? {
                 return Ok(None);
             }
         } else if let Some(existing) = named.get(name) {
-            if !super::repeated_equal(py, existing, &value)? {
+            if !super::repeated_equal(
+                py,
+                existing,
+                &value,
+                super::builtin_float(spec, ctx.custom_converters),
+            )? {
                 return Ok(None);
             }
         } else {

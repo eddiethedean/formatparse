@@ -220,7 +220,12 @@ impl OptionalFields {
             if let ConvertOutcome::Ok(scalar) = convert_builtin_scalar(spec, value) {
                 let converted = scalar.to_py_object(ctx.py)?;
                 if let Some(previous) = seen.insert(name, converted.clone_ref(ctx.py)) {
-                    if !super::matching::repeated_equal(ctx.py, &previous, &converted)? {
+                    if !super::matching::repeated_equal(
+                        ctx.py,
+                        &previous,
+                        &converted,
+                        super::matching::builtin_float(spec, ctx.custom_converters),
+                    )? {
                         return Ok(false);
                     }
                 }

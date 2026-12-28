@@ -22,6 +22,31 @@ def _reject_unsafe_format_pattern(pattern: str) -> None:
         )
 
 
+class _FixedDecimal:
+    """Render Decimal values using spellings accepted by the F parser."""
+
+    def __init__(self, value: Decimal) -> None:
+        self.value = value
+
+    def __format__(self, spec: str) -> str:
+        if not spec.endswith("F"):
+            return format(self.value, spec)
+        if self.value.is_infinite():
+            return format(float(self.value), spec)
+        if self.value.is_nan():
+            return format(self.value, spec).replace("NaN", "NAN")
+        # Decimal.__format__ may omit the point for integral values. A bare
+        # integer is valid only when the caller explicitly requested .0F.
+        exponent = self.value.as_tuple().exponent
+        if (
+            isinstance(exponent, int)
+            and exponent >= 0
+            and not re.search(r"\.\d+F$", spec)
+        ):
+            spec = spec[:-1] + ".1F"
+        return format(self.value, spec)
+
+
 def _format_args_kwargs(
     pattern: str,
     field_constraints: List[FieldConstraint],
@@ -29,6 +54,12 @@ def _format_args_kwargs(
     fixed: List[Any],
 ) -> str:
     """Format using field constraint order for mixed named and positional fields."""
+
+    def operand(value: Any, constraint: FieldConstraint) -> Any:
+        if constraint["type"] == "F" and isinstance(value, Decimal):
+            return _FixedDecimal(value)
+        return value
+
     args: List[Any] = []
     kwargs: Dict[str, Any] = {}
     pos_idx = 0
@@ -36,9 +67,9 @@ def _format_args_kwargs(
         name = constraint["name"]
         if name:
             if name in named:
-                kwargs[name] = named[name]
+                kwargs[name] = operand(named[name], constraint)
         elif pos_idx < len(fixed):
-            args.append(fixed[pos_idx])
+            args.append(operand(fixed[pos_idx], constraint))
             pos_idx += 1
     return pattern.format(*args, **kwargs)
 

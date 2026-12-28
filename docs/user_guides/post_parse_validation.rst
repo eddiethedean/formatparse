@@ -30,6 +30,10 @@ checks. Email and URL checks are **heuristic**, not full RFC compliance or a sec
    r = parse("{name} {age:d}", "Ada 42", pipeline=pipe)
    assert r.named["age"] == 42
 
+For ``:F`` fields, :func:`~formatparse.in_range` compares float bounds using
+their decimal spelling. For example, ``in_range(0.1, 0.3)`` accepts both
+``Decimal("0.1")`` and ``Decimal("0.3")``.
+
 See :doc:`../api/validation` for the full API and issues
 `#10 <https://github.com/eddiethedean/formatparse/issues/10>`_,
 `#11 <https://github.com/eddiethedean/formatparse/issues/11>`_.

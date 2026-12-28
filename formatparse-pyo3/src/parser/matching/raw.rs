@@ -6,8 +6,6 @@ use crate::parser::format_parser::CompiledFields;
 
 pub fn match_with_captures_raw(
     captures: &Captures<'_, str>,
-    _string: &str,
-    _match_start: usize,
     fields: &CompiledFields,
 ) -> Result<Option<RawMatchData>, String> {
     let field_specs = &fields.field_specs;
@@ -84,13 +82,11 @@ pub(crate) fn values_equal(a: &RawValue, b: &RawValue) -> Result<bool, String> {
     Ok(match (a, b) {
         (RawValue::String(s1), RawValue::String(s2)) => s1 == s2,
         (RawValue::Integer(n1), RawValue::Integer(n2)) => n1 == n2,
-        (RawValue::Float(f1), RawValue::Float(f2)) => {
-            f1 == f2 || (f1 - f2).abs() < f64::EPSILON || super::same_nan(*f1, *f2)
-        }
+        (RawValue::Float(f1), RawValue::Float(f2)) => f1 == f2 || super::same_nan(*f1, *f2),
         // Compare repeated decimals numerically without losing precision or scale.
         (RawValue::Decimal(_), RawValue::Decimal(_)) => {
             return pyo3::Python::attach(|py| -> pyo3::PyResult<bool> {
-                super::repeated_equal(py, &a.to_py_object(py)?, &b.to_py_object(py)?)
+                super::repeated_equal(py, &a.to_py_object(py)?, &b.to_py_object(py)?, true)
             })
             .map_err(|e| e.to_string());
         }

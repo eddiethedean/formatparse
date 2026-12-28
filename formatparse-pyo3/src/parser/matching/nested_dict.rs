@@ -49,10 +49,11 @@ pub(crate) fn insert_bracketed_capture(
     name: &str,
     value: Py<PyAny>,
     py: Python<'_>,
+    allow_nan: bool,
 ) -> PyResult<bool> {
     let path = crate::parser::parse_field_path(name);
     if let Some(existing) = get_nested_dict_value(named, &path, py)? {
-        if !crate::result::ParseResult::capture_values_equal(py, &existing, &value)? {
+        if !crate::result::ParseResult::capture_values_equal(py, &existing, &value, allow_nan)? {
             return Ok(false);
         }
     }
