@@ -1,6 +1,6 @@
 import pytest
 
-from formatparse import Result
+from formatparse import Result, parse
 
 
 def test_fixed_access():
@@ -11,6 +11,31 @@ def test_fixed_access():
         r[2]
     with pytest.raises(KeyError):
         r["spam"]
+
+
+def test_negative_indices_count_only_fixed_fields():
+    r = parse("{:d} {label} {:d}", "10 item 20")
+    assert r[-1] == r.fixed[-1] == 20
+    assert r[-2] == r.fixed[-2] == 10
+    assert r["label"] == "item"
+    assert -1 in r
+    assert -3 not in r
+
+
+@pytest.mark.parametrize("index", [-3, -(2**63), -(2**100), 2**100])
+def test_out_of_range_integer_index(index):
+    with pytest.raises(IndexError):
+        Result((1, 2), {}, None)[index]
+
+
+def test_negative_index_without_fixed_fields():
+    with pytest.raises(IndexError):
+        Result((), {"label": "item"}, None)[-1]
+
+
+def test_non_integer_index():
+    with pytest.raises(TypeError):
+        Result((1, 2), {}, None)[-1.0]
 
 
 def test_slice_access():

@@ -1,8 +1,9 @@
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
+use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySlice, PyString, PyTuple};
+use pyo3::types::{PyDict, PyInt, PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -201,6 +202,15 @@ impl ParseResult {
         spans_as_char_indices_with_cursor(haystack, &mut self.span, &mut self.field_spans, cursor);
     }
 
+    fn fixed_at(&self, index: isize) -> Option<&Py<PyAny>> {
+        let position = if index < 0 {
+            self.fixed.len().checked_add_signed(index)?
+        } else {
+            index as usize
+        };
+        self.fixed.get(position)
+    }
+
     /// Rich but bounded string for `__repr__` / `__str__` (sorted `named` keys for stability).
     fn format_display(&self, py: Python<'_>) -> PyResult<String> {
         const MAX_KEYS: usize = 12;
@@ -374,13 +384,13 @@ impl ParseResult {
 
                 let tuple = PyTuple::new(py, result)?;
                 Ok(tuple.into())
-            } else if let Ok(idx) = key.extract::<usize>() {
-                self.fixed
-                    .get(idx)
+            } else if let Ok(idx) = key.extract::<isize>() {
+                self.fixed_at(idx)
                     .map(|obj| obj.clone_ref(py))
-                    .ok_or_else(|| {
-                        PyErr::new::<pyo3::exceptions::PyIndexError, _>("Index out of range")
-                    })
+                    .ok_or_else(|| PyIndexError::new_err("Index out of range"))
+            } else if key.is_instance_of::<PyInt>() {
+                // A Python integer too large for isize cannot index any tuple.
+                Err(PyIndexError::new_err("Index out of range"))
             } else if let Ok(name) = key.extract::<String>() {
                 self.named
                     .get(&name)
@@ -401,8 +411,8 @@ impl ParseResult {
 
     fn __contains__(&self, key: &Bound<'_, PyAny>) -> PyResult<bool> {
         Python::attach(|_py| {
-            if let Ok(idx) = key.extract::<usize>() {
-                Ok(idx < self.fixed.len())
+            if let Ok(idx) = key.extract::<isize>() {
+                Ok(self.fixed_at(idx).is_some())
             } else if let Ok(name) = key.extract::<String>() {
                 Ok(self.named.contains_key(&name))
             } else {
