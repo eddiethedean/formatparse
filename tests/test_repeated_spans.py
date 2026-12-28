@@ -1,0 +1,76 @@
+"""All occurrences use the original field name and Python character offsets."""
+
+import pytest
+
+import formatparse as fp
+
+
+def test_all_spans_for_equal_typed_values():
+    parser = fp.compile("{x:d}|{x:d}|{x:d}")
+    text = "042|42|0042"
+    match = parser.parse(text, evaluate_result=False)
+    for result in (
+        parser.parse(text),
+        match.evaluate_result(),
+        match.evaluate_result(),
+    ):
+        assert result.named == {"x": 42}
+        assert result.field_spans == result.spans == {"x": (7, 11)}
+        assert result.path_spans == {("x",): (7, 11)}
+        assert result.spans_for("x") == [(0, 3), (4, 6), (7, 11)]
+        result.spans_for("x").clear()
+        assert [text[a:b] for a, b in result.spans_for("x")] == ["042", "42", "0042"]
+
+
+def test_single_missing_and_empty_captures():
+    result = fp.parse("{}:{name}", "a:猫")
+    assert result.spans_for("name") == [(2, 3)]
+    assert result.spans_for("0") == []
+    assert result.spans_for("missing") == []
+    assert fp.parse("{x}|{y?}", "x").spans_for("y") == []
+    assert fp.parse("{x}", "").spans_for("x") == [(0, 0)]
+
+
+@pytest.mark.parametrize("evaluate", [True, False])
+def test_unicode_search_and_iteration_keep_absolute_offsets(evaluate):
+    pattern = "[{x}|{x}]"
+    parser = fp.compile(pattern)
+    text = "猫🙂[猫|猫] 雪[é|é]"
+    expected = [[(3, 4), (5, 6)], [(10, 11), (12, 13)]]
+
+    def spans(item):
+        result = item if evaluate else item.evaluate_result()
+        return result.spans_for("x")
+
+    assert spans(parser.search(text, evaluate_result=evaluate)) == expected[0]
+    assert (
+        spans(fp.search(pattern, text, pos=8, evaluate_result=evaluate)) == expected[1]
+    )
+    for results in (
+        fp.findall(pattern, text, evaluate_result=evaluate),
+        parser.findall_iter(text, evaluate_result=evaluate),
+    ):
+        assert [spans(item) for item in results] == expected
+    batch = fp.parse_batch("{x}|{x}", ["猫|猫", "é|é"], evaluate_result=evaluate)
+    assert [spans(item) for item in batch] == [[(0, 1), (2, 3)]] * 2
+
+
+def test_original_names_and_individual_date_fragments():
+    result = fp.parse("{line[id]:d}|{line[id]:d}", "01|1")
+    assert result.spans_for("line[id]") == [(0, 2), (3, 4)]
+    result = fp.parse("{date:%Y}-{date:%m}-{date:%d}", "2026-01-02")
+    assert result.field_spans == {"date": (0, 10)}
+    assert result.spans_for("date") == [(0, 4), (5, 7), (8, 10)]
+
+
+def test_interleaved_names_have_independent_spans():
+    result = fp.parse("{a:d}:{b:w}:{a:d}:{b:w}", "01:cat:1:cat")
+    assert result.spans_for("a") == [(0, 2), (7, 8)]
+    assert result.spans_for("b") == [(3, 6), (9, 12)]
+
+
+def test_repeated_names_still_require_equal_values():
+    parser = fp.compile("{x:d}|{x:d}")
+    assert parser.parse("01|2") is None
+    with pytest.raises(ValueError, match="Repeated name"):
+        parser.parse("01|2", evaluate_result=False).evaluate_result()

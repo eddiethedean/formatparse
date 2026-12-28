@@ -1,3 +1,4 @@
+use crate::field_spans::FieldSpans;
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
@@ -37,7 +38,7 @@ pub struct ParseResult {
     #[pyo3(get)]
     pub named: HashMap<String, Py<PyAny>>,
     pub span: (usize, usize),
-    pub field_spans: HashMap<String, (usize, usize)>, // Maps field index/name to (start, end)
+    pub(crate) field_spans: FieldSpans, // Maps field index/name to (start, end)
     children: Option<Arc<ChildCaptures>>,
 }
 
@@ -80,16 +81,16 @@ impl ParseResult {
             fixed,
             named,
             span,
-            field_spans: HashMap::new(),
+            field_spans: FieldSpans::default(),
             children: None,
         }
     }
 
-    pub fn new_with_spans(
+    pub(crate) fn new_with_spans(
         fixed: Vec<Py<PyAny>>,
         named: HashMap<String, Py<PyAny>>,
         span: (usize, usize),
-        field_spans: HashMap<String, (usize, usize)>,
+        field_spans: FieldSpans,
     ) -> Self {
         Self {
             fixed,
@@ -170,9 +171,9 @@ impl ParseResult {
         let py = output.py();
         // A merged datetime may start before an alias but finish after it.
         // Visit spans in order of their final fragment so the last capture wins.
-        let mut spans: Vec<_> = self.field_spans.iter().collect();
-        spans.sort_unstable_by_key(|&(key, &(start, end))| (end, start, key));
-        for (key, &(start, end)) in spans {
+        let mut spans: Vec<_> = self.field_spans.primary().collect();
+        spans.sort_unstable_by_key(|&(key, (start, end))| (end, start, key));
+        for (key, (start, end)) in spans {
             let depth = path.len();
             if let Ok(index) = key.parse::<usize>() {
                 path.push(index.into_py_any(py)?);
@@ -201,12 +202,7 @@ impl ParseResult {
 
     pub fn with_offset(mut self, offset: usize) -> Self {
         self.span = (self.span.0 + offset, self.span.1 + offset);
-        // Adjust all field spans by offset
-        self.field_spans = self
-            .field_spans
-            .into_iter()
-            .map(|(k, (start, end))| (k, (start + offset, end + offset)))
-            .collect();
+        self.field_spans.add_offset(offset);
         self
     }
 
@@ -445,10 +441,19 @@ impl ParseResult {
         Ok(output)
     }
 
+    /// Return every character span for a named field in capture order.
+    /// Missing or omitted fields return an empty list.
+    fn spans_for(&self, name: &str) -> Vec<(usize, usize)> {
+        if name.parse::<usize>().is_ok() {
+            return Vec::new();
+        }
+        self.field_spans.occurrences(name).to_vec()
+    }
+
     #[getter]
     fn field_spans(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let dict = pyo3::types::PyDict::new(py);
-        for (key, value) in &self.field_spans {
+        for (key, value) in self.field_spans.primary() {
             if key.parse::<usize>().is_ok() {
                 continue;
             }
@@ -462,7 +467,7 @@ impl ParseResult {
     fn spans(&self) -> PyResult<Py<PyAny>> {
         Python::attach(|py| {
             let dict = pyo3::types::PyDict::new(py);
-            for (key, value) in &self.field_spans {
+            for (key, value) in self.field_spans.primary() {
                 let py_key: Py<PyAny> = if let Ok(idx) = key.parse::<usize>() {
                     idx.into_py_any(py)?
                 } else {

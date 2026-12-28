@@ -1,5 +1,6 @@
 //! Raw match data without Python objects (for batch processing).
 
+use crate::field_spans::FieldSpans;
 use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome};
 use crate::unicode_offsets::{spans_as_char_indices_with_cursor, ByteCharIndexCursor};
 use formatparse_core::FieldSpec;
@@ -14,7 +15,7 @@ pub struct RawMatchData {
     pub fixed: Vec<RawValue>,
     pub named: HashMap<String, RawValue>,
     pub span: (usize, usize),
-    pub field_spans: HashMap<String, (usize, usize)>,
+    pub(crate) field_spans: FieldSpans,
 }
 
 /// Raw value types (Rust types, not Python objects)
@@ -33,7 +34,7 @@ impl RawMatchData {
             fixed: Vec::new(),
             named: HashMap::new(),
             span: (0, 0),
-            field_spans: HashMap::new(),
+            field_spans: FieldSpans::default(),
         }
     }
 
@@ -42,7 +43,7 @@ impl RawMatchData {
             fixed: Vec::with_capacity(field_count),
             named: HashMap::with_capacity(field_count),
             span: (0, 0),
-            field_spans: HashMap::with_capacity(field_count),
+            field_spans: FieldSpans::with_capacity(field_count),
         }
     }
 

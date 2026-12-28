@@ -94,7 +94,7 @@ fn materialize<'a>(
     let mut fixed = Vec::new();
     let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
     let mut children = ChildCaptures::new();
-    let mut field_spans: HashMap<String, (usize, usize)> = HashMap::with_capacity(count);
+    let mut field_spans = crate::field_spans::FieldSpans::with_capacity(count);
     let mut position = 0;
 
     for (i, spec) in fields.field_specs.iter().enumerate() {
@@ -108,15 +108,11 @@ fn materialize<'a>(
         let end = start + text.len();
         let name = &fields.field_names[i];
         let key = name.clone().unwrap_or_else(|| position.to_string());
-        // Repeated dates span all their fragments. Other repeated fields
-        // report the last occurrence, even when their converted values agree.
-        if fields.strftime_leader[i].is_some_and(|leader| leader != i) {
-            if let Some(span) = field_spans.get_mut(&key) {
-                span.1 = end;
-            }
+        let date_fragment = fields.strftime_leader[i].is_some_and(|leader| leader != i);
+        field_spans.record(key, (start, end), date_fragment);
+        if date_fragment {
             continue;
         }
-        field_spans.insert(key, (start, end));
         if name.is_none() {
             position += 1;
         }
