@@ -1,0 +1,182 @@
+"""Structural matching on compiled parsers (issue #251)."""
+
+import pytest
+
+import formatparse as fp
+
+
+@pytest.mark.parametrize("case_sensitive", [False, True])
+@pytest.mark.parametrize(
+    "pattern, rows",
+    [
+        ("ID: {id:d}", ["ID: 123", "prefix ID: 123", "id: 5", "ID: 1, ID: 2", ""]),
+        ("雪{word:w}!", ["雪猫!", "🙂雪Ö!雪é!", "雪!", ""]),
+        ("{name}: {text}", ["A: hello\nworld", "B: ", ": ", ""]),
+        ("{id:d}/{note?}", ["1", "2/猫", "2/", "bad"]),
+        ("{x}", ["", "🙂", "abc"]),
+        ("", ["", "a", "猫🙂"]),
+        ("aba", ["aba", "ababa", "ABABA"]),
+    ],
+)
+def test_deferred_parity(pattern, rows, case_sensitive):
+    parser = fp.compile(pattern)
+    expected = []
+    for text in rows:
+        full = parser.parse(text, case_sensitive=case_sensitive, evaluate_result=False)
+        expected.append(full is not None)
+        assert parser.is_match(text, case_sensitive=case_sensitive) is expected[-1]
+        hits = list(
+            parser.findall_iter(
+                text, case_sensitive=case_sensitive, evaluate_result=False
+            )
+        )
+        count = parser.count_matches(text, case_sensitive=case_sensitive)
+        assert count == len(hits)
+        first = parser.search(
+            text, case_sensitive=case_sensitive, evaluate_result=False
+        )
+        assert (count > 0) == (first is not None)
+    mask = parser.match_mask(iter(rows), case_sensitive=case_sensitive)
+    assert mask == expected
+    assert all(type(item) is bool for item in mask)
+
+
+def test_defaults_and_empty_batch():
+    parser = fp.compile("ID: {id:d}")
+    assert parser.is_match("id: 123")
+    assert not parser.is_match("prefix ID: 123")
+    assert parser.count_matches("ID: 1, id: 2") == 2
+    assert parser.match_mask(("ID: 1", "invalid", "id: 2")) == [True, False, True]
+    assert parser.match_mask([]) == []
+
+
+@pytest.mark.parametrize(
+    "pattern, valid, invalid",
+    [
+        ("{x}|{x}", "猫|猫", "猫|犬"),
+        ("{x:w}|{x:w}", "Cat|Cat", "Cat|cat"),
+        ("{x:d}|{x:d}", "01|1", "1|2"),
+        ("{p[id]:d}|{p[id]:d}", "0xA|10", "5|6"),
+        ("{x:g}|{x:g}", "1|1.0", "9007199254740993|9007199254740992.0"),
+        ("{x:F}|{x:F}", "1.0|1.00", "9007199254740992.0|9007199254740993.0"),
+        ("{x:F}|{x:F}", "-0.00|0.0", "nan|-nan"),
+        ("{x:F}|{x:F}", "٢.٠|2.0", "1.0|10.0"),
+        ("{x:F}|{x:F}", "2.0e+1|20.0", "2.0e-1|20.0"),
+        ("{x:f}|{x:f}", "NaN|nan", "-nan|nan"),
+        ("{prefix?}:{x:d}|{x:d}", "a:01|1", "a:1|2"),
+        ("{child:{x:d}/{x:d}}", "1/1", "1/2"),
+    ],
+)
+def test_repeated_constraints(pattern, valid, invalid):
+    # A deferred match can postpone rejection until evaluate_result().
+    parser = fp.compile(pattern)
+    assert parser.parse(valid, evaluate_result=False).evaluate_result() is not None
+    assert parser.parse(invalid) is None
+    assert parser.is_match(valid)
+    assert not parser.is_match(invalid)
+    assert parser.match_mask([invalid, valid]) == [False, True]
+    for text in (valid, invalid):
+        assert parser.count_matches(text) == len(list(parser.findall_iter(text)))
+
+
+def test_rejected_repetition_does_not_skip_overlapping_hit():
+    parser = fp.compile("{x:d}|{x:d}")
+    text = "🙂12|2, 3|4, 05|5"
+    matches = parser.findall_iter(text, evaluate_result=False)
+    assert sum(m.evaluate_result() is not None for m in matches) == 2
+    assert parser.count_matches(text) == 2
+
+
+def test_custom_patterns_and_overrides_never_call_converters():
+    @fp.with_pattern(r"([a-z]+)", regex_group_count=1)
+    def word(text):
+        pytest.fail("word converter ran")
+
+    @fp.with_pattern(r"[0-9]+")
+    def number(text):
+        pytest.fail("number converter ran")
+
+    parser = fp.compile("[{x:Token}|{x:Token}]", {"Token": word})
+    rows = ["[a|a]", "[a|b]", "[1|1]"]
+    assert parser.match_mask(rows) == [True, False, False]
+    assert parser.is_match(rows[0])
+    assert parser.count_matches(" ".join(rows)) == 1
+    override = {"Token": number}
+    assert parser.is_match(rows[2], extra_types=override)
+    assert parser.match_mask(rows, extra_types=override) == [False, False, True]
+    assert parser.count_matches(" ".join(rows), extra_types=override) == 1
+    word.pattern = "(猫+)"
+    assert parser.match_mask(["[猫|猫]", rows[0]]) == [True, False]
+
+
+@pytest.mark.parametrize("pattern", ["{d:ti}", "{d:%Y}-{d:%m}-{d:%d}"])
+def test_structural_match_can_fail_conversion(pattern):
+    parser = fp.compile(pattern)
+    bad = "2024-02-31"
+    assert parser.is_match(bad)
+    assert parser.match_mask([bad, "invalid"]) == [True, False]
+    assert parser.count_matches(bad) == 1
+    with pytest.raises(ValueError):
+        parser.parse(bad)
+
+
+@pytest.mark.parametrize("pattern", ["a*", "(?=猫)", r"\G", ""])
+@pytest.mark.parametrize("text", ["", "aa", "aa🙂猫", "猫猫"])
+def test_zero_width_progress(pattern, text):
+    @fp.with_pattern(pattern)
+    def never(value):
+        pytest.fail("converter ran")
+
+    parser = fp.compile("{:Token}", {"Token": never})
+    assert parser.count_matches(text) == sum(
+        1 for _ in parser.findall_iter(text, evaluate_result=False)
+    )
+
+
+def test_optional_layouts_and_constraints():
+    parser = fp.compile("{prefix?}:{x}|{x}")
+    assert parser.match_mask(["a:b|a:b", "a:b|c"]) == [True, False]
+    assert not fp.compile("{x:>4.4}:{tail?}").is_match("  a :tail")
+    with pytest.raises(ValueError, match="conflicts"):
+        fp.compile("{person[id]:d}/{person?}").is_match("123/John")
+    with pytest.raises(fp.OptionalFieldLimitError):
+        fp.compile("{id:d}|{a?}|{b?}|{c?}|{d?}|{e?}|{f?}|{g?}").match_mask(["bad"])
+
+
+@pytest.mark.parametrize("rows", ["", "abc", b"", b"abc", ["ok", None], 42])
+def test_invalid_batch(rows):
+    with pytest.raises(TypeError):
+        fp.compile("{}").match_mask(rows)
+
+
+@pytest.mark.parametrize("method", ["is_match", "count_matches", "match_mask"])
+@pytest.mark.parametrize("error", ["null byte", "maximum allowed length"])
+def test_validation(method, error):
+    invalid = "\0" if error == "null byte" else "x" * 10_000_001
+    with pytest.raises(ValueError, match=error):
+        getattr(fp.compile("{}"), method)(
+            ["ok", invalid] if method == "match_mask" else invalid
+        )
+
+
+def test_no_match_wrappers_or_builtin_overrides(monkeypatch):
+    import _formatparse
+
+    def forbidden(*args):
+        pytest.fail("created a deferred Match or called a converter")
+
+    monkeypatch.setattr(_formatparse, "Match", forbidden)
+    parser = fp.compile("{id:d}", {"d": forbidden})
+    assert parser.is_match("1")
+    assert parser.match_mask(["1", "?", "2"]) == [True, False, True]
+    assert parser.count_matches("1,2") == 2
+
+
+def test_zero_width_with_repeated_captures():
+    @fp.with_pattern("a*")
+    def never(value):
+        pytest.fail("converter ran")
+
+    parser = fp.compile("{x:Token}{x:Token}", {"Token": never})
+    assert parser.count_matches("猫🙂") == 3
+    assert parser.count_matches("") == 1

@@ -1,7 +1,7 @@
 use crate::error;
 use crate::match_rs::Evaluation;
 use crate::parser::findall_iter::FindallIter;
-use crate::parser::format_parser::FormatParser;
+use crate::parser::format_parser::{Converters, FormatParser};
 use crate::pattern_cache::get_or_create_normalized_parser;
 use fancy_regex::Regex;
 use formatparse_core::count_capturing_groups;
@@ -10,7 +10,7 @@ use formatparse_core::{FieldSpec, FieldType};
 use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAnyMethods, PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyAnyMethods, PyBytes, PyDict, PyList, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,6 +32,14 @@ pub(crate) fn merge_call_extra_types(
         merged.extend(provided);
     }
     Ok(Some(merged))
+}
+
+fn validate_input(string: &str) -> PyResult<()> {
+    validate_input_length(string).map_err(PyValueError::new_err)?;
+    if string.contains('\0') {
+        return Err(PyValueError::new_err("Input string contains null byte"));
+    }
+    Ok(())
 }
 
 impl FormatParser {
@@ -91,6 +99,41 @@ impl FormatParser {
         Ok(list)
     }
 
+    fn with_converters<T>(
+        &self,
+        extra_types: Option<Converters>,
+        run: impl FnOnce(Option<&Converters>) -> PyResult<T>,
+    ) -> PyResult<T> {
+        let merged;
+        let converters = if extra_types.is_some() {
+            merged = Python::attach(|py| {
+                merge_call_extra_types(py, &self.stored_extra_types, extra_types)
+            })?;
+            merged.as_ref()
+        } else {
+            self.stored_extra_types.as_ref()
+        };
+        run(converters)
+    }
+
+    fn with_compiled<T>(
+        &self,
+        extra_types: Option<Converters>,
+        run: impl FnOnce(&Self, Option<&Converters>) -> PyResult<T>,
+    ) -> PyResult<T> {
+        self.with_converters(extra_types, |converters| {
+            let cached = self.refreshed(converters)?;
+            run(cached.as_deref().unwrap_or(self), converters)
+        })
+    }
+
+    fn refreshed(&self, converters: Option<&Converters>) -> PyResult<Option<Arc<Self>>> {
+        if converters.is_some() || crate::pattern_cache::uses_time_locale(&self.pattern) {
+            return get_or_create_normalized_parser(&self.pattern, converters).map(Some);
+        }
+        Ok(None)
+    }
+
     /// Both compiled calls and composed captures use the child's own converters
     /// and refresh cached regexes when converter metadata or LC_TIME can change.
     pub(crate) fn parse_compiled(
@@ -100,14 +143,8 @@ impl FormatParser {
         converters: Option<&HashMap<String, Py<PyAny>>>,
         evaluation: &Evaluation,
     ) -> PyResult<Option<Py<PyAny>>> {
-        let cached;
-        let parser =
-            if converters.is_some() || crate::pattern_cache::uses_time_locale(&self.pattern) {
-                cached = get_or_create_normalized_parser(&self.pattern, converters)?;
-                cached.as_ref()
-            } else {
-                self
-            };
+        let cached = self.refreshed(converters)?;
+        let parser = cached.as_deref().unwrap_or(self);
         let result =
             parser.parse_with_evaluation(string, case_sensitive, converters, evaluation)?;
         crate::result::normalize_optional_python_result_spans(result, string)
@@ -190,26 +227,68 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        // Validate input length
-        validate_input_length(string).map_err(PyValueError::new_err)?;
+        validate_input(string)?;
+        self.with_converters(extra_types, |converters| {
+            let evaluation = Evaluation::new(evaluate_result, converters)?;
+            self.parse_compiled(string, case_sensitive, converters, &evaluation)
+                .map_err(|err| evaluation.annotate(err, string, Some(0)))
+        })
+    }
 
-        // Check for null bytes
-        if string.contains('\0') {
-            return Err(PyValueError::new_err("Input string contains null byte"));
+    /// Return whether the entire string matches without evaluating field values.
+    /// A structurally valid date, for example, may still fail conversion.
+    #[pyo3(signature = (string, case_sensitive=false, extra_types=None))]
+    fn is_match(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        extra_types: Option<Converters>,
+    ) -> PyResult<bool> {
+        validate_input(string)?;
+        self.with_compiled(extra_types, |parser, converters| {
+            parser.matches_full(string, case_sensitive, converters)
+        })
+    }
+
+    /// Count non-overlapping structural matches using the search rules of ``findall_iter``.
+    #[pyo3(signature = (string, case_sensitive=false, extra_types=None))]
+    fn count_matches(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        extra_types: Option<Converters>,
+    ) -> PyResult<usize> {
+        validate_input(string)?;
+        self.with_compiled(extra_types, |parser, converters| {
+            parser.count_structural(string, case_sensitive, converters)
+        })
+    }
+
+    /// Return one full-string match boolean per input, in order.
+    /// Pass an iterable of strings. A single string or bytes object raises ``TypeError``.
+    #[pyo3(signature = (strings, case_sensitive=false, extra_types=None))]
+    fn match_mask(
+        &self,
+        strings: &Bound<'_, PyAny>,
+        case_sensitive: bool,
+        extra_types: Option<Converters>,
+    ) -> PyResult<Vec<bool>> {
+        if strings.is_instance_of::<PyString>() || strings.is_instance_of::<PyBytes>() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "expected a sequence of strings, not a single str",
+            ));
         }
-
-        let merged;
-        let converters = if extra_types.is_some() {
-            merged = Python::attach(|py| {
-                merge_call_extra_types(py, &self.stored_extra_types, extra_types)
-            })?;
-            merged.as_ref()
-        } else {
-            self.stored_extra_types.as_ref()
-        };
-        let evaluation = Evaluation::new(evaluate_result, converters)?;
-        self.parse_compiled(string, case_sensitive, converters, &evaluation)
-            .map_err(|err| evaluation.annotate(err, string, Some(0)))
+        let items = strings.try_iter()?;
+        self.with_compiled(extra_types, |parser, converters| {
+            items
+                .map(|item| {
+                    let item = item?;
+                    let string = item.extract::<std::borrow::Cow<'_, str>>()?;
+                    validate_input(&string)?;
+                    parser.matches_full(&string, case_sensitive, converters)
+                })
+                .collect()
+        })
     }
 
     /// Get the list of named field names (returns normalized names for compatibility)
@@ -339,13 +418,7 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        // Validate input length
-        validate_input_length(string).map_err(PyValueError::new_err)?;
-
-        // Check for null bytes
-        if string.contains('\0') {
-            return Err(PyValueError::new_err("Input string contains null byte"));
-        }
+        validate_input(string)?;
 
         let merged_extra_types =
             Python::attach(|py| merge_call_extra_types(py, &self.stored_extra_types, extra_types))?;
@@ -371,11 +444,7 @@ impl FormatParser {
         evaluate_result: bool,
         max_matches: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
-        validate_input_length(string).map_err(PyValueError::new_err)?;
-
-        if string.contains('\0') {
-            return Err(PyValueError::new_err("Input string contains null byte"));
-        }
+        validate_input(string)?;
 
         let merged_extra_types =
             Python::attach(|py| merge_call_extra_types(py, &self.stored_extra_types, extra_types))?;

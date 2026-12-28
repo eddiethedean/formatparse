@@ -13,6 +13,46 @@ Choosing an API
 - :func:`~formatparse.findall_iter` — stream matches without building a full list.
 - :func:`~formatparse.parse_batch` — parse many strings with the same pattern.
 
+.. _match-only:
+
+Filtering and counting without conversion
+------------------------------------------
+
+Use a compiled parser when you only need a boolean, a count or a filter
+for a batch. These methods skip building a Python match or result per hit.
+
+.. doctest::
+
+   >>> import formatparse
+   >>> parser = formatparse.compile("ID: {id:d}")
+   >>> parser.is_match("ID: 123")
+   True
+   >>> parser.is_match("prefix ID: 123")
+   False
+   >>> parser.match_mask(["ID: 1", "invalid", "ID: 2"])
+   [True, False, True]
+   >>> parser.count_matches("ID: 1, id: 2")
+   2
+   >>> parser.count_matches("ID: 1, id: 2", case_sensitive=True)
+   1
+
+``is_match`` and ``match_mask`` require a full match and support omitted
+optional fields. ``count_matches`` searches for non-overlapping occurrences
+like ``findall_iter``. All three default to case-insensitive matching and
+accept ``extra_types`` overrides. They use the converters' regex patterns
+without calling the converters.
+
+A structural match says that the text fits the pattern. For example,
+``formatparse.compile("{date:ti}").is_match("2024-02-31")`` returns ``True``,
+although parsing that date raises ``ValueError``.
+
+A deferred ``Match`` can postpone checking repeated fields until evaluation.
+These methods check them immediately. Built-in scalar fields use their
+normal equality rules where possible, so ``01|1`` matches ``{x:d}|{x:d}``.
+Fields that require Python conversion, including custom types, compare
+the captured text exactly. If a custom converter would make different
+strings equal, use ``parse`` or ``findall_iter`` with evaluation enabled.
+
 ``case_sensitive``
 ------------------
 

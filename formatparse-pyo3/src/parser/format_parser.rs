@@ -14,11 +14,15 @@ use pyo3::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+pub(super) type Converters = HashMap<String, Py<PyAny>>;
+
 /// Field layout produced at pattern-compile time (narrow interface for matchers).
 #[derive(Default)]
 pub(crate) struct CompiledFields {
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
+    /// Fields whose alignment or nested pattern needs checking after a regex hit.
+    pub checked_fields: Vec<usize>,
     pub repeated_fields: Vec<(usize, usize)>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
@@ -220,6 +224,22 @@ impl FormatParser {
                 }
             }
         }
+        let checked_fields = field_specs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, spec)| {
+                let alignment = spec.alignment.is_some()
+                    && spec.precision.is_some()
+                    && matches!(
+                        spec.field_type,
+                        FieldType::String | FieldType::Multiline | FieldType::IndentBlock
+                    );
+                let nested = nested_parsers[i]
+                    .as_ref()
+                    .is_some_and(|child| child.needs_capture_checks());
+                (alignment || nested).then_some(i)
+            })
+            .collect();
         let field_count = field_specs.len();
         Ok(Self {
             optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
@@ -233,6 +253,7 @@ impl FormatParser {
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
                 repeated_fields,
+                checked_fields,
                 strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
                 field_names,
@@ -322,7 +343,16 @@ impl FormatParser {
             }
         }
         if let Some(optional) = &self.optional {
-            return optional.parse_shorter(self, string, case_sensitive, extra_types, evaluation);
+            return optional.try_shorter(self, string, case_sensitive, |candidate, matched| {
+                candidate.evaluate_layout(
+                    self,
+                    string,
+                    matched,
+                    case_sensitive,
+                    extra_types,
+                    evaluation,
+                )
+            });
         }
         Ok(None)
     }
@@ -332,21 +362,26 @@ impl FormatParser {
         string: &'t str,
         case_sensitive: bool,
     ) -> PyResult<Option<LayoutMatch<'t>>> {
-        if string.is_empty()
-            && self.allows_empty_default_string_match
-            && self.fields.field_count > 0
-        {
+        if self.matches_empty_defaults(string) {
             return Ok(Some(LayoutMatch::EmptyDefaultStrings));
         }
-        let regex = if case_sensitive {
-            &self.regex
-        } else {
-            self.regex_case_insensitive.as_ref().unwrap_or(&self.regex)
-        };
-        Ok(regex
+        Ok(self
+            .full_regex(case_sensitive)
             .captures(string)
             .map_err(crate::error::fancy_regex_match_error)?
             .map(LayoutMatch::Regex))
+    }
+
+    pub(super) fn matches_empty_defaults(&self, string: &str) -> bool {
+        string.is_empty() && self.allows_empty_default_string_match && self.fields.field_count > 0
+    }
+
+    pub(super) fn full_regex(&self, case_sensitive: bool) -> &Regex {
+        if case_sensitive {
+            &self.regex
+        } else {
+            self.regex_case_insensitive.as_ref().unwrap_or(&self.regex)
+        }
     }
 
     pub(super) fn evaluate_layout(
