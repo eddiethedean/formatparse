@@ -1,7 +1,7 @@
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
-use pyo3::exceptions::PyIndexError;
+use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
@@ -9,6 +9,27 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) type ChildCaptures = HashMap<String, Py<ParseResult>>;
+
+fn positional_index(key: &Bound<'_, PyAny>) -> PyResult<Option<isize>> {
+    if key.is_exact_instance_of::<PyString>() {
+        return Ok(None);
+    }
+    // Resolve __index__ once before narrowing its result. An OverflowError
+    // raised inside __index__ must not be mistaken for an oversized result.
+    let py = key.py();
+    let index = if key.is_instance_of::<PyInt>() {
+        key.extract::<isize>()
+    } else {
+        match py.import("operator")?.call_method1("index", (key,)) {
+            Ok(index) => index.extract::<isize>(),
+            Err(err) if err.is_instance_of::<PyTypeError>(py) => return Ok(None),
+            Err(err) => return Err(err),
+        }
+    };
+    index
+        .map(Some)
+        .map_err(|_| PyIndexError::new_err("Index out of range"))
+}
 
 #[pyclass(from_py_object)]
 pub struct ParseResult {
@@ -384,13 +405,10 @@ impl ParseResult {
 
                 let tuple = PyTuple::new(py, result)?;
                 Ok(tuple.into())
-            } else if let Ok(idx) = key.extract::<isize>() {
+            } else if let Some(idx) = positional_index(key)? {
                 self.fixed_at(idx)
                     .map(|obj| obj.clone_ref(py))
                     .ok_or_else(|| PyIndexError::new_err("Index out of range"))
-            } else if key.is_instance_of::<PyInt>() {
-                // A Python integer too large for isize cannot index any tuple.
-                Err(PyIndexError::new_err("Index out of range"))
             } else if let Ok(name) = key.extract::<String>() {
                 self.named
                     .get(&name)
@@ -402,16 +420,14 @@ impl ParseResult {
                         ))
                     })
             } else {
-                Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
-                    "Key must be int, str, or slice",
-                ))
+                Err(PyTypeError::new_err("Key must be int, str, or slice"))
             }
         })
     }
 
     fn __contains__(&self, key: &Bound<'_, PyAny>) -> PyResult<bool> {
         Python::attach(|_py| {
-            if let Ok(idx) = key.extract::<isize>() {
+            if let Ok(Some(idx)) = positional_index(key) {
                 Ok(self.fixed_at(idx).is_some())
             } else if let Ok(name) = key.extract::<String>() {
                 Ok(self.named.contains_key(&name))

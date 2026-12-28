@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from formatparse import Result, parse
@@ -26,6 +28,41 @@ def test_negative_indices_count_only_fixed_fields():
 def test_out_of_range_integer_index(index):
     with pytest.raises(IndexError):
         Result((1, 2), {}, None)[index]
+
+
+@pytest.mark.parametrize(
+    "value", [sys.maxsize + 1, -sys.maxsize - 2, 2**100, -(2**100)]
+)
+def test_oversized_index_protocol(value):
+    class Index:
+        def __index__(self):
+            return value
+
+    result = Result((10, 20), {}, None)
+    key = Index()
+    with pytest.raises(IndexError):
+        result[key]
+    assert key not in result
+
+
+def test_negative_index_protocol():
+    class Last:
+        def __index__(self):
+            return -1
+
+    result = Result((10, 20), {}, None)
+    key = Last()
+    assert result[key] == result.fixed[key] == 20
+    assert key in result
+
+
+def test_index_protocol_preserves_errors():
+    class BrokenIndex:
+        def __index__(self):
+            raise OverflowError("index calculation failed")
+
+    with pytest.raises(OverflowError, match="index calculation failed"):
+        Result((10, 20), {}, None)[BrokenIndex()]
 
 
 def test_negative_index_without_fixed_fields():
