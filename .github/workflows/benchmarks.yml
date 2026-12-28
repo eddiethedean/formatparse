@@ -48,7 +48,7 @@ jobs:
       - name: Build extension module
         run: |
           source .venv/bin/activate
-          cd formatparse-pyo3 && maturin develop --release --features extension-module
+          maturin develop --release --features extension-module
 
       - name: Install test dependencies
         run: |
@@ -59,7 +59,7 @@ jobs:
         continue-on-error: true
         run: |
           source .venv/bin/activate
-          pytest tests/test_performance.py --benchmark-only --benchmark-json=benchmark_results.json
+          python -m pytest tests/test_performance.py --benchmark-only --benchmark-json=benchmark_results.json
 
       - name: Store benchmark results
         if: always()
