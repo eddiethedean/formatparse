@@ -23,6 +23,30 @@ impl CompiledFields {
         }
     }
 
+    /// Read the same fragments in pattern order from live or saved captures.
+    pub(crate) fn merged_datetime<'a>(
+        &self,
+        py: Python<'_>,
+        leader: usize,
+        text_at: impl Fn(usize) -> Option<&'a str>,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let mut parts = Vec::new();
+        for (i, group) in self.strftime_leader.iter().enumerate() {
+            if *group != Some(leader) {
+                continue;
+            }
+            let spec = &self.field_specs[i];
+            let (Some(fmt), Some(text)) = (&spec.strftime_format, text_at(i)) else {
+                return Ok(None);
+            };
+            if !crate::types::conversion::validate_alignment_precision_for_capture(spec, text) {
+                return Ok(None);
+            }
+            parts.push((fmt.clone(), text.to_owned()));
+        }
+        crate::datetime::parse_merged_strftime_datetime(py, &parts).map(Some)
+    }
+
     /// Record each parser-produced child before dictionary insertion. A later
     /// bracketed field can replace the value at the same dictionary root.
     pub(crate) fn convert_capture(

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Eager parsing and searching retain bracketed field spans (#194). Scans retain positional spans, and deferred matches can evaluate nested patterns.
+- Deferred matches merge datetime fragments and preserve the original input for composed parsers, including multiline fields and built-in type overrides. Empty captures retain child spans.
 
 ### Planned
 

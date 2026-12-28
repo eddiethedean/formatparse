@@ -1,20 +1,7 @@
 use crate::parser::format_parser::{CompiledFields, FormatParser};
-use formatparse_core::{FieldSpec, FieldType};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// String stored on `Match` when `evaluate_result` is false: fold input continuations for `:ml` / `:blk`.
-pub(crate) fn capture_string_for_match_storage(spec: &FieldSpec, raw: &str) -> String {
-    if matches!(
-        spec.field_type,
-        FieldType::Multiline | FieldType::IndentBlock
-    ) {
-        formatparse_core::normalize_input_line_continuations(raw)
-    } else {
-        raw.to_string()
-    }
-}
 
 /// Pattern, field layout, and Python conversion context for [`match_with_captures`].
 pub struct CapturedMatchContext<'a> {

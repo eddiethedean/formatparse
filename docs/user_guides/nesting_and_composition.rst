@@ -59,6 +59,7 @@ Child results keep their own offsets relative to the captured substring.
 Brackets add string segments, including numeric keys like ``"0"``.
 Dots stay literal, so ``{person.age}`` has the path ``("person.age",)``.
 Positional fields use zero-based integers. Omitted fields have no entry.
+An empty capture has equal start and end indices, including inside a child parser.
 If two captures have the same tuple path, the last one in the input
 wins, even when the bracket spellings differ. Merged datetime fields
 span their fragments.
@@ -82,9 +83,13 @@ captures without rerunning the parser or converters. A custom converter
 that returns an unrelated ``ParseResult`` contributes only the span of
 the field itself. Use ``composed_type`` to expose a child parser's captures.
 
-With deferred evaluation, the converter used by ``evaluate_result``
-determines which child spans appear. Replacing a plain converter with
-``composed_type`` adds the child spans. Subclasses of ``ComposedType``
+Deferred matches retain composed parsers, including those supplied for
+built-in types such as ``d``. You can also supply a different converter to
+``evaluate_result``. A composed parser receives the original capture, so
+child spans still refer to the input before ``:ml`` or ``:blk`` folds line
+continuations.
+
+Subclasses of ``ComposedType``
 also expose child spans when they inherit its ``__call__`` method.
 If they override that method, only the field's own span is recorded.
 

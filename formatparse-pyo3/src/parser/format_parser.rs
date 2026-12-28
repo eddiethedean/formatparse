@@ -1,7 +1,10 @@
-use crate::parser::matching::{field_capture_count, GroupCount};
-use crate::parser::matching::{match_layout, LayoutMatch, RegexMatchContext};
+use crate::parser::matching::{
+    capture::strftime_merge_leader_per_field, field_capture_count, match_layout, GroupCount,
+    LayoutMatch, RegexMatchContext,
+};
 use crate::pattern_cache::ConverterSnapshot;
 use crate::result::ParseResult;
+use crate::types::conversion::converter_key;
 use fancy_regex::Regex;
 use formatparse_core::parser::pattern::ComposedPattern;
 use formatparse_core::parser::MAX_FIELDS;
@@ -16,6 +19,8 @@ use std::sync::Arc;
 pub(crate) struct CompiledFields {
     /// Fields that retain their original child converters for deferred evaluation.
     pub child_fields: HashSet<usize>,
+    /// First fragment of each merged datetime, indexed by field.
+    pub strftime_leader: Vec<Option<usize>>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -224,7 +229,7 @@ impl FormatParser {
         let mut child_fields = HashSet::new();
         for (i, spec) in field_specs.iter().enumerate() {
             if matches!(spec.field_type, FieldType::Nested)
-                || matches!(&spec.field_type, FieldType::Custom(t) if source.composed_types.contains_key(t))
+                || source.composed_types.contains_key(converter_key(spec))
             {
                 child_fields.insert(i);
             }
@@ -242,6 +247,7 @@ impl FormatParser {
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
                 child_fields,
+                strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
                 field_names,
                 normalized_names,

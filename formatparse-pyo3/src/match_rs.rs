@@ -22,7 +22,6 @@ pub struct MatchInit {
     pub pattern: String,
     pub(crate) fields: Arc<CompiledFields>,
     pub captures: Vec<Option<String>>,
-    pub named_captures: HashMap<String, String>,
     pub span: (usize, usize),
     pub field_spans: HashMap<String, (usize, usize)>,
 }
@@ -36,8 +35,7 @@ pub struct Match {
     pattern: String,
     fields: Arc<CompiledFields>,
     child_converters: Option<Arc<HashMap<String, Py<PyAny>>>>,
-    captures: Vec<Option<String>>,           // Raw captured strings
-    named_captures: HashMap<String, String>, // Raw captured strings by normalized name
+    captures: Vec<Option<String>>, // Raw captured strings
     #[pyo3(get)]
     pub span: (usize, usize),
     pub(crate) field_spans: HashMap<String, (usize, usize)>, // Spans by original field name
@@ -82,20 +80,7 @@ impl Match {
 
         // Apply type conversions using stored field specs
         for (i, spec) in self.fields.field_specs.iter().enumerate() {
-            let value_str = if let Some(norm_name) =
-                self.fields.normalized_names.get(i).and_then(|n| n.as_ref())
-            {
-                self.named_captures
-                    .get(norm_name.as_str())
-                    .map(|s| s.as_str())
-            } else {
-                self.captures
-                    .get(i)
-                    .and_then(|s| s.as_ref())
-                    .map(|s| s.as_str())
-            };
-
-            if let Some(value_str) = value_str {
+            if let Some(value_str) = self.captures[i].as_deref() {
                 if !crate::types::conversion::validate_alignment_precision_for_capture(
                     spec, value_str,
                 ) {
@@ -108,15 +93,21 @@ impl Match {
                 } else {
                     &custom_converters
                 };
-                let Some(converted) = self.fields.convert_capture(
-                    py,
-                    i,
-                    fixed.len(),
-                    value_str,
-                    converters,
-                    &mut children,
-                )?
-                else {
+                let converted = match self.fields.strftime_leader[i] {
+                    Some(leader) if leader != i => continue,
+                    Some(leader) => self
+                        .fields
+                        .merged_datetime(py, leader, |j| self.captures[j].as_deref())?,
+                    None => self.fields.convert_capture(
+                        py,
+                        i,
+                        fixed.len(),
+                        value_str,
+                        converters,
+                        &mut children,
+                    )?,
+                };
+                let Some(converted) = converted else {
                     return Ok(py.None());
                 };
 
@@ -202,7 +193,6 @@ impl Match {
             pattern: init.pattern,
             fields: init.fields,
             captures: init.captures,
-            named_captures: init.named_captures,
             span: init.span,
             field_spans: init.field_spans,
         }

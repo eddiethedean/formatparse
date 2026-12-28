@@ -359,3 +359,79 @@ def test_composed_subclass_replacing_call_does_not_expose_unrelated_spans():
     converter = Lookup(fp.compile("{number:d}"))
     result = fp.parse("雪{code:Child}", "雪42", {"Child": converter})
     assert result.path_spans == {("code",): (1, 3)}
+
+
+def _first_match(api, pattern, text, **kwargs):
+    result = api(pattern, text, **kwargs)
+    return next(iter(result)) if api in (fp.findall, fp.findall_iter) else result
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize("kind", ["ml", "blk"])
+def test_deferred_composition_uses_unfolded_capture(api, kind):
+    pattern = "雪{body:" + kind + "}!"
+    text = "雪A\\\n123!"
+    raw = _first_match(api, pattern, text, evaluate_result=False)
+    child = fp.composed_type(fp.compile("{prefix:ml}{tail:3d}"))
+    result = raw.evaluate_result(extra_types={kind: child})
+    assert result["body"]["tail"] == 123
+    assert result["body"].path_spans[("tail",)] == (3, 6)
+    assert text[slice(*result.path_spans["body", "tail"])] == "123"
+    eager = _first_match(api, pattern, text, extra_types={kind: child})
+    assert result.path_spans == eager.path_spans
+    assert raw.evaluate_result()["body"] == "A123"
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+def test_deferred_builtin_keeps_composed_converter(api):
+    types = {"d": fp.composed_type(fp.compile("0{n:d}"))}
+    raw = _first_match(api, "{x:d}", "042", extra_types=types, evaluate_result=False)
+    result = raw.evaluate_result()
+    assert result["x"]["n"] == 42
+    assert result.path_spans == {("x",): (0, 3), ("x", "n"): (1, 3)}
+    assert raw.evaluate_result(extra_types={"d": int}).path_spans == {("x",): (0, 3)}
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize(
+    ("pattern", "text"),
+    [
+        ("雪{day:%m}-{day:%d}", "雪01-01"),
+        ("雪{day:%Y}-{day:%m}-{day:%d}", "雪2024-02-29"),
+    ],
+)
+def test_deferred_datetime_spans_all_fragments(api, pattern, text):
+    eager = _first_match(api, pattern, text)
+    raw = _first_match(api, pattern, text, evaluate_result=False)
+    result = raw.evaluate_result()
+    assert result["day"] == eager["day"]
+    assert result.path_spans == eager.path_spans == {("day",): (1, len(text))}
+    assert result.field_spans == result.spans == eager.field_spans
+
+
+def test_deferred_search_merges_interleaved_dates_independently():
+    text = "🕗2024/2023/02/10/29/30"
+    pattern = "{a:%Y}/{b:%Y}/{a:%m}/{b:%m}/{a:%d}/{b:%d}"
+    raw = fp.search(pattern, text, pos=1, evaluate_result=False)
+    result = raw.evaluate_result()
+    assert result["a"].isoformat() == "2024-02-29"
+    assert result["b"].isoformat() == "2023-10-30"
+    assert result.path_spans == {("a",): (1, 19), ("b",): (6, 22)}
+
+
+def test_invalid_merged_date_fails_only_on_evaluation():
+    raw = fp.parse("{day:%Y}-{day:%m}-{day:%d}", "2024-02-30", evaluate_result=False)
+    with pytest.raises(ValueError, match="Invalid date format"):
+        raw.evaluate_result()
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    ("pattern", "path"), [("{x}", ("x",)), ("{row[x]}", ("row", "x")), ("{}", (0,))]
+)
+def test_empty_capture_keeps_composed_child_spans(pattern, path, deferred):
+    types = {"s": fp.composed_type(fp.compile("{part}"))}
+    result = fp.parse(pattern, "", types, evaluate_result=not deferred)
+    if deferred:
+        result = result.evaluate_result()
+    assert result.path_spans == {path: (0, 0), path + ("part",): (0, 0)}
