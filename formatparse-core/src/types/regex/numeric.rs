@@ -135,8 +135,16 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
             let decimal = spec.original_type_char == Some('F');
             // A formatting sign flag never excludes a negative input.
             let sign = "[-+ ]?";
+            let padded_decimal = decimal && spec.width.is_some();
             let padding = if spec.width.is_some() && spec.precision.is_some() {
                 r"\s*"
+            } else if padded_decimal && spec.alignment != Some('<') {
+                r" *"
+            } else {
+                ""
+            };
+            let trailing = if padded_decimal && matches!(spec.alignment, Some('<' | '^')) {
+                r" *"
             } else {
                 ""
             };
@@ -147,7 +155,8 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                 Some(prec) if !decimal => format!(r"\d*\.\d{{{prec}}}"),
                 _ => r"(?:\d+\.\d+|\.\d+|\d+\.)".to_string(),
             };
-            let inner = format!(r"{padding}{sign}(?:{digits}(?:[eE][+-]?\d+)?|nan|NAN|inf|INF)");
+            let inner =
+                format!(r"{padding}{sign}(?:{digits}(?:[eE][+-]?\d+)?|nan|NAN|inf|INF){trailing}");
             wrap_field_lookbehind(spec, inner)
         }
         FieldType::Letters => r"[a-zA-Z]+".to_string(),

@@ -19,7 +19,7 @@ use std::sync::Arc;
 pub(crate) struct CompiledFields {
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
-    pub repeated_floats: Vec<(usize, usize)>,
+    pub repeated_fields: Vec<(usize, usize)>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -225,18 +225,13 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
-        let mut first_float = HashMap::new();
-        let mut repeated_floats = Vec::new();
-        for (i, (name, spec)) in field_names.iter().zip(&field_specs).enumerate() {
+        let mut first_by_name = HashMap::new();
+        let mut repeated_fields = Vec::new();
+        for (i, name) in field_names.iter().enumerate() {
             if let Some(name) = name {
-                if matches!(
-                    spec.field_type,
-                    FieldType::Float | FieldType::Scientific | FieldType::GeneralNumber
-                ) {
-                    let first = *first_float.entry(name).or_insert(i);
-                    if first != i {
-                        repeated_floats.push((first, i));
-                    }
+                let first = *first_by_name.entry(name).or_insert(i);
+                if first != i {
+                    repeated_fields.push((first, i));
                 }
             }
         }
@@ -252,7 +247,7 @@ impl FormatParser {
             search_regex: Arc::new(search_regex),
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
-                repeated_floats,
+                repeated_fields,
                 strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
                 field_names,
@@ -286,7 +281,7 @@ impl FormatParser {
                 custom_converters: extra_types.as_ref().unwrap_or(&empty),
                 evaluation: &evaluation,
             };
-            let mut cursor = super::scan::ScanCursor::new(&self.fields);
+            let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref());
             while let Some(captures) = cursor.next(regex, string)? {
                 if let Some(result) = match_with_captures(&captures, &ctx)? {
                     return Ok(Some(result));

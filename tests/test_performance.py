@@ -65,6 +65,14 @@ def test_parse_no_match(benchmark):
 
 
 @pytest.mark.benchmark
+def test_search_rejected_decimal_pair(benchmark):
+    """A rejected numeric capture should not be reparsed once per digit."""
+    parser = compile("{x:F}|{x:F}")
+    text = "1" * 4000 + ".0|2.0"
+    assert benchmark(parser.search, text) is None
+
+
+@pytest.mark.benchmark
 def test_search_operation(benchmark):
     """Benchmark: Search operation"""
     pattern = "age: {age:d}"

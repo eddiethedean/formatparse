@@ -32,6 +32,9 @@ class _FixedDecimal:
         if not spec.endswith("F"):
             return format(self.value, spec)
         if self.value.is_infinite():
+            # As with Decimal NaN, pad with spaces. A zero before INF would
+            # turn the spelling into an invalid numeric token.
+            spec = re.sub(r"^([+ -]?)0(?=\d)", r"\1", spec)
             return format(float(self.value), spec)
         if self.value.is_nan():
             return format(self.value, spec).replace("NaN", "NAN")

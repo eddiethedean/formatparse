@@ -83,8 +83,11 @@ pub(crate) fn values_equal(a: &RawValue, b: &RawValue) -> Result<bool, String> {
         (RawValue::String(s1), RawValue::String(s2)) => s1 == s2,
         (RawValue::Integer(n1), RawValue::Integer(n2)) => n1 == n2,
         (RawValue::Float(f1), RawValue::Float(f2)) => f1 == f2 || super::same_nan(*f1, *f2),
-        // Compare repeated decimals numerically without losing precision or scale.
-        (RawValue::Decimal(_), RawValue::Decimal(_)) => {
+        // General numbers can produce either int or float. Use Python's
+        // exact mixed comparison, including integers above 2**53.
+        (RawValue::Integer(_), RawValue::Float(_))
+        | (RawValue::Float(_), RawValue::Integer(_))
+        | (RawValue::Decimal(_), RawValue::Decimal(_)) => {
             return pyo3::Python::attach(|py| -> pyo3::PyResult<bool> {
                 super::repeated_equal(py, &a.to_py_object(py)?, &b.to_py_object(py)?, true)
             })

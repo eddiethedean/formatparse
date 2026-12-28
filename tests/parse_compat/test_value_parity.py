@@ -10,6 +10,14 @@ import pytest
 
 import formatparse as fp
 
+SCAN_APIS = [
+    "search",
+    "compiled.search",
+    "findall",
+    "findall_iter",
+    "compiled.findall_iter",
+]
+
 APIS = [
     "parse",
     "search",
@@ -333,10 +341,7 @@ def test_repeated_nan_in_optional_and_bracketed_fields():
     assert math.isnan(fp.parse("{d[x]:f}|{d[x]:f}", "nan|nan")["d"]["x"])
 
 
-@pytest.mark.parametrize(
-    "api",
-    ["search", "compiled.search", "findall", "findall_iter", "compiled.findall_iter"],
-)
+@pytest.mark.parametrize("api", SCAN_APIS)
 @pytest.mark.parametrize("kind", ["f", "F"])
 @pytest.mark.parametrize("deferred", [False, True])
 def test_rejected_pair_does_not_hide_later_match(api, kind, deferred):
@@ -446,3 +451,81 @@ def test_repeated_hour_keeps_inferred_year_and_zone():
     assert result.hour == 9
     assert result.year == datetime.now().astimezone().year
     assert result.utcoffset() == timedelta(hours=5, minutes=30)
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize(
+    "kind,text,expected", [("d", "1|2|2", 2), ("w", "no|yes|yes", "yes")]
+)
+def test_rejected_builtin_pair_retries_overlapping_match(api, kind, text, expected):
+    field = "{x:" + kind + "}"
+    for deferred in (False, True):
+        raw = match(api, field + "|" + field, "雪" + text, deferred=deferred)
+        assert raw.span == (text.index("|") + 2, len(text) + 1)
+        result = raw.evaluate_result() if deferred else raw
+        assert result["x"] == expected
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+def test_rejected_custom_pair_retries_with_converter(api):
+    result = match(
+        api, "{x:Word}|{x:Word}", "no|yes|YES", extra_types={"Word": str.lower}
+    )
+    assert result.span == (3, 10)
+    assert result["x"] == "yes"
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize("text", ["1|1.0", "1.0|1", "0|-0.0"])
+def test_general_number_scan_compares_int_and_float(api, text):
+    for deferred in (False, True):
+        raw = match(api, "{x:g}|{x:g}", text, deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result.span == (0, len(text))
+        assert type(result["x"]) is (float if "." in text.split("|")[0] else int)
+
+
+def test_mixed_number_comparison_does_not_round_large_integers():
+    pattern = "a{x:g}|{x:g}"
+    text = "a9007199254740993|9007199254740992.0"
+    for deferred in (False, True):
+        assert fp.search(pattern, text, evaluate_result=not deferred) is None
+        assert list(fp.findall(pattern, text, evaluate_result=not deferred)) == []
+
+
+@pytest.mark.parametrize("kind", ["f", "F"])
+@pytest.mark.parametrize("api", SCAN_APIS)
+def test_long_rejected_number_keeps_valid_suffix_and_next_pair(api, kind):
+    pattern = "{x:" + kind + "}|{x:" + kind + "}"
+    digits = "1" * 1024
+    for tail, start in [("0002.0|2.0", 1024), (".0|2.0|2.0", 1027)]:
+        text = digits + tail
+        result = match(api, pattern, text)
+        assert result.span == (start, len(text))
+        assert result["x"] == 2
+
+
+@pytest.mark.parametrize("spec", ["8F", ">8F", "+8F", "<8F", "^8F", "08F", "08.2F"])
+@pytest.mark.parametrize("value", ["1.2", "1.0e+2", "-0.", "inf", "-inf", "nan"])
+def test_padded_decimal_roundtrip(spec, value):
+    pattern = fp.BidirectionalPattern("{n:" + spec + "}")
+    rendered = pattern.parse(value).format()
+    assert len(rendered) == 8
+    reparsed = pattern.parse(rendered, case_sensitive=True)
+    assert reparsed is not None
+    actual = reparsed.named["n"]
+    expected = Decimal(value)
+    assert actual.is_signed() == expected.is_signed()
+    assert actual.is_nan() if expected.is_nan() else actual == expected
+
+
+@pytest.mark.parametrize("fmt", ["%c %c", "%x %c", "%X %c", "%x %X %c", "%c %c %z"])
+def test_locale_directives_keep_internal_spaces(fmt):
+    from datetime import timezone
+
+    zone = timezone(timedelta(hours=5, minutes=30)) if "%z" in fmt else None
+    first = datetime(2023, 2, 3, 4, 5, 6, tzinfo=zone)
+    last = datetime(2024, 1, 1, 12, 34, 56, tzinfo=zone)
+    prefix, suffix = fmt.rsplit("%c", 1)
+    text = first.strftime(prefix) + last.strftime("%c" + suffix)
+    assert fp.parse("{:" + fmt + "}", text)[0] == last

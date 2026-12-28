@@ -1,7 +1,10 @@
 use crate::error::regex_error;
+use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use regex::Regex;
+
+static GROUP_NAME: Lazy<Regex> = Lazy::new(|| Regex::new(r"\(\?P<\w+>").unwrap());
 
 /// strptime cannot compile two groups for the same directive. Extract the
 /// last occurrence (as in the original fallback) and delegate all calendar,
@@ -12,6 +15,7 @@ fn unique_directives(
     format_str: &str,
 ) -> PyResult<(String, String)> {
     let mut pattern = String::from("^");
+    let mut locale_patterns = None;
     let mut directives = Vec::new();
     let mut chars = format_str.chars();
     while let Some(ch) = chars.next() {
@@ -26,7 +30,27 @@ fn unique_directives(
         }
         directives.push(code);
         pattern.push('(');
-        pattern.push_str(&formatparse_core::strftime_to_regex(&format!("%{code}")));
+        if matches!(code, 'c' | 'x' | 'X') {
+            // A locale date can contain the very spaces separating two
+            // directives. Reuse strptime's locale grammar without its named
+            // captures so each composite occupies exactly one group here.
+            let patterns = match &locale_patterns {
+                Some(patterns) => patterns,
+                None => locale_patterns.insert(
+                    datetime
+                        .py()
+                        .import("_strptime")?
+                        .getattr("TimeRE")?
+                        .call0()?,
+                ),
+            };
+            let body: String = patterns.get_item(code.to_string())?.extract()?;
+            pattern.push_str("(?i:");
+            pattern.push_str(&GROUP_NAME.replace_all(&body, "(?:"));
+            pattern.push(')');
+        } else {
+            pattern.push_str(&formatparse_core::strftime_to_regex(&format!("%{code}")));
+        }
         pattern.push(')');
     }
     pattern.push('$');
