@@ -2,7 +2,7 @@
 
 use super::scan::ScanCursor;
 use crate::parser::format_parser::FormatParser;
-use crate::parser::matching::{match_with_captures, match_with_captures_raw, CapturedMatchContext};
+use crate::parser::matching::{match_with_captures_raw, CapturedMatchContext};
 use crate::parser::raw_match::RawMatchData;
 use crate::results::Results;
 use formatparse_core::FieldType;
@@ -81,7 +81,7 @@ pub(crate) fn findall_matches(
             let Some(captures) = cursor.next(search_regex, string)? else {
                 break;
             };
-            if let Some(result) = match_with_captures(&captures, &ctx)? {
+            if let Some(result) = cursor.resolve(captures, search_regex, string, &ctx, false)? {
                 cursor.accept();
                 results.push(result);
             }

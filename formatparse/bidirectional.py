@@ -31,6 +31,11 @@ class _FixedDecimal:
     def __format__(self, spec: str) -> str:
         if not spec.endswith("F"):
             return format(self.value, spec)
+        # Decimal requires an explicit fill with an alignment and zero flag.
+        # Normalize >08F to 0>8F, respecting an existing fill character.
+        spec = re.sub(
+            r"^(.?)([<>=^])([+ -]?)0(?=\d)", lambda m: (m[1] or "0") + m[2] + m[3], spec
+        )
         if self.value.is_infinite():
             # As with Decimal NaN, pad with spaces. A zero before INF would
             # turn the spelling into an invalid numeric token.

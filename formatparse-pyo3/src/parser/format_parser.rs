@@ -1,7 +1,7 @@
 use crate::match_rs::Evaluation;
 use crate::parser::matching::{
     capture::strftime_merge_leader_per_field, field_capture_count, match_layout,
-    match_with_captures, CapturedMatchContext, GroupCount, LayoutMatch, RegexMatchContext,
+    CapturedMatchContext, GroupCount, LayoutMatch, RegexMatchContext,
 };
 use crate::pattern_cache::ConverterSnapshot;
 use crate::result::ParseResult;
@@ -118,6 +118,7 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         group_counts: Option<&BTreeMap<String, GroupCount>>,
     ) -> PyResult<Self> {
+        let locale = crate::datetime::strftime::locale_patterns(&source.format)?;
         let (
             mut regex_str_with_anchors,
             regex_str,
@@ -127,13 +128,13 @@ impl FormatParser {
             name_mapping,
             allows_empty_default_string_match,
         ) = source
-            .compile(true)
+            .compile_with_locale(true, &locale)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Search/findall use a separate compile path without "empty delimited" `.*?` groups so
         // unanchored matching does not stop early (e.g. `{}, {}` on "Hello, World").
         let (regex_str_search_anchored, ..) = source
-            .compile(false)
+            .compile_with_locale(false, &locale)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Validate field count
@@ -283,7 +284,7 @@ impl FormatParser {
             };
             let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref());
             while let Some(captures) = cursor.next(regex, string)? {
-                if let Some(result) = match_with_captures(&captures, &ctx)? {
+                if let Some(result) = cursor.resolve(captures, regex, string, &ctx, true)? {
                     return Ok(Some(result));
                 }
             }
@@ -377,7 +378,7 @@ impl FormatParser {
     }
 
     /// Get the search regex for a given case sensitivity
-    pub(crate) fn get_search_regex(&self, case_sensitive: bool) -> &Regex {
+    pub(crate) fn get_search_regex(&self, case_sensitive: bool) -> &Arc<Regex> {
         if case_sensitive {
             &self.search_regex
         } else {

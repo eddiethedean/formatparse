@@ -42,12 +42,22 @@ impl ComposedPattern {
         &self,
         allow_empty_delimited_default_string: bool,
     ) -> Result<ParsedPatternParts, FormatParseError> {
+        self.compile_with_locale(allow_empty_delimited_default_string, &HashMap::new())
+    }
+
+    /// Compile with noncapturing locale patterns for strftime %c, %x and %X.
+    pub fn compile_with_locale(
+        &self,
+        allow_empty_delimited_default_string: bool,
+        locale: &HashMap<char, String>,
+    ) -> Result<ParsedPatternParts, FormatParseError> {
         parse_pattern_at_root(
             &self.format,
             &self.custom_patterns,
             &self.composed_types,
             allow_empty_delimited_default_string,
             0,
+            locale,
         )
     }
 }
@@ -368,6 +378,7 @@ pub fn parse_pattern(
         &HashMap::new(),
         allow_empty_delimited_default_string,
         nesting_depth,
+        &HashMap::new(),
     )
 }
 
@@ -377,6 +388,7 @@ fn parse_pattern_at_root(
     composed_types: &HashMap<String, Arc<ComposedPattern>>,
     allow_empty_delimited_default_string: bool,
     nesting_depth: usize,
+    locale: &HashMap<char, String>,
 ) -> Result<ParsedPatternParts, FormatParseError> {
     parse_pattern_with_boundary(
         pattern,
@@ -386,9 +398,11 @@ fn parse_pattern_at_root(
         nesting_depth,
         &OffsetBoundary::End,
         &mut None,
+        locale,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_pattern_with_boundary(
     pattern: &str,
     custom_patterns: &HashMap<String, String>,
@@ -397,6 +411,7 @@ fn parse_pattern_with_boundary(
     nesting_depth: usize,
     enclosing_boundary: &OffsetBoundary,
     end_guard: &mut Option<OffsetEndGuard>,
+    locale: &HashMap<char, String>,
 ) -> Result<ParsedPatternParts, FormatParseError> {
     // Pre-allocate with estimated capacity based on pattern length
     let estimated_fields = pattern.matches('{').count();
@@ -496,6 +511,7 @@ fn parse_pattern_with_boundary(
                         0,
                         &offset_boundary,
                         end_guard,
+                        locale,
                     )?;
                     Some(child_regex)
                 } else if let Some((before, after, trailing_captures)) =
@@ -532,6 +548,7 @@ fn parse_pattern_with_boundary(
                         nesting_depth + 1,
                         &offset_boundary,
                         end_guard,
+                        locale,
                     )?;
                     Some(strip_regex_anchors(&inner_anchored))
                 } else {
@@ -548,12 +565,20 @@ fn parse_pattern_with_boundary(
                 let allow_empty_delimited = allow_empty_delimited_default_string
                     && spec.is_default_unconstrained_string()
                     && (had_leading_literal || has_trailing_literal);
-                let pattern = spec.to_regex_pattern_with_context(
-                    custom_patterns,
-                    next_field_is_greedy,
-                    allow_empty_delimited,
-                    offset_boundary,
-                );
+                let pattern = if let Some(fmt) = spec
+                    .strftime_format
+                    .as_deref()
+                    .filter(|_| !locale.is_empty())
+                {
+                    crate::types::regex::strftime_pattern_with_locale(fmt, locale).0
+                } else {
+                    spec.to_regex_pattern_with_context(
+                        custom_patterns,
+                        next_field_is_greedy,
+                        allow_empty_delimited,
+                        offset_boundary,
+                    )
+                };
                 let la_raw = spec.regex_lookahead.as_deref().unwrap_or("");
                 let (lb_prefix, body, la_emit) =
                     crate::rewrite_field_fragments_for_engine_anchor(&pattern, la_raw);

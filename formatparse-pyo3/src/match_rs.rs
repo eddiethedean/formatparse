@@ -82,6 +82,7 @@ pub struct MatchInit {
 #[derive(Default)]
 pub struct Match {
     deferred_layouts: Option<Box<DeferredLayouts>>,
+    deferred_scan: Option<Box<crate::parser::scan::DeferredScan>>,
     #[pyo3(get)]
     pattern: String,
     fields: Arc<CompiledFields>,
@@ -101,6 +102,16 @@ impl Match {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
         let converters = &extra_types.unwrap_or_default();
+        if let Some(scan) = &self.deferred_scan {
+            let ctx = crate::parser::matching::CapturedMatchContext {
+                pattern: &self.pattern,
+                fields: &self.fields,
+                py,
+                custom_converters: converters,
+                evaluation: &Evaluation::Eager,
+            };
+            return scan.evaluate(&ctx, self.span.0);
+        }
         if let Some(deferred) = &self.deferred_layouts {
             let result = deferred.parser.parse_internal(
                 &deferred.input,
@@ -188,6 +199,20 @@ impl Match {
 }
 
 impl Match {
+    pub(crate) fn deferred_scan(
+        ctx: &crate::parser::matching::CapturedMatchContext<'_>,
+        span: (usize, usize),
+        scan: crate::parser::scan::DeferredScan,
+    ) -> Self {
+        Self {
+            pattern: ctx.pattern.to_owned(),
+            fields: ctx.fields.clone(),
+            span,
+            deferred_scan: Some(Box::new(scan)),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn deferred_layouts(ctx: &crate::parser::matching::RegexMatchContext<'_>) -> Self {
         // The cache shares compiled parsers between equivalent converter
         // patterns. Keep this caller's actual functions alongside the regex.
@@ -208,6 +233,7 @@ impl Match {
     pub(crate) fn new(init: MatchInit) -> Self {
         Self {
             deferred_layouts: None,
+            deferred_scan: None,
             pattern: init.pattern,
             fields: init.fields,
             captures: init.captures,

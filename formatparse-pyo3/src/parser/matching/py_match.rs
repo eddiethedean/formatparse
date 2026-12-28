@@ -12,34 +12,6 @@ pub fn match_with_captures(
     captures: &Captures<'_, str>,
     ctx: &CapturedMatchContext<'_>,
 ) -> PyResult<Option<Py<PyAny>>> {
-    // A deferred scan must still choose the right match. Only compare repeated
-    // built-in scalar captures here, never run a user converter during scanning.
-    if matches!(ctx.evaluation, Evaluation::Deferred(_)) {
-        for &(first, next) in &ctx.fields.repeated_fields {
-            let spec = &ctx.fields.field_specs[first];
-            if ctx
-                .custom_converters
-                .contains_key(crate::types::conversion::converter_key(spec))
-            {
-                continue;
-            }
-            let Some(a) = ctx.fields.capture(captures, first) else {
-                continue;
-            };
-            let Some(b) = ctx.fields.capture(captures, next) else {
-                continue;
-            };
-            use crate::parser::raw_match::convert_value_raw;
-            if let (Ok(left), Ok(right)) = (
-                convert_value_raw(spec, a.as_str()),
-                convert_value_raw(&ctx.fields.field_specs[next], b.as_str()),
-            ) {
-                if matches!(super::raw::values_equal(&left, &right), Ok(false)) {
-                    return Ok(None);
-                }
-            }
-        }
-    }
     let full = captures.get(0).ok_or_else(|| {
         pyo3::exceptions::PyRuntimeError::new_err("regex match missing capture group 0")
     })?;

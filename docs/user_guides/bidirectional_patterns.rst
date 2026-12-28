@@ -33,6 +33,18 @@ With ``:F``, formatting preserves trailing fractional zeros. Integral decimals
 get a decimal point so the same pattern can parse them again. Use ``:.0F``
 to request an integer spelling.
 
+Decimal fields accept padding before or after the value, or between the
+sign and digits with ``=`` alignment. An explicit fill character is removed
+before conversion.
+
+.. doctest::
+
+   >>> amount = BidirectionalPattern("{:=8F}")
+   >>> amount.parse("-1.2").format()
+   '-    1.2'
+   >>> amount.parse("-    1.2").fixed[0]
+   Decimal('-1.2')
+
 Modifying Values
 ----------------
 

@@ -15,7 +15,7 @@ pub mod format_parser;
 pub mod format_parser_pymethods;
 pub mod matching;
 pub mod raw_match;
-mod scan;
+pub(crate) mod scan;
 
 pub use findall_iter::FindallIter;
 pub use format_parser::FormatParser;

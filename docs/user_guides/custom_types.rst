@@ -44,6 +44,13 @@ compile time and at the call site. Each ``evaluate_result()`` runs them on
 the original captures. An override applies only to the specified keys for
 that call.
 
+For repeated names in a deferred scan, the converter can change which
+captures compare equal. The match span is provisional. Evaluation may
+select an overlapping candidate or return ``None`` if none qualifies. Use
+the evaluated result's span for the final position. In a chain of
+overlapping pairs, evaluation may revisit earlier captures to avoid
+reusing a value already matched.
+
 .. doctest::
 
    >>> raw = parse("{:Number}", "007", {"Number": parse_number}, evaluate_result=False)
@@ -53,6 +60,12 @@ that call.
    '007'
    >>> raw.evaluate_result()[0]
    7
+   >>> from formatparse import search
+   >>> pair = search("{x:w}|{x:w}", "a|A", evaluate_result=False)
+   >>> pair.evaluate_result() is None
+   True
+   >>> pair.evaluate_result(extra_types={"w": str.lower})["x"]
+   'a'
 
 Regex Patterns
 --------------

@@ -88,6 +88,36 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     v.map_err(|_| format!("Could not convert '{}' to integer", value))
 }
 
+// Strip only formatting padding. Zeros inside a numeric token can be
+// significant (including trailing zeros), so keep them unless they pad
+// a sign or a special value.
+fn decimal_text(spec: &FieldSpec, text: &str) -> String {
+    let Some((align, fill)) = spec.decimal_padding() else {
+        return text.to_owned();
+    };
+    let trim_left = |s: &str| {
+        let rest = s.trim_start_matches(fill);
+        if fill == '0' && !rest.starts_with(['+', '-', ' ', 'n', 'N', 'i', 'I']) {
+            0
+        } else {
+            s.len() - rest.len()
+        }
+    };
+    let mut value = text;
+    if matches!(align, '>' | '^') {
+        value = &value[trim_left(value)..];
+    }
+    if matches!(align, '<' | '^') && (fill != '0' || value.contains(['i', 'I', 'n', 'N'])) {
+        value = value.trim_end_matches(fill);
+    }
+    if align == '=' {
+        let sign = usize::from(value.starts_with(['+', '-', ' ']));
+        let (prefix, magnitude) = value.split_at(sign);
+        return format!("{prefix}{}", &magnitude[trim_left(magnitude)..]);
+    }
+    value.to_owned()
+}
+
 /// Convert captured text for builtin field types without Python callables.
 pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
     match &spec.field_type {
@@ -113,7 +143,7 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
         },
         // Preserve the original digits and exponent for decimal.Decimal, including scans.
         FieldType::Float if spec.original_type_char == Some('F') => {
-            ConvertOutcome::Ok(ConvertedScalar::Decimal(value.to_owned()))
+            ConvertOutcome::Ok(ConvertedScalar::Decimal(decimal_text(spec, value)))
         }
         FieldType::Float => match value.parse::<f64>() {
             Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),

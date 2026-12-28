@@ -135,19 +135,6 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
             let decimal = spec.original_type_char == Some('F');
             // A formatting sign flag never excludes a negative input.
             let sign = "[-+ ]?";
-            let padded_decimal = decimal && spec.width.is_some();
-            let padding = if spec.width.is_some() && spec.precision.is_some() {
-                r"\s*"
-            } else if padded_decimal && spec.alignment != Some('<') {
-                r" *"
-            } else {
-                ""
-            };
-            let trailing = if padded_decimal && matches!(spec.alignment, Some('<' | '^')) {
-                r" *"
-            } else {
-                ""
-            };
             let digits = match spec.precision {
                 // Zero precision also accepts integer output from str.format (#84).
                 Some(0) => r"\d+(?:\.0*)?".to_string(),
@@ -155,8 +142,23 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                 Some(prec) if !decimal => format!(r"\d*\.\d{{{prec}}}"),
                 _ => r"(?:\d+\.\d+|\.\d+|\d+\.)".to_string(),
             };
-            let inner =
-                format!(r"{padding}{sign}(?:{digits}(?:[eE][+-]?\d+)?|nan|NAN|inf|INF){trailing}");
+            let number = format!(r"(?:{digits}(?:[eE][+-]?\d+)?|nan|NAN|inf|INF)");
+            let inner = if let Some((align, fill)) = spec.decimal_padding() {
+                let pad = format!("{}*", regex::escape(&fill.to_string()));
+                match align {
+                    '<' => format!("{sign}{number}{pad}"),
+                    '^' => format!("{pad}{sign}{number}{pad}"),
+                    '=' => format!("{sign}{pad}{number}"),
+                    _ => format!("{pad}{sign}{number}"),
+                }
+            } else {
+                let pad = match (spec.width, spec.precision) {
+                    (Some(_), Some(_)) => r"\s*",
+                    (Some(_), _) if decimal => " *",
+                    _ => "",
+                };
+                format!("{pad}{sign}{number}")
+            };
             wrap_field_lookbehind(spec, inner)
         }
         FieldType::Letters => r"[a-zA-Z]+".to_string(),

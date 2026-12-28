@@ -1,23 +1,38 @@
 //! Shared cursor for search, eager scans and streaming scans.
 
+use super::matching::{match_with_captures, values_equal, CapturedMatchContext};
+use super::raw_match::convert_value_raw;
+use crate::match_rs::{Evaluation, Match};
+use crate::result::ParseResult;
+use crate::types::conversion::converter_key;
+use crate::unicode_offsets::ByteCharIndexCursor;
 use fancy_regex::{Captures, Regex};
 use formatparse_core::FieldType;
 use pyo3::prelude::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct ScanCursor {
     retry_overlaps: bool,
-    numeric_pair: Option<NumericPair>,
+    leading_pair: Option<LeadingPair>,
     position: usize,
     accepted_end: Option<usize>,
     candidate_end: usize,
+    shared_text: Option<Arc<str>>,
+    previous_pair: Option<(usize, usize)>,
 }
 
-struct NumericPair {
+struct LeadingPair {
     first: usize,
     next: usize,
-    exact: bool,
+    kind: PairKind,
+}
+
+enum PairKind {
+    Word,
+    Integer,
+    Number { exact: bool },
 }
 
 impl ScanCursor {
@@ -25,25 +40,40 @@ impl ScanCursor {
         fields: &super::format_parser::CompiledFields,
         converters: Option<&HashMap<String, Py<PyAny>>>,
     ) -> Self {
-        let numeric_pair = fields.repeated_fields.iter().find_map(|&(first, next)| {
+        let leading_pair = fields.repeated_fields.iter().find_map(|&(first, next)| {
             let spec = &fields.field_specs[first];
-            (first == 0
-                && matches!(
-                    spec.field_type,
-                    FieldType::Float | FieldType::GeneralNumber | FieldType::Scientific
-                )
-                && spec.regex_lookbehind.is_none()
-                && !converters
-                    .is_some_and(|m| m.contains_key(crate::types::conversion::converter_key(spec))))
-            .then(|| NumericPair {
+            if first != 0
+                || spec.regex_lookbehind.is_some()
+                || converters.is_some_and(|m| m.contains_key(converter_key(spec)))
+            {
+                return None;
+            }
+            let kind = match spec.field_type {
+                FieldType::Word | FieldType::Letters => PairKind::Word,
+                FieldType::Integer
+                    if matches!(spec.original_type_char, Some('d' | 'i') | None)
+                        && spec.width.is_none() =>
+                {
+                    PairKind::Integer
+                }
+                FieldType::Float | FieldType::GeneralNumber | FieldType::Scientific
+                    if spec.decimal_padding().is_none() =>
+                {
+                    PairKind::Number {
+                        exact: spec.original_type_char == Some('F'),
+                    }
+                }
+                _ => return None,
+            };
+            Some(LeadingPair {
                 first: fields.capture_indices[first],
                 next: fields.capture_indices[next],
-                exact: spec.original_type_char == Some('F'),
+                kind,
             })
         });
         Self {
             retry_overlaps: !fields.repeated_fields.is_empty(),
-            numeric_pair,
+            leading_pair,
             ..Self::default()
         }
     }
@@ -66,13 +96,40 @@ impl ScanCursor {
                 pyo3::exceptions::PyRuntimeError::new_err("regex match missing capture group 0")
             })?;
             self.position = if self.retry_overlaps || full.start() == full.end() {
-                let skip = self.numeric_pair.as_ref().and_then(|pair| {
+                let skip = self.leading_pair.as_ref().and_then(|pair| {
                     let left = captures.get(pair.first)?;
                     let right = captures.get(pair.next)?;
-                    if left.start() != full.start() || left.end() >= right.start() {
+                    // A fixed digit prefix shifts together with the first capture.
+                    let prefix = &text[full.start()..left.start()];
+                    if !prefix.is_empty()
+                        && (!left.as_str().is_ascii()
+                            || !prefix.bytes().all(|b| b.is_ascii_digit()))
+                    {
                         return None;
                     }
-                    decimal_suffix_start(left.as_str(), right.as_str(), pair.exact)
+                    let (a, b) = (left.as_str(), right.as_str());
+                    match pair.kind {
+                        PairKind::Word if prefix.is_empty() && left.end() < right.start() => {
+                            // The only equal suffix has the same byte length.
+                            Some(if a.len() > b.len() && a.ends_with(b) {
+                                a.len() - b.len()
+                            } else {
+                                a.len()
+                            })
+                        }
+                        PairKind::Integer
+                            if left.end() < right.start()
+                                && !b.contains(['x', 'X', 'o', 'O', 'b', 'B']) =>
+                        {
+                            decimal_suffix_start(a, b, true)
+                        }
+                        PairKind::Number { exact }
+                            if left.end() < right.start() || a.contains('.') =>
+                        {
+                            decimal_suffix_start(a, b, exact)
+                        }
+                        _ => None,
+                    }
                 });
                 full.start()
                     + skip.unwrap_or_else(|| {
@@ -95,9 +152,147 @@ impl ScanCursor {
         Ok(None)
     }
 
+    /// Repeated fields may compare differently at evaluation time. Prefer a
+    /// built-in match for the provisional span, retaining the original start
+    /// so an override can choose an earlier overlapping candidate.
+    pub(super) fn resolve(
+        &mut self,
+        captures: Captures<'_, str>,
+        regex: &Arc<Regex>,
+        text: &str,
+        ctx: &CapturedMatchContext<'_>,
+        search: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if !self.retry_overlaps || matches!(ctx.evaluation, Evaluation::Eager) {
+            return match_with_captures(&captures, ctx);
+        }
+        let first = captures.get(0).expect("checked by next");
+        let mut span = (first.start(), first.end());
+        if builtin_mismatch(&captures, ctx) {
+            while let Some(other) = self.next(regex, text)? {
+                let full = other.get(0).expect("checked by next");
+                if !search && full.start() >= first.end() {
+                    break;
+                }
+                if !builtin_mismatch(&other, ctx) {
+                    span = (full.start(), full.end());
+                    break;
+                }
+            }
+            // Lookahead must not consume the next independent result.
+            self.candidate_end = span.1;
+            self.position = span.1;
+        }
+        // A retry starting at the second field of a previous pair may
+        // consume the first field of this one. Replay that connected chain
+        // so evaluating items in reverse order gives the same spans.
+        let mut replay_start = first.start();
+        if let Some((previous, second)) = self.previous_pair {
+            if regex
+                .find_from_pos(text, second)
+                .map_err(crate::error::fancy_regex_match_error)?
+                .is_some_and(|m| m.start() < first.start() && m.end() > first.start())
+            {
+                replay_start = previous;
+            }
+        }
+        if !search {
+            self.previous_pair = ctx
+                .fields
+                .repeated_fields
+                .iter()
+                .find(|&&(i, _)| i == 0)
+                .and_then(|&(_, j)| ctx.fields.capture(&captures, j))
+                .map(|m| (replay_start, m.start()));
+        }
+        let scan = DeferredScan {
+            replay_start,
+            text: self
+                .shared_text
+                .get_or_insert_with(|| Arc::from(text))
+                .clone(),
+            regex: regex.clone(),
+            start: first.start(),
+            selected: span.0,
+            limit: if search {
+                text.len().saturating_add(1)
+            } else {
+                span.1.max(first.start() + 1)
+            },
+        };
+        Ok(Some(
+            ctx.evaluation
+                .wrap(ctx.py, Match::deferred_scan(ctx, span, scan))?,
+        ))
+    }
+
     pub(super) fn accept(&mut self) {
         self.accepted_end = Some(self.candidate_end);
         self.position = self.position.max(self.candidate_end);
+    }
+}
+
+/// No user code is called while selecting a provisional match.
+fn builtin_mismatch(captures: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>) -> bool {
+    for &(first, next) in &ctx.fields.repeated_fields {
+        let spec = &ctx.fields.field_specs[first];
+        if ctx.custom_converters.contains_key(converter_key(spec)) {
+            continue;
+        }
+        let raw = |i| {
+            let value = ctx.fields.capture(captures, i)?;
+            convert_value_raw(&ctx.fields.field_specs[i], value.as_str()).ok()
+        };
+        if let (Some(a), Some(b)) = (raw(first), raw(next)) {
+            if matches!(values_equal(&a, &b), Ok(false)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Replay against the same regex and original input, including lookbehind.
+/// The whole scan shares one input buffer and stores no Python references.
+pub(crate) struct DeferredScan {
+    text: Arc<str>,
+    regex: Arc<Regex>,
+    replay_start: usize,
+    start: usize,
+    selected: usize,
+    limit: usize,
+}
+
+impl DeferredScan {
+    pub(crate) fn evaluate(
+        &self,
+        ctx: &CapturedMatchContext<'_>,
+        selected_char: usize,
+    ) -> PyResult<Py<PyAny>> {
+        let mut cursor = ScanCursor::new(ctx.fields, Some(ctx.custom_converters));
+        cursor.position = self.replay_start;
+        while let Some(caps) = cursor.next(&self.regex, &self.text)? {
+            let start = caps.get(0).expect("checked by next").start();
+            if start >= self.limit {
+                break;
+            }
+            if let Some(result) = match_with_captures(&caps, ctx)? {
+                if start < self.start {
+                    cursor.accept();
+                    continue;
+                }
+                let start_char =
+                    selected_char - self.text[self.start..self.selected].chars().count();
+                let mut offsets = ByteCharIndexCursor::at(self.start, start_char);
+                result
+                    .bind(ctx.py)
+                    .cast::<ParseResult>()?
+                    .borrow_mut()
+                    .spans_as_char_indices_with_cursor(&self.text, &mut offsets);
+                return Ok(result);
+            }
+        }
+        Ok(ctx.py.None())
     }
 }
 
@@ -130,10 +325,34 @@ fn decimal_width(number: &str, exact: bool) -> Option<i64> {
 /// one power of ten. Skip impossible suffixes instead of reconverting a long
 /// number at every digit. Leave a digit either way for float rounding.
 fn decimal_suffix_start(left: &str, right: &str, exact: bool) -> Option<usize> {
-    // Decimal also accepts Unicode digits. Byte counts and ASCII zero
-    // trimming are only valid for the ASCII forms.
     if !left.is_ascii() || !right.is_ascii() {
-        return None;
+        // Match Decimal's Unicode digit semantics. Perform the arithmetic
+        // in characters and translate the chosen position back to bytes.
+        return Python::attach(|py| {
+            let decimal = py.import("unicodedata").ok()?.getattr("decimal").ok()?;
+            let mut cache = HashMap::new();
+            let mut normalize = |s: &str| -> Option<String> {
+                s.chars()
+                    .map(|c| {
+                        if c.is_ascii() {
+                            return Some(c);
+                        }
+                        if c.is_whitespace() {
+                            return Some(' ');
+                        }
+                        if let Some(&digit) = cache.get(&c) {
+                            return Some(digit);
+                        }
+                        let n: u32 = decimal.call1((c,)).ok()?.extract().ok()?;
+                        let digit = char::from_digit(n, 10)?;
+                        cache.insert(c, digit);
+                        Some(digit)
+                    })
+                    .collect()
+            };
+            let skip = decimal_suffix_start(&normalize(left)?, &normalize(right)?, exact)?;
+            Some(left.char_indices().nth(skip).map_or(left.len(), |(i, _)| i))
+        });
     }
     let spaces = left.len() - left.trim_start().len();
     if spaces > 0 {
@@ -144,7 +363,7 @@ fn decimal_suffix_start(left: &str, right: &str, exact: bool) -> Option<usize> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let target = right.trim().trim_start_matches(['+', '-']);
+    let target = right.trim().trim_start_matches(['+', '-']).trim_start();
     if target.eq_ignore_ascii_case("nan") || target.eq_ignore_ascii_case("inf") {
         // A digit suffix cannot introduce a NaN or increase a magnitude.
         return Some(digits.len());
@@ -173,25 +392,30 @@ mod tests {
     fn rejected_numbers_take_bounded_retries() {
         Python::initialize();
         Python::attach(|_| {
-            for kind in ["F", "f", "g", "e"] {
-                let parser = FormatParser::new(&format!("{{x:{kind}}}|{{x:{kind}}}")).unwrap();
-                for tail in [".0|2.0", ".0e+1|2.0e+2", ".0|nan"] {
-                    if kind == "e" && !tail.contains('e') {
-                        continue;
-                    }
-                    let text = "1".repeat(4000) + tail;
-                    let mut cursor = ScanCursor::new(&parser.fields, None);
-                    let mut attempts = 0;
-                    while cursor
-                        .next(parser.get_search_regex(true), &text)
-                        .unwrap()
-                        .is_some()
-                    {
-                        attempts += 1;
-                        assert!(attempts <= 8, "retried every digit for {kind} with {tail}");
-                    }
-                    assert!(attempts > 0);
+            for (pattern, digit, tail) in [
+                ("{x:d}|{x:d}", "0", "1|2"),
+                ("{x:w}|{x:w}", "a", "|b"),
+                ("{x:F}|{x:F}", "١", ".0|٢.٠"),
+                ("{x:F}{x:F}", "1", ".02.0"),
+                ("1{x:F}|{x:F}", "1", ".0|2.0"),
+                ("{x:F}|{x:F}", "1", ".0|2.0"),
+                ("{x:f}|{x:f}", "1", ".0|nan"),
+                ("{x:g}|{x:g}", "1", ".0e+1|2.0e+2"),
+                ("{x:e}|{x:e}", "1", ".0e+1|2.0e+2"),
+            ] {
+                let parser = FormatParser::new(pattern).unwrap();
+                let text = digit.repeat(4000) + tail;
+                let mut cursor = ScanCursor::new(&parser.fields, None);
+                let mut attempts = 0;
+                while cursor
+                    .next(parser.get_search_regex(true), &text)
+                    .unwrap()
+                    .is_some()
+                {
+                    attempts += 1;
+                    assert!(attempts <= 8, "retried every character for {pattern}");
                 }
+                assert!(attempts > 0);
             }
         });
     }

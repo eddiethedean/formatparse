@@ -134,6 +134,10 @@ When a date omits the year, parsing uses the current local year to resolve
 week numbers and day-of-year values. If a directive occurs more than once,
 its last occurrence supplies the value.
 
+Compact times such as ``930`` with ``%H%M`` follow Python's ``strptime``
+rules even with repeated directives. Searches for ``%c``, ``%x`` and ``%X``
+use the locale active when the pattern is compiled.
+
 .. doctest::
 
    >>> parse("{:%H:%M%z}", "12:30+0530")[0].isoformat()

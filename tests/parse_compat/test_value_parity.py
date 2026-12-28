@@ -488,9 +488,14 @@ def test_general_number_scan_compares_int_and_float(api, text):
 def test_mixed_number_comparison_does_not_round_large_integers():
     pattern = "a{x:g}|{x:g}"
     text = "a9007199254740993|9007199254740992.0"
-    for deferred in (False, True):
-        assert fp.search(pattern, text, evaluate_result=not deferred) is None
-        assert list(fp.findall(pattern, text, evaluate_result=not deferred)) == []
+    assert fp.search(pattern, text) is None
+    assert list(fp.findall(pattern, text)) == []
+    # A deferred candidate remains available to an explicit override, but
+    # default evaluation must reject the inexact equality.
+    for api in SCAN_APIS:
+        raw = match(api, pattern, text, deferred=True)
+        assert raw.evaluate_result() is None
+        assert raw.evaluate_result(extra_types={"g": float})["x"] == 9007199254740992.0
 
 
 @pytest.mark.parametrize("kind", ["f", "F"])
@@ -537,3 +542,136 @@ def test_locale_directives_keep_internal_spaces(fmt):
     prefix, suffix = fmt.rsplit("%c", 1)
     text = first.strftime(prefix) + last.strftime("%c" + suffix)
     assert fp.parse("{:" + fmt + "}", text)[0] == last
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize(
+    "kind,text,converter,expected",
+    [
+        ("w", "a|A", str.lower, "a"),
+        ("d", "1|2", lambda _: 0, 0),
+        ("F", "1.1|1.2", lambda n: int(Decimal(n)), 1),
+        ("f", "1.1|1.2", lambda n: int(float(n)), 1),
+    ],
+)
+def test_deferred_scan_keeps_candidate_for_late_override(
+    api, kind, text, converter, expected
+):
+    field = "{x:" + kind + "}"
+    raw = match(api, field + "|" + field, text, deferred=True)
+    assert raw.evaluate_result(extra_types={kind: converter})["x"] == expected
+    assert raw.evaluate_result() is None
+    assert raw.evaluate_result(extra_types={kind: converter})["x"] == expected
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize("kind", ["w", "Word"])
+def test_deferred_converter_retries_original_scan(api, kind):
+    calls = []
+
+    def lower(s):
+        calls.append(s)
+        return s.lower()
+
+    field = "{x:" + kind + "}"
+    raw = match(
+        api,
+        field + "|" + field,
+        "雪no|yes|YES",
+        extra_types={kind: lower},
+        deferred=True,
+    )
+    assert calls == []
+    result = raw.evaluate_result()
+    assert result.span == (4, 11)
+    assert result.spans["x"] == (8, 11)
+    assert result["x"] == "yes"
+    assert raw.evaluate_result(extra_types={kind: str}) is None
+    assert raw.evaluate_result()["x"] == "yes"
+
+
+def test_deferred_scan_replay_keeps_bounds_and_unicode_offsets():
+    raw = fp.search(
+        "{x:w}|{x:w}",
+        "雪a|a é|oui|OUI b|b",
+        pos=5,
+        endpos=14,
+        extra_types={"w": str.lower},
+        evaluate_result=False,
+    )
+    assert raw.evaluate_result().span == (7, 14)
+    assert raw.evaluate_result(extra_types={"w": str}) is None
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+def test_deferred_override_can_select_earlier_candidate(api):
+    raw = match(api, "{x:w}|{x:w}", "雪a|A|A", deferred=True)
+    assert raw.evaluate_result().span == (3, 6)
+    assert raw.evaluate_result(extra_types={"w": str.lower}).span == (1, 4)
+
+
+@pytest.mark.parametrize(
+    "spec", ["=8F", "*<8F", "0>8F", "0=8F", ">08F", "=+8F", "·^8F", "_=+9.2F"]
+)
+@pytest.mark.parametrize("value", ["-1.2", "1.2", "-0.", "inf", "-inf", "nan"])
+def test_decimal_explicit_fill_and_sign_alignment(spec, value):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    rendered = pattern.parse(value).format()
+    assert len(rendered) == (9 if "9" in spec else 8)
+    actual = pattern.parse(rendered).fixed[0]
+    expected = Decimal(value)
+    assert actual.is_signed() == expected.is_signed()
+    assert actual.is_nan() if expected.is_nan() else actual == expected
+
+
+@pytest.mark.parametrize(
+    "fmt,text",
+    [("%H%M", "930"), ("%H%M", "259"), ("%m%d%Y", "1312024"), ("%m%d%Y", "2282023")],
+)
+def test_compact_directives_with_repeated_zone(fmt, text):
+    expected = fp.parse("{:" + fmt + " %z}", text + " +0530")[0]
+    actual = fp.parse("{:" + fmt + " %z %z}", text + " +0100 +0530")[0]
+    assert actual == expected
+    assert actual.utcoffset() == timedelta(hours=5, minutes=30)
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize("fmt", ["%X %X", "%c %c", "%x %x", "%x %X %c"])
+def test_locale_scan_does_not_capture_surrounding_text(api, fmt):
+    stamp = datetime.now().astimezone().replace(microsecond=0).strftime(fmt)
+    pattern = "{when:" + fmt + "}"
+    expected = fp.parse(pattern, stamp)["when"]
+    for deferred in (False, True):
+        raw = match(api, pattern, "雪at " + stamp + " end", deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result.span == (4, 4 + len(stamp))
+        assert result["when"] == expected
+
+
+@pytest.mark.parametrize("api", ["findall", "findall_iter"])
+def test_deferred_converter_chain_never_reuses_a_capture(api):
+    text = "雪no|yes|YES|yes|yes"
+    results = list(
+        getattr(fp, api)(
+            "{x:w}|{x:w}", text, extra_types={"w": str.lower}, evaluate_result=False
+        )
+    )
+    assert [m.evaluate_result().span for m in reversed(results)] == [(12, 19), (4, 11)]
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize(
+    "kind,text,expected",
+    [
+        ("w", "snow雪|雪", (4, 7)),
+        ("d", "12003|3", (2, 7)),
+        ("d", "1234|+   34", (2, 11)),
+        ("F", "1110.00.0", (3, 9)),
+        ("F", "1112.0+2.0", (3, 10)),
+        ("F", "١١١٢.0|٢.0", (3, 10)),
+    ],
+)
+def test_scan_skips_only_impossible_suffixes(api, kind, text, expected):
+    field = "{x:" + kind + "}"
+    pattern = field + ("|" if "|" in text else "") + field
+    assert match(api, pattern, text).span == expected

@@ -28,6 +28,13 @@ pub fn strftime_to_regex(format_str: &str) -> String {
 /// The boolean records whether every numeric run has a finite width.
 /// Month and weekday names may be arbitrarily long but contain no digits.
 pub(super) fn strftime_pattern(format_str: &str) -> (String, bool) {
+    strftime_pattern_with_locale(format_str, &std::collections::HashMap::new())
+}
+
+pub(crate) fn strftime_pattern_with_locale(
+    format_str: &str,
+    locale: &std::collections::HashMap<char, String>,
+) -> (String, bool) {
     let mut bounded_digits = true;
     let mut regex_parts = Vec::new();
     let mut chars = format_str.chars().peekable();
@@ -58,7 +65,7 @@ pub(super) fn strftime_pattern(format_str: &str) -> (String, bool) {
                     'U' | 'W' => r"\d{2}",
                     'c' | 'x' | 'X' => {
                         bounded_digits = false;
-                        r".+"
+                        locale.get(&next_ch).map_or(r".+", String::as_str)
                     }
                     '%' => "%",
                     _ => {

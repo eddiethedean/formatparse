@@ -66,6 +66,13 @@ pub(crate) struct ByteCharIndexCursor {
 }
 
 impl ByteCharIndexCursor {
+    pub(crate) fn at(byte_offset: usize, char_index: usize) -> Self {
+        Self {
+            byte_offset,
+            char_index,
+        }
+    }
+
     fn convert_targets(&mut self, s: &str, targets: &mut [(usize, &mut usize)]) {
         if targets.is_empty() {
             return;

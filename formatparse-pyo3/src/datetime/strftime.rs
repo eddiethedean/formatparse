@@ -3,8 +3,42 @@ use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use regex::Regex;
+use std::collections::HashMap;
 
 static GROUP_NAME: Lazy<Regex> = Lazy::new(|| Regex::new(r"\(\?P<\w+>").unwrap());
+
+/// Share strptime's token boundaries between the outer scan and the
+/// duplicate-directive fallback. All internal groups must be noncapturing.
+fn directive_patterns(format: &str, codes: &str) -> PyResult<HashMap<char, String>> {
+    let mut patterns = HashMap::new();
+    if !format.contains('%') {
+        return Ok(patterns);
+    }
+    let mut chars = format.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            let Some(code) = chars.next() else { break };
+            if codes.contains(code) {
+                patterns.insert(code, String::new());
+            }
+        }
+    }
+    if !patterns.is_empty() {
+        Python::attach(|py| -> PyResult<()> {
+            let time_re = py.import("_strptime")?.getattr("TimeRE")?.call0()?;
+            for (code, pattern) in &mut patterns {
+                let body: String = time_re.get_item(code.to_string())?.extract()?;
+                *pattern = format!("(?i:{})", GROUP_NAME.replace_all(&body, "(?:"));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(patterns)
+}
+
+pub(crate) fn locale_patterns(format: &str) -> PyResult<HashMap<char, String>> {
+    directive_patterns(format, "cxX")
+}
 
 /// strptime cannot compile two groups for the same directive. Extract the
 /// last occurrence (as in the original fallback) and delegate all calendar,
@@ -15,7 +49,8 @@ fn unique_directives(
     format_str: &str,
 ) -> PyResult<(String, String)> {
     let mut pattern = String::from("^");
-    let mut locale_patterns = None;
+    // Greedy digit counts alone would split 930 as hour 93, minute 0.
+    let patterns = directive_patterns(format_str, "cxXHIMSmdjUW")?;
     let mut directives = Vec::new();
     let mut chars = format_str.chars();
     while let Some(ch) = chars.next() {
@@ -30,24 +65,8 @@ fn unique_directives(
         }
         directives.push(code);
         pattern.push('(');
-        if matches!(code, 'c' | 'x' | 'X') {
-            // A locale date can contain the very spaces separating two
-            // directives. Reuse strptime's locale grammar without its named
-            // captures so each composite occupies exactly one group here.
-            let patterns = match &locale_patterns {
-                Some(patterns) => patterns,
-                None => locale_patterns.insert(
-                    datetime
-                        .py()
-                        .import("_strptime")?
-                        .getattr("TimeRE")?
-                        .call0()?,
-                ),
-            };
-            let body: String = patterns.get_item(code.to_string())?.extract()?;
-            pattern.push_str("(?i:");
-            pattern.push_str(&GROUP_NAME.replace_all(&body, "(?:"));
-            pattern.push(')');
+        if let Some(body) = patterns.get(&code) {
+            pattern.push_str(body);
         } else {
             pattern.push_str(&formatparse_core::strftime_to_regex(&format!("%{code}")));
         }

@@ -85,6 +85,17 @@ impl FieldSpec {
         Self::default()
     }
 
+    /// Effective alignment and fill for an explicitly aligned decimal.
+    pub fn decimal_padding(&self) -> Option<(char, char)> {
+        if self.original_type_char != Some('F') || self.width.is_none() {
+            return None;
+        }
+        Some((
+            self.alignment?,
+            self.fill.unwrap_or(if self.zero_pad { '0' } else { ' ' }),
+        ))
+    }
+
     /// Whether the alignment regex captures the unpadded value separately.
     pub fn has_alignment_capture(&self) -> bool {
         matches!(

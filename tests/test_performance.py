@@ -65,10 +65,19 @@ def test_parse_no_match(benchmark):
 
 
 @pytest.mark.benchmark
-def test_search_rejected_decimal_pair(benchmark):
-    """A rejected numeric capture should not be reparsed once per digit."""
-    parser = compile("{x:F}|{x:F}")
-    text = "1" * 4000 + ".0|2.0"
+@pytest.mark.parametrize(
+    "pattern,digit,tail",
+    [
+        ("{x:F}|{x:F}", "1", ".0|2.0"),
+        ("{x:F}{x:F}", "1", ".02.0"),
+        ("{x:d}|{x:d}", "0", "1|2"),
+        ("{x:w}|{x:w}", "a", "|b"),
+    ],
+)
+def test_search_rejected_pair(benchmark, pattern, digit, tail):
+    """A rejected capture should not be reparsed once per character."""
+    parser = compile(pattern)
+    text = digit * 4000 + tail
     assert benchmark(parser.search, text) is None
 
 

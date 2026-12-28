@@ -43,6 +43,7 @@ pub(crate) use custom_type::{field_capture_count, GroupCount};
 pub(crate) use nested_dict::insert_bracketed_capture;
 pub use py_match::{match_layout, match_with_captures};
 pub use raw::match_with_captures_raw;
+pub(super) use raw::values_equal;
 
 fn same_nan(a: f64, b: f64) -> bool {
     a.is_nan() && b.is_nan() && a.is_sign_negative() == b.is_sign_negative()

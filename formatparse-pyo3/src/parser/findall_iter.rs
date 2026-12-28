@@ -1,6 +1,6 @@
 use super::scan::ScanCursor;
 use crate::parser::format_parser::FormatParser;
-use crate::parser::matching::{match_with_captures, match_with_captures_raw, CapturedMatchContext};
+use crate::parser::matching::{match_with_captures_raw, CapturedMatchContext};
 use crate::unicode_offsets::ByteCharIndexCursor;
 use formatparse_core::FieldType;
 use pyo3::prelude::*;
@@ -126,7 +126,10 @@ impl FindallIter {
                 custom_converters: &self.extra_types,
                 evaluation: &self.evaluation,
             };
-            if let Some(result) = match_with_captures(&caps, &ctx)? {
+            if let Some(result) = self
+                .cursor
+                .resolve(caps, regex, &self.haystack, &ctx, false)?
+            {
                 self.cursor.accept();
                 self.matches_emitted += 1;
                 self.normalize_item_spans(result.bind(py))?;
