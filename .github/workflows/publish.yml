@@ -195,6 +195,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Verify release tag against the workspace version
+        if: github.ref_type == 'tag' || inputs.release_tag
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        shell: python
+        run: |
+          import os
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          version = manifest["workspace"]["package"]["version"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Release tag {tag} does not match Cargo.toml version {version}")
+
       - name: Run cargo audit
         uses: rustsec/audit-check@v2
         with:
@@ -364,32 +380,42 @@ jobs:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
-      - name: Create release from the changelog
+      - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$TAG" > /dev/null; then
-            echo "GitHub Release for $TAG already exists, skipping."
+          version=${TAG#v}
+          flags=(--verify-tag)
+          if [[ "$version" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+
+          if is_draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft'); then
+            if [[ "$is_draft" == true ]]; then
+              # Keep the draft's title, notes and assets.
+              gh release edit "$TAG" --tag "$TAG" --draft=false "${flags[@]}"
+            else
+              echo "GitHub Release for $TAG is already published, skipping."
+            fi
             exit 0
           fi
 
-          version=${TAG#v}
-          notes="$RUNNER_TEMP/release-notes.md"
-          awk -v heading="[$version]" '
-            /^## / {
-              if (found) exit
-              found = ($2 == heading)
-              next
-            }
-            /^\[[0-9].*\]: / { exit }
-            found { print }
-          ' CHANGELOG.md > "$notes"
+          notes=$(mktemp "$RUNNER_TEMP/release-notes.XXXXXX")
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v heading="[$version]" '
+              /^## / {
+                if (found) exit
+                found = ($2 == heading)
+                next
+              }
+              /^\[[0-9].*\]: / { exit }
+              found { print }
+            ' CHANGELOG.md > "$notes"
+          fi
 
-          args=(--generate-notes)
           if grep -q '[^[:space:]]' "$notes"; then
-            args=(--notes-file "$notes")
+            flags+=(--notes-file "$notes")
+          else
+            flags+=(--generate-notes)
           fi
-          if [[ "$version" == *-* ]]; then
-            args+=(--prerelease)
-          fi
-          gh release create "$TAG" --verify-tag --title "$version" "${args[@]}"
+          gh release create "$TAG" --title "$version" "${flags[@]}"

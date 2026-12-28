@@ -37,10 +37,16 @@ This will:
 
 The [Release (crates.io, PyPI and GitHub)](.github/workflows/publish.yml) workflow runs on tag push and will:
 
+- Verify that the tag matches `v` followed by the workspace version in `Cargo.toml` before publishing to any registry.
 - Run security checks, then publish **`formatparse-core`** and **`formatparse-pyo3`** to [crates.io](https://crates.io/) using the repository secret **`CARGO_REGISTRY_TOKEN`** (crates.io API token with `publish-new` / `publish-update` scopes). `formatparse-core` is published first so the path dependency in `formatparse-pyo3` resolves on the registry.
 - Build one `cp38-abi3` wheel for each Linux x86-64 (manylinux2014), Windows x86-64, and Windows ARM64 target. Each wheel supports standard CPython **3.8 through 3.14** on that target.
 - Build an sdist, then publish to PyPI using the `PYPI_API_TOKEN` repository secret.
-- After PyPI succeeds, publish a [GitHub Release](https://github.com/eddiethedean/formatparse/releases) for the existing tag using the built-in `GITHUB_TOKEN`. The release uses the matching `## [X.Y.Z]` section from the tagged `CHANGELOG.md`, or GitHub-generated notes if the section is missing or empty. Tags such as `v1.0.0-rc1` produce prereleases.
+- After PyPI succeeds, publish a [GitHub Release](https://github.com/eddiethedean/formatparse/releases) for the existing tag using the built-in `GITHUB_TOKEN`. Tags such as `v1.0.0-rc1` produce prereleases.
+
+If a draft exists for that tag, the workflow publishes it with its saved title,
+notes and assets. For a new release, it uses the matching `## [X.Y.Z]` section
+from the tagged `CHANGELOG.md`. GitHub generates the notes if the file or
+section is missing or the section is empty.
 
 To publish macOS wheels for a version, manually run **Release (crates.io, PyPI and GitHub)**
 from that version's tag with **Build and publish macOS wheels** enabled.
@@ -51,7 +57,7 @@ If the publish workflow needs a fix after a release tag already exists, run **Re
 (crates.io, PyPI and GitHub)** from `main` and set **Existing release tag to build from this
 workflow revision** to that tag. The workflow builds the tagged sources using the
 workflow on `main`. GitHub publishing requires a `v*` tag, either selected as the
-run ref or supplied in the tag input. Reruns leave existing GitHub Releases unchanged.
+run ref or supplied in the tag input. Reruns leave published GitHub Releases unchanged.
 
 To run the macOS test matrix, manually run **CI** with **Run the macOS test matrix**
 enabled.
