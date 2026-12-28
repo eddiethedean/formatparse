@@ -30,6 +30,8 @@ bracketed, so ``{a[b][c]:d}`` and ``{[a][b][c]:d}`` produce the same path.
 Each key must be nonempty and unquoted. Malformed paths such as ``{a[]}``,
 ``{a[b}`` and ``{a[b]c}`` raise ``ValueError`` when the pattern is compiled.
 Quoted keys remain unsupported and raise ``NotImplementedError``.
+A conversion ends the field name. For example, ``{a[b]!r:d}`` is valid,
+but ``{a[b]!rc:d}`` raises ``ValueError`` instead of adding a key named ``c``.
 
 Positional fields use empty braces:
 

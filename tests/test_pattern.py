@@ -114,6 +114,17 @@ def test_dict_fields_keep_each_key(name):
     assert result.named == {"a": {"b": {"c": 42}}}
 
 
+@pytest.mark.parametrize("pattern", ["{a[b]!rc:d}", "{a[b]!s[c]}", "{a[b]!a!r}"])
+def test_dict_field_cannot_continue_after_conversion(pattern):
+    with pytest.raises(ValueError, match="conversion"):
+        Parser(pattern)
+
+
+def test_conversion_ends_dict_field_name():
+    assert Parser("{a[b]!r:d}").parse("42").named == {"a": {"b": 42}}
+    assert Parser("{a[b]!r}").parse("42").named == {"a": {"b": "42"}}
+
+
 def test_dot_separated_fields_name_collisions():
     # this should just work and provide the named value
     res = parse("{a_.b}_{a__b}_{a._b}_{a___b}", "a_b_c_d")

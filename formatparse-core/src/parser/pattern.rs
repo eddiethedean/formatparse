@@ -859,9 +859,12 @@ pub fn parse_field(
             }
             '!' => {
                 chars.next();
-                // Conversion specifier (s, r, a) - skip for now
-                if chars.peek().is_some() {
-                    chars.next();
+                // Skip the conversion character, but never resume the field name.
+                chars.next();
+                if !matches!(chars.peek(), Some(':' | '}')) {
+                    return Err(FormatParseError::PatternError(
+                        "Expected ':' or '}' after field conversion".to_string(),
+                    ));
                 }
                 in_name = false;
             }
