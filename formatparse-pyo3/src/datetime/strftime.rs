@@ -71,6 +71,12 @@ fn parse_strftime_fallback(py: Python, value: &str, format_str: &str) -> PyResul
                         format_code_groups.push(('f', group_index));
                         group_index += 1;
                     }
+                    'z' => {
+                        regex_parts
+                            .push(format!("({})", formatparse_core::strftime_to_regex("%z")));
+                        format_code_groups.push(('z', group_index));
+                        group_index += 1;
+                    }
                     'b' | 'h' => {
                         regex_parts.push(r"([A-Za-z]{3})".to_string());
                         format_code_groups.push(('b', group_index));
@@ -123,6 +129,7 @@ fn parse_strftime_fallback(py: Python, value: &str, format_str: &str) -> PyResul
     let mut minute: Option<u8> = None;
     let mut second: Option<u8> = None;
     let mut microsecond: Option<u32> = None;
+    let mut tzinfo = py.None();
 
     for (code, group_idx) in format_code_groups {
         if let Some(cap) = captures.get(group_idx) {
@@ -177,6 +184,12 @@ fn parse_strftime_fallback(py: Python, value: &str, format_str: &str) -> PyResul
                         PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid microsecond")
                     })?);
                 }
+                'z' => {
+                    tzinfo = datetime_class
+                        .call_method1("strptime", (val_str, "%z"))?
+                        .getattr("tzinfo")?
+                        .unbind();
+                }
                 'b' | 'B' => {
                     month = month_map.get(val_str).copied();
                 }
@@ -186,7 +199,11 @@ fn parse_strftime_fallback(py: Python, value: &str, format_str: &str) -> PyResul
     }
 
     // Determine what to return based on what components we have
-    let has_time = hour.is_some() || minute.is_some() || second.is_some() || microsecond.is_some();
+    let has_time = hour.is_some()
+        || minute.is_some()
+        || second.is_some()
+        || microsecond.is_some()
+        || !tzinfo.is_none(py);
     let has_date = year.is_some() || month.is_some() || day.is_some();
 
     if has_time && !has_date {
@@ -196,6 +213,7 @@ fn parse_strftime_fallback(py: Python, value: &str, format_str: &str) -> PyResul
             minute.unwrap_or(0),
             second.unwrap_or(0),
             microsecond.unwrap_or(0),
+            tzinfo,
         ))?;
         Ok(time_obj.into_py_any(py)?)
     } else if has_date && !has_time {
@@ -218,7 +236,7 @@ fn parse_strftime_fallback(py: Python, value: &str, format_str: &str) -> PyResul
             minute.unwrap_or(0),
             second.unwrap_or(0),
             microsecond.unwrap_or(0),
-            py.None(),
+            tzinfo,
         ))?;
         Ok(dt.into_py_any(py)?)
     }
@@ -229,90 +247,27 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     let datetime_module = py.import("datetime")?;
     let datetime_class = datetime_module.getattr("datetime")?;
     let date_class = datetime_module.getattr("date")?;
-    let time_class = datetime_module.getattr("time")?;
-
-    // Determine if format contains time components
-    let has_hour = format_str.contains("%H") || format_str.contains("%I");
-    let has_time = has_hour
+    let has_time = format_str.contains("%H")
+        || format_str.contains("%I")
         || format_str.contains("%M")
         || format_str.contains("%S")
-        || format_str.contains("%f");
+        || format_str.contains("%f")
+        || format_str.contains("%z");
     let has_date = format_str.contains("%Y")
         || format_str.contains("%y")
         || format_str.contains("%m")
         || format_str.contains("%d")
         || format_str.contains("%j");
 
-    // Handle time-only patterns
     if has_time && !has_date {
-        // Time-only: parse and return time object
-        // strptime requires both date and time, so add a dummy date
-        // Handle %f (microseconds) specially - it needs a dot, not colon
-        let mut adjusted_format = format_str.to_string();
-        let mut adjusted_value = value.to_string();
-
-        // If format has %f but value uses colon separator, convert colon to dot before %f
-        if format_str.contains("%f") && value.contains(':') {
-            // Find the position of %f in format
-            if let Some(f_pos) = adjusted_format.find("%f") {
-                // Check if there's a colon before %f that should be a dot
-                // Format like "%M:%S:%f" should become "%M:%S.%f" for value "23:27:123456"
-                // But we need to check the value structure
-                if adjusted_value.matches(':').count() >= 2 {
-                    // Replace the last colon before microseconds with a dot
-                    let mut last_colon_pos = 0;
-                    for (i, ch) in adjusted_value.char_indices().rev() {
-                        if ch == ':' {
-                            last_colon_pos = i;
-                            break;
-                        }
-                    }
-                    if last_colon_pos > 0 {
-                        adjusted_value.replace_range(last_colon_pos..last_colon_pos + 1, ".");
-                        // Also update format if needed
-                        if let Some(format_colon_pos) = adjusted_format[..f_pos].rfind(':') {
-                            adjusted_format
-                                .replace_range(format_colon_pos..format_colon_pos + 1, ".");
-                        }
-                    }
-                }
+        // strptime supplies defaults for omitted components. Parse the text
+        // unchanged so a colon in the offset cannot be mistaken for a separator.
+        match datetime_class.call_method1("strptime", (value, format_str)) {
+            Ok(dt) => Ok(dt.call_method0("timetz")?.unbind()),
+            Err(e) if is_regex_group_redefinition_error(&e) => {
+                parse_strftime_fallback(py, value, format_str)
             }
-        }
-
-        let dummy_format = if has_hour {
-            adjusted_format.clone()
-        } else {
-            format!("%H:{}", adjusted_format) // Add hour if missing (defaults to 0)
-        };
-        let dummy_value = if adjusted_value.matches(':').count() < 2 && !has_hour {
-            format!("0:{}", adjusted_value) // Add hour 0 if missing
-        } else {
-            adjusted_value
-        };
-
-        // Add dummy date prefix for strptime
-        let full_format = format!("1970-01-01 {}", dummy_format);
-        let full_value = format!("1970-01-01 {}", dummy_value);
-
-        let strptime = datetime_class.getattr("strptime")?;
-        match strptime.call1((full_value.as_str(), full_format.as_str())) {
-            Ok(dt) => {
-                let hour: u8 = dt.getattr("hour")?.extract().unwrap_or(0);
-                let minute: u8 = dt.getattr("minute")?.extract().unwrap_or(0);
-                let second: u8 = dt.getattr("second")?.extract().unwrap_or(0);
-                let microsecond: u32 = dt.getattr("microsecond")?.extract().unwrap_or(0);
-                let time_obj = time_class.call1((hour, minute, second, microsecond))?;
-                Ok(time_obj.into_py_any(py)?)
-            }
-            Err(e) => {
-                // Check if this is a regex group redefinition error
-                if is_regex_group_redefinition_error(&e) {
-                    // Fall back to manual parsing
-                    parse_strftime_fallback(py, value, format_str)
-                } else {
-                    Err(e)
-                }
-            }
+            Err(e) => Err(e),
         }
     } else if has_date && !has_time {
         // Date-only: parse and return date object

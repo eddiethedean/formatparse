@@ -132,47 +132,25 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
             wrap_field_lookbehind(spec, base_pattern)
         }
         FieldType::Float => {
-            let sign = spec
-                .sign
-                .as_ref()
-                .map(|s| match s {
-                    '+' => r"\+?",
-                    '-' => "-?",
-                    ' ' => r"[- ]?",
-                    _ => r"[+-]?", // Default: allow optional + or -
-                })
-                .unwrap_or(r"[+-]?"); // Default: allow optional + or -
-
-            // For floats, precision affects how we match
-            // Width is mainly for formatting, but we need to handle it in parsing
-            // When width is specified, there may be leading/trailing spaces
-            let inner = if let Some(prec) = spec.precision {
-                // Precision specified — digits after the decimal when a decimal point appears.
-                // For prec == 0, str.format often emits no '.' (e.g. "{:02.0f}" → "20"); accept
-                // integer-looking text as well as "12." / ".5" forms (issue #84 / parse#159).
-                if prec == 0 {
-                    let width_prefix = if spec.width.is_some() { r"\s*" } else { "" };
-                    format!(
-                        r"{}{}(?:\d+(?:\.0*)?|\d*\.\d{{{}}}|\.\d{{{}}})(?:[eE][+-]?\d+)?",
-                        width_prefix, sign, prec, prec
-                    )
-                } else if spec.width.is_some() {
-                    // Width specified - allow optional leading spaces
-                    format!(
-                        r"\s*{}(?:\d*\.\d{{{}}}|\.\d{{{}}})(?:[eE][+-]?\d+)?",
-                        sign, prec, prec
-                    )
-                } else {
-                    format!(
-                        r"{}(?:\d*\.\d{{{}}}|\.\d{{{}}})(?:[eE][+-]?\d+)?",
-                        sign, prec, prec
-                    )
-                }
+            let decimal = spec.original_type_char == Some('F');
+            let sign = if decimal {
+                "[-+ ]?"
             } else {
-                // Float must have a decimal point (not just an integer)
-                // Allow: 12.34, .34, 12., or scientific notation with decimal
-                format!(r"{}(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?", sign)
+                numeric_sign(spec.sign)
             };
+            let padding = if spec.width.is_some() && spec.precision.is_some() {
+                r"\s*"
+            } else {
+                ""
+            };
+            let digits = match spec.precision {
+                // Zero precision also accepts integer output from str.format (#84).
+                Some(0) => r"\d+(?:\.0*)?".to_string(),
+                // parse accepts every supplied decimal digit even with a formatting precision.
+                Some(prec) if !decimal => format!(r"\d*\.\d{{{prec}}}"),
+                _ => r"(?:\d+\.\d+|\.\d+|\d+\.)".to_string(),
+            };
+            let inner = format!(r"{padding}{sign}(?:{digits}(?:[eE][+-]?\d+)?|nan|NAN|inf|INF)");
             wrap_field_lookbehind(spec, inner)
         }
         FieldType::Letters => r"[a-zA-Z]+".to_string(),

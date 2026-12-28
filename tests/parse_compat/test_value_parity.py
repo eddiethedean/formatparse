@@ -1,0 +1,197 @@
+"""Regression cases for numeric, timezone and deferred conversion in parse 1.22.4."""
+
+import math
+from datetime import datetime, time, timedelta
+from decimal import Decimal, localcontext
+
+import pytest
+
+import formatparse as fp
+
+APIS = [
+    "parse",
+    "search",
+    "findall",
+    "findall_iter",
+    "parse_batch",
+    "compiled.parse",
+    "compiled.search",
+    "compiled.findall_iter",
+]
+
+
+def match(api, pattern, text, *, extra_types=None, deferred=False):
+    if api.startswith("compiled."):
+        api = api.split(".")[1]
+        parser = fp.compile(pattern, extra_types=extra_types)
+        result = getattr(parser, api)(text, evaluate_result=not deferred)
+    else:
+        value = [text] if api == "parse_batch" else text
+        result = getattr(fp, api)(
+            pattern, value, extra_types=extra_types, evaluate_result=not deferred
+        )
+    if api in ("findall", "findall_iter", "parse_batch"):
+        (result,) = result
+    assert result is not None
+    return result
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("deferred", [False, True])
+def test_decimal_preserves_input_digits_and_scale(api, deferred):
+    number = "9007199254740993.001200"
+    with localcontext() as context:
+        context.prec = 4
+        result = match(
+            api, "雪{amount:F}|{:f}", "雪" + number + "|1.5", deferred=deferred
+        )
+        if deferred:
+            result = result.evaluate_result()
+    assert isinstance(result["amount"], Decimal)
+    assert result["amount"].as_tuple() == Decimal(number).as_tuple()
+    assert result.spans["amount"] == (1, 1 + len(number))
+    assert isinstance(result[0], float)
+
+
+@pytest.mark.parametrize(
+    "text", ["-0.000", "+.025", "1.234e-500", "nan", "-inf", "+INF"]
+)
+def test_decimal_signed_and_special_values(text):
+    value = fp.parse("{:F}", text)[0]
+    assert isinstance(value, Decimal)
+    assert value.as_tuple() == Decimal(text).as_tuple()
+
+
+def test_fixed_point_special_values():
+    assert math.isnan(fp.parse("{:f}", "nan")[0])
+    assert fp.parse("{:f}", "-INF")[0] == -math.inf
+    assert fp.parse("{:.0F}", "9007199254740993")[0] == Decimal(9007199254740993)
+
+
+def test_decimal_formatting_precision_does_not_round_the_input():
+    value = fp.parse("{:.2F}", " 1.234500")[0]
+    assert value.as_tuple() == Decimal("1.234500").as_tuple()
+
+
+def test_decimal_type_is_distinct_for_converters_and_validation():
+    result = fp.parse("{:F}|{:f}", "2.00|3.5", extra_types={"F": str})
+    assert result.fixed == ("2.00", 3.5)
+    with pytest.raises(fp.RepeatedNameError):
+        fp.compile("{x:F}/{x:f}")
+    parsed = fp.BidirectionalPattern("{amount:.2F}").parse("9007199254740993.10")
+    assert parsed.validate() == (True, [])
+    assert parsed.format() == "9007199254740993.10"
+    parsed.named["amount"] = "invalid"
+    assert not parsed.validate()[0]
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("deferred", [False, True])
+def test_time_offset_and_fraction(api, deferred):
+    text = "12:34:56.012300-04:30"
+    result = match(api, "{:%H:%M:%S.%f%z}", text, deferred=deferred)
+    if deferred:
+        result = result.evaluate_result()
+    expected = datetime.strptime(text, "%H:%M:%S.%f%z").timetz()
+    assert result[0] == expected
+    assert result[0].utcoffset() == expected.utcoffset()
+
+
+@pytest.mark.parametrize(
+    "offset", ["+0530", "-0430", "+00:00", "+0000", "Z", "+01:02:03"]
+)
+def test_time_only_timezone(offset):
+    text = "12:30" + offset
+    expected = datetime.strptime(text, "%H:%M%z").timetz()
+    assert fp.parse("{:%H:%M%z}", text)[0] == expected
+
+
+def test_time_without_offset_stays_naive():
+    assert fp.parse("{:%H:%M}", "12:30")[0] == time(12, 30)
+
+
+def test_repeated_time_directive_preserves_offset_in_fallback():
+    text = "12 12:30 +05:30"
+    clock = fp.parse("{:%H %H:%M %z}", text)[0]
+    assert clock.utcoffset() == timedelta(hours=5, minutes=30)
+
+
+def test_merged_time_fragments_keep_offset():
+    result = fp.parse("{t:%H}:{t:%M} {t:%z}", "12:30 -0430", evaluate_result=False)
+    assert result.evaluate_result()["t"].utcoffset() == -timedelta(hours=4, minutes=30)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "stamp"),
+    [
+        ("{:tt}", "12:00 "),
+        ("{:ti}", "2024-01-01T12:00"),
+        ("{:te}", "Mon, 01 Jan 2024 12:00:00 "),
+        ("{:th}", "01/Jan/2024:12:00:00 "),
+        ("{:ta}", "01/01/2024 12:00 "),
+    ],
+)
+@pytest.mark.parametrize("zone", ["+01:60", "-0199", "+24:00", "-2400"])
+def test_invalid_offset_components(pattern, stamp, zone):
+    with pytest.raises(ValueError, match="timezone (minute|hour)"):
+        fp.parse(pattern, stamp + zone)
+
+
+@pytest.mark.parametrize("zone", ["+160", "-1:99"])
+def test_invalid_short_offset(zone):
+    with pytest.raises(ValueError, match="timezone minute"):
+        fp.parse("{:tt}", "12:00 " + zone)
+
+
+def test_offset_limits_and_deferred_validation():
+    assert fp.parse("{:tt}", "12:00 -2359")[0].utcoffset() == -timedelta(
+        hours=23, minutes=59
+    )
+    assert fp.parse("{:tg}", "1/1/2024 12:00 +23:59")[0].utcoffset() == timedelta(
+        hours=23, minutes=59
+    )
+    with pytest.raises(ValueError, match="timezone hour"):
+        fp.parse("{:tg}", "1/1/2024 12:00 +24:00")
+    raw = fp.parse("{:ti}", "2024-01-01T12:00+01:60", evaluate_result=False)
+    with pytest.raises(ValueError, match="timezone minute"):
+        raw.evaluate_result()
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_deferred_converters_are_specific_to_each_call(api):
+    calls = []
+
+    @fp.with_pattern(r"([a-z]+)", regex_group_count=1)
+    def upper(value):
+        calls.append(value)
+        return value.upper()
+
+    @fp.with_pattern(r"([a-z]+)", regex_group_count=1)
+    def reverse(value):
+        return value[::-1]
+
+    types = {"Word": upper, "d": lambda text: int(text) + 1}
+    pattern = "雪{word:Word}|{:d}"
+    first = match(api, pattern, "雪abc|3", extra_types=types, deferred=True)
+    types["Word"] = reverse
+    second = match(api, pattern, "雪abc|3", extra_types=types, deferred=True)
+    assert calls == []
+    assert second.evaluate_result()["word"] == "cba"
+    result = first.evaluate_result(extra_types={"d": int})
+    assert result["word"] == "ABC"
+    assert result[0] == 3
+    assert result.spans == {"word": (1, 4), 0: (5, 6)}
+    assert first.evaluate_result()[0] == 4
+    assert calls == ["abc", "abc"]
+
+
+def test_deferred_conversion_error_occurs_at_evaluation():
+    def fail(value):
+        raise ValueError("bad token")
+
+    raw = fp.parse(
+        "{:Token}", "abc", extra_types={"Token": fail}, evaluate_result=False
+    )
+    with pytest.raises(ValueError, match="bad token"):
+        raw.evaluate_result()
+    assert raw.evaluate_result(extra_types={"Token": str.upper})[0] == "ABC"

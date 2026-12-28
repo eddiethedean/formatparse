@@ -36,6 +36,24 @@ time and re-resolves the cached parser so matching stays consistent with top-lev
 :func:`parse` (strict regex, ``None`` on mismatch—not a loose ``\S+`` capture followed by
 a converter error).
 
+Deferred conversion
+-------------------
+
+With ``evaluate_result=False``, the match keeps the converters supplied at
+compile time and at the call site. Each ``evaluate_result()`` runs them on
+the original captures. An override applies only to the specified keys for
+that call.
+
+.. doctest::
+
+   >>> raw = parse("{:Number}", "007", {"Number": parse_number}, evaluate_result=False)
+   >>> raw.evaluate_result()[0]
+   7
+   >>> raw.evaluate_result(extra_types={"Number": str})[0]
+   '007'
+   >>> raw.evaluate_result()[0]
+   7
+
 Regex Patterns
 --------------
 

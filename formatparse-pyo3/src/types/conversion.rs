@@ -194,6 +194,7 @@ pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
         FieldType::Custom(name) => name.as_str(),
         FieldType::String => "s",
         FieldType::Integer => "d",
+        FieldType::Float if spec.original_type_char == Some('F') => "F",
         FieldType::Float => "f",
         FieldType::Boolean => "b",
         FieldType::Letters => "l",
@@ -243,6 +244,11 @@ pub fn convert_value(
             builtin_conversion_type_label(&spec.field_type),
         )),
         ConvertOutcome::NeedsPython => match &spec.field_type {
+            FieldType::Float => Ok(py
+                .import("decimal")?
+                .getattr("Decimal")?
+                .call1((value,))?
+                .unbind()),
             FieldType::DateTimeISO => datetime::parse_iso_datetime(py, value),
             FieldType::DateTimeRFC2822 => datetime::parse_rfc2822_datetime(py, value),
             FieldType::DateTimeGlobal => datetime::parse_global_datetime(py, value),

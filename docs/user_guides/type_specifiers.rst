@@ -8,7 +8,8 @@ See :doc:`patterns` for full syntax.
 - ``b`` — binary integer
 - ``o`` — octal integer
 - ``x`` / ``X`` — hex integer
-- ``f`` / ``F`` — float
+- ``f`` — Python ``float``
+- ``F`` — exact ``decimal.Decimal`` from the captured text
 - ``e`` / ``E`` — scientific notation
 - ``g`` / ``G`` — general numeric
 - ``s`` — string (default for unnamed fields)

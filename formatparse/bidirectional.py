@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
 from ._native import FormatParser, ParseResult
@@ -228,6 +229,10 @@ class BidirectionalPattern:
                 if field_type == "d" and not isinstance(value, int):
                     errors.append(
                         f"Field '{field_name or i}': expected int, got {type(value).__name__}"
+                    )
+                elif field_type == "F" and not isinstance(value, (int, float, Decimal)):
+                    errors.append(
+                        f"Field '{field_name or i}': expected a decimal number, got {type(value).__name__}"
                     )
                 elif field_type == "f" and not isinstance(value, (int, float)):
                     errors.append(

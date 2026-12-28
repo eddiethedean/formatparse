@@ -790,7 +790,9 @@ pub fn field_specs_match_for_repeat(a: &FieldSpec, b: &FieldSpec) -> bool {
             // Same name may repeat with different strftime fragments (merged at match time).
             true
         }
-        (FieldType::Integer, FieldType::Integer) => a.original_type_char == b.original_type_char,
+        (FieldType::Integer, FieldType::Integer) | (FieldType::Float, FieldType::Float) => {
+            a.original_type_char == b.original_type_char
+        }
         (FieldType::Nested, FieldType::Nested) => a.nested_subpattern == b.nested_subpattern,
         _ => true,
     }

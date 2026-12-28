@@ -117,6 +117,7 @@ Type specifiers control how the matched text is converted. Common types include:
 
 - ``:d`` - Integer (decimal)
 - ``:f`` - Float
+- ``:F`` - Decimal
 - ``:s`` - String (default)
 - ``:b`` - Boolean
 
@@ -276,6 +277,15 @@ For floats, specify precision with ``.N``:
    >>> result = parse("{value:.2f}", "3.14")
    >>> result.named['value']
    3.14
+
+Use uppercase ``F`` for exact decimal values. A positive formatting
+precision such as ``.2F`` leaves all captured digits intact, including
+trailing zeros. Both ``f`` and ``F`` also accept ``nan`` and ``inf``.
+
+.. doctest::
+
+   >>> parse("{amount:.2F}", "9007199254740993.1200")["amount"]
+   Decimal('9007199254740993.1200')
 
 Combining Width and Precision
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

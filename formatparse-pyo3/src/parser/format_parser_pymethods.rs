@@ -67,7 +67,7 @@ fn field_type_validation_tag(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::String => "s".to_string(),
         FieldType::Integer => "d".to_string(),
-        FieldType::Float => "f".to_string(),
+        FieldType::Float => crate::types::conversion::converter_key(spec).to_string(),
         FieldType::Boolean => "b".to_string(),
         FieldType::Letters => "l".to_string(),
         FieldType::Word => "w".to_string(),
@@ -242,13 +242,10 @@ impl FormatParser {
         // Also replace )\s*( with ) ( for backward compatibility
         result = result.replace(r")\s*(", ") (");
 
-        // Simplify float patterns to match expected format
-        // Our pattern: ([+-]?(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?)
-        // Expected: ([-+ ]?\d*\.\d+)
-        // Replace the complex float pattern with the simpler one
+        // Display the canonical parse spelling for unqualified fixed-point fields.
         result = result.replace(
-            r"([+-]?(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?)",
-            r"([-+ ]?\d*\.\d+)",
+            r"([+-]?(?:(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?|nan|NAN|inf|INF))",
+            r"([-+ ]?(?:\d*\.\d+|nan|NAN|inf|INF))",
         );
 
         // For alignment patterns like {:>} that produce "( *(.+?))", we need to unwrap

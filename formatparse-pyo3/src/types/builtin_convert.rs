@@ -110,6 +110,8 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
             Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Integer(n)),
             Err(e) => ConvertOutcome::Err(e),
         },
+        // Preserve the original digits and exponent for decimal.Decimal, including scans.
+        FieldType::Float if spec.original_type_char == Some('F') => ConvertOutcome::NeedsPython,
         FieldType::Float => match value.parse::<f64>() {
             Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),
             Err(_) => match value.trim().parse::<f64>() {

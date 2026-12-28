@@ -1,4 +1,4 @@
-use crate::datetime::common::{create_fixed_tz, get_abbreviated_month_map};
+use crate::datetime::common::{get_abbreviated_month_map, parse_timezone};
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -6,7 +6,7 @@ use regex::Regex;
 
 // Cached regex for RFC2822 datetime parsing
 static RE_RFC2822: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+([+-])(\d{2}):?(\d{2})$").unwrap()
+    Regex::new(r"^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+([+-]\d{2}:?\d{2})$").unwrap()
 });
 
 /// Parse RFC2822 datetime string and return Python datetime object
@@ -27,9 +27,7 @@ pub fn parse_rfc2822_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
             Some(hour_match),
             Some(minute_match),
             Some(second_match),
-            Some(tz_sign),
-            Some(tz_hour_match),
-            Some(tz_min_match),
+            Some(offset),
         ) = (
             caps.get(1),
             caps.get(2),
@@ -38,8 +36,6 @@ pub fn parse_rfc2822_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
             caps.get(5),
             caps.get(6),
             caps.get(7),
-            caps.get(8),
-            caps.get(9),
         ) {
             let day: u8 = day_match
                 .as_str()
@@ -69,21 +65,7 @@ pub fn parse_rfc2822_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
                 .parse()
                 .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid second"))?;
 
-            let sign_str = tz_sign.as_str();
-            let tz_hour: i32 = tz_hour_match.as_str().parse().map_err(|_| {
-                PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid timezone hour")
-            })?;
-            let tz_min: i32 = tz_min_match.as_str().parse().map_err(|_| {
-                PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid timezone minute")
-            })?;
-            if tz_hour >= 24 || tz_min >= 60 {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "Invalid timezone offset",
-                ));
-            }
-            let sign = if sign_str == "+" { 1 } else { -1 };
-            let offset_minutes = sign * (tz_hour * 60 + tz_min);
-            let tzinfo = create_fixed_tz(py, offset_minutes, "")?;
+            let tzinfo = parse_timezone(py, offset.as_str())?;
 
             let dt = datetime_class.call1((year, month, day, hour, minute, second, 0, tzinfo))?;
             return dt.into_py_any(py);

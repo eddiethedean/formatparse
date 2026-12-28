@@ -127,6 +127,18 @@ You can use custom datetime formats with strftime-style patterns:
 Timezone Handling
 -----------------
 
+Time-only formats with ``%z`` return a timezone-aware ``datetime.time``.
+Omitting the offset produces a naive time.
+
+.. doctest::
+
+   >>> parse("{:%H:%M%z}", "12:30+0530")[0].isoformat()
+   '12:30:00+05:30'
+
+Numeric offsets require hours from 0 through 23 and minutes from 0 through 59.
+An invalid component raises ``ValueError`` during conversion. Some patterns,
+including ``:tg``, can reject malformed offsets during matching.
+
 Parsed datetimes may include timezone information. The `FixedTzOffset` class
 represents fixed timezone offsets:
 

@@ -169,7 +169,7 @@ fn materialize<'a>(
             },
             py,
             ctx.custom_converters,
-        )?;
+        );
         Ok(Some(Py::new(py, raw)?.into_py_any(py)?))
     } else {
         let result =
