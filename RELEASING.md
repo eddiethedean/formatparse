@@ -4,12 +4,12 @@ This document explains how to release a new version of `formatparse` to PyPI.
 
 ## Current version
 
-The canonical version is **`0.8.9`** in the workspace [`Cargo.toml`](Cargo.toml) (`[workspace.package] version` and `[workspace.dependencies] formatparse-core` must match). Member crates use `version.workspace = true`. PyPI metadata uses `dynamic = ["version"]`; Maturin reads the workspace version when building wheels and sdist.
+The canonical version is **`0.9.0`** in the workspace [`Cargo.toml`](Cargo.toml). Member crates use `version.workspace = true`. PyPI metadata uses `dynamic = ["version"]`, so Maturin reads the workspace version when building wheels and the sdist.
 
 Before tagging, confirm:
 
-- `[workspace.package] version` and `formatparse-core` dependency version in root [`Cargo.toml`](Cargo.toml) are both **`0.8.9`**.
-- [`CHANGELOG.md`](CHANGELOG.md) lists all 0.8.9 changes under `## [0.8.9]` (not only under `[Unreleased]`).
+- `[workspace.package] version` and the `formatparse-core` dependency version in the root [`Cargo.toml`](Cargo.toml) are both **`0.9.0`**.
+- [`CHANGELOG.md`](CHANGELOG.md) lists the changes for 0.9.0 under `## [0.9.0]`.
 - CI on `main` is green.
 
 If the workspace version is **already** `X.Y.Z` on `main` (for example after a merge that bumped it), you do **not** need `release.sh` to edit `Cargo.toml` again. Push the tag only (see [Tag without a version bump](#tag-without-a-version-bump) below).
@@ -86,7 +86,11 @@ The publish workflow runs on the tag push.
 
 ## Version numbering
 
-Follow [Semantic Versioning](https://semver.org/):
+Before 1.0, Cargo treats a change from 0.8.x to 0.9.x as incompatible. Version 0.9.0
+keeps Rust consumers that require `formatparse-core = "0.8"` on the 0.8.x line
+because the [public regex return types changed](formatparse-core/README.md#upgrading-from-08).
+
+From 1.0 onward, follow the [Semantic Versioning](https://semver.org/) rules below.
 
 - **MAJOR** — incompatible API changes
 - **MINOR** — backwards-compatible functionality
