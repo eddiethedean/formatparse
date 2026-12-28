@@ -1,21 +1,21 @@
-//! Whole-string optional layouts. Only compile shorter patterns on demand, through
-//! the same bounded cache and compiler as explicit alternatives.
+//! Whole-string optional layouts. Only compile shorter patterns on demand, with
+//! the same compiler as explicit alternatives.
 use super::matching::{capture::extract_capture, LayoutMatch};
 use super::FormatParser;
-use crate::pattern_cache::get_or_create_normalized_parser;
 use formatparse_core::parser::pattern::parse_field;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 const MAX_LAYOUTS: usize = 64;
 
 pyo3::create_exception!(
     _formatparse,
     OptionalFieldLimitError,
-    pyo3::exceptions::PyRuntimeError
+    pyo3::exceptions::PyRuntimeError,
+    "Raised when matching one input would require more than 64 optional field layouts."
 );
 
 struct Field {
@@ -26,9 +26,10 @@ struct Field {
 pub(crate) struct OptionalFields {
     fields: Vec<Field>,
     names: HashSet<String>,
-    // Layout order is input-independent. Weak references let the shared LRU
-    // evict cold regexes without forcing hot parses to rebuild pattern strings.
-    layouts: Mutex<Vec<Weak<FormatParser>>>,
+    // Layout order is input-independent. The parser owns its shorter layouts (at
+    // most MAX_LAYOUTS - 1) so they live as long as it does. Going through the
+    // shared LRU would evict layouts in active use and other callers' patterns.
+    layouts: Mutex<Vec<Option<Arc<FormatParser>>>>,
 }
 
 impl OptionalFields {
@@ -123,7 +124,7 @@ impl OptionalFields {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Arc<FormatParser>> {
         let lock = || self.layouts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(parser) = lock().get(index).and_then(Weak::upgrade) {
+        if let Some(parser) = lock().get(index).cloned().flatten() {
             return Ok(parser);
         }
         let converters = extra_types.map(|m| {
@@ -131,13 +132,16 @@ impl OptionalFields {
                 .map(|(k, v)| (k.clone(), v.clone_ref(py)))
                 .collect()
         });
-        let parser = get_or_create_normalized_parser(&self.layout(pattern, keep), converters)?;
+        // Compiling can run Python code, so do not hold the lock here.
+        let parser = Arc::new(FormatParser::from_normalized_pattern(
+            self.layout(pattern, keep),
+            converters,
+        )?);
         let mut layouts = lock();
         if index >= layouts.len() {
-            layouts.resize_with(index + 1, Weak::new);
+            layouts.resize_with(index + 1, || None);
         }
-        layouts[index] = Arc::downgrade(&parser);
-        Ok(parser)
+        Ok(Arc::clone(layouts[index].get_or_insert(parser)))
     }
 
     pub(super) fn contains(&self, name: &Option<String>) -> bool {
@@ -238,5 +242,31 @@ impl OptionalFields {
             }
             Ok(None)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pattern_cache::get_or_create_parser;
+
+    #[test]
+    fn shorter_layouts_survive_shared_cache_eviction() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parser = FormatParser::new("{name}, {city?}").unwrap();
+            let optional = parser.optional.as_ref().unwrap();
+            let layout = || {
+                optional
+                    .candidate(py, 0, &parser.pattern, &[], None)
+                    .unwrap()
+            };
+            let first = Arc::downgrade(&layout());
+            for i in 0..1001 {
+                get_or_create_parser(&format!("eviction {i}"), None).unwrap();
+            }
+            let first = first.upgrade().expect("layout was evicted");
+            assert!(Arc::ptr_eq(&first, &layout()));
+        });
     }
 }
