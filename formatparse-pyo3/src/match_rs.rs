@@ -13,8 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(crate) enum Evaluation {
-    Eager,
-    Collect(Box<crate::batch::BatchContext>),
+    Eager(crate::conversion_context::ConversionState),
     Deferred(Option<Py<PyDict>>),
 }
 
@@ -24,7 +23,7 @@ impl Evaluation {
         converters: Option<&HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Self> {
         if evaluate {
-            return Ok(Self::Eager);
+            return Ok(Self::Eager(Default::default()));
         }
         let Some(map) = converters.filter(|m| !m.is_empty()) else {
             return Ok(Self::Deferred(None));
@@ -127,7 +126,7 @@ impl Match {
             fields: &self.fields,
             py,
             custom_converters: converters,
-            evaluation: &Evaluation::Eager,
+            evaluation: &Evaluation::Eager(Default::default()),
         };
         if let Some(scan) = &self.deferred_scan {
             return scan.evaluate(&ctx, self.span.0, _state);
@@ -161,9 +160,16 @@ impl Match {
                     Some(leader) if leader != i => continue,
                     Some(leader) => self
                         .fields
-                        .merged_datetime(py, leader, |j| self.captures[j].as_deref())?,
-                    None => ctx.convert_capture(i, fixed.len(), value_str, 0, &mut children)?,
-                };
+                        .merged_datetime(py, leader, |j| self.captures[j].as_deref())
+                        .inspect_err(|_| ctx.conversion_failed(i, fixed.len(), None)),
+                    None => ctx.convert_capture(i, fixed.len(), value_str, 0, &mut children),
+                }
+                .map_err(|err| {
+                    // Saved spans are already absolute character indices. The
+                    // conversion itself saw only this capture's original text.
+                    ctx.evaluation
+                        .annotate(err, value_str, self.capture_start(i, fixed.len()))
+                })?;
                 let Some(converted) = converted else {
                     return Ok(py.None());
                 };
@@ -219,6 +225,27 @@ impl Match {
 }
 
 impl Match {
+    fn capture_start(&self, i: usize, position: usize) -> Option<usize> {
+        let Some(name) = &self.fields.field_names[i] else {
+            return self
+                .field_spans
+                .occurrences(&position.to_string())
+                .first()
+                .map(|s| s.0);
+        };
+        // A repeated name can fail on any occurrence. Count only captures
+        // present in this layout, and only on the failure path.
+        let occurrence = self.fields.field_names[..i]
+            .iter()
+            .zip(&self.captures)
+            .filter(|(key, text)| key.as_ref() == Some(name) && text.is_some())
+            .count();
+        self.field_spans
+            .occurrences(name)
+            .get(occurrence)
+            .map(|s| s.0)
+    }
+
     pub(crate) fn deferred_scan(
         ctx: &crate::parser::matching::CapturedMatchContext<'_>,
         span: (usize, usize),

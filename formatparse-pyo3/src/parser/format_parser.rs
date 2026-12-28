@@ -271,6 +271,17 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
+        self.search_pattern_at(string, case_sensitive, extra_types, evaluate_result, 0)
+    }
+
+    pub(crate) fn search_pattern_at(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        extra_types: Option<HashMap<String, Py<PyAny>>>,
+        evaluate_result: bool,
+        char_offset: usize,
+    ) -> PyResult<Option<Py<PyAny>>> {
         let regex = self.get_search_regex(case_sensitive);
         Python::attach(|py| {
             let evaluation = Evaluation::new(evaluate_result, extra_types.as_ref())?;
@@ -284,7 +295,10 @@ impl FormatParser {
             };
             let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref());
             while let Some(captures) = cursor.next(regex, string)? {
-                if let Some(result) = cursor.resolve(captures, regex, string, &ctx, None)? {
+                if let Some(result) = cursor
+                    .resolve(captures, regex, string, &ctx, None)
+                    .map_err(|err| evaluation.annotate(err, string, Some(char_offset)))?
+                {
                     return Ok(Some(result));
                 }
             }
@@ -301,6 +315,7 @@ impl FormatParser {
     ) -> PyResult<Option<Py<PyAny>>> {
         let evaluation = Evaluation::new(evaluate_result, extra_types)?;
         self.parse_with_evaluation(string, case_sensitive, extra_types, &evaluation)
+            .map_err(|err| evaluation.annotate(err, string, Some(0)))
     }
 
     pub(crate) fn parse_with_evaluation(

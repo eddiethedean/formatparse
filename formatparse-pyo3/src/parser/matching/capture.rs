@@ -1,6 +1,8 @@
 use fancy_regex::Captures;
 use formatparse_core::{FieldSpec, FieldType};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::PyType;
 use std::collections::HashMap;
 
 use crate::match_rs::Evaluation;
@@ -52,14 +54,12 @@ impl CompiledFields {
 /// Subclasses that override __call__ are ordinary converters. Their results
 /// need not describe the input capture or even come from the stored parser.
 fn is_composed(converter: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let composed = converter
-        .py()
-        .import("formatparse.custom")?
-        .getattr("ComposedType")?;
+    // Check the class without re-importing it on every custom conversion.
+    static COMPOSED: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let composed = COMPOSED.import(converter.py(), "formatparse.custom", "ComposedType")?;
     let ty = converter.get_type();
-    Ok(ty.is(&composed)
-        || (ty.is_subclass(&composed)?
-            && ty.getattr("__call__")?.is(composed.getattr("__call__")?)))
+    Ok(ty.is(composed)
+        || (ty.is_subclass(composed)? && ty.getattr("__call__")?.is(composed.getattr("__call__")?)))
 }
 
 impl super::CapturedMatchContext<'_> {
@@ -93,16 +93,16 @@ impl super::CapturedMatchContext<'_> {
 
         let spec = &self.fields.field_specs[i];
         // Inspect only the active converter, since it can differ from the one
-        // that supplied the regex. Keep child matching errors batch-wide.
+        // that supplied the regex. Propagate child matching errors unchanged.
         let converter = if converters.is_empty() {
             None
         } else {
             converters.get(converter_key(spec)).map(|c| c.bind(py))
         };
-        if let (Evaluation::Collect(batch), Some(converter)) = (self.evaluation, converter) {
+        if let (Evaluation::Eager(state), Some(converter)) = (self.evaluation, converter) {
             if is_composed(converter)? {
                 let parser = converter.getattr("_parser")?;
-                let child = batch
+                let child = state
                     .parse_composed(parser.cast::<FormatParser>()?, text, self.evaluation)
                     .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?;
                 let Some(child) = child else {
@@ -123,13 +123,6 @@ impl super::CapturedMatchContext<'_> {
         let value = convert_value(spec, text, py, converters).inspect_err(|_| {
             self.conversion_failed(i, position, Some((start, start + text.len())));
         })?;
-        if let Some(converter) = converter {
-            if let Ok(child) = value.bind(py).cast::<ParseResult>() {
-                if is_composed(converter)? {
-                    children.insert(span_key(), child.clone().unbind());
-                }
-            }
-        }
         Ok(Some(value))
     }
 }

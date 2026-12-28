@@ -6,6 +6,9 @@ parse
 
 .. autofunction:: formatparse.parse
 
+When a captured value fails to convert, inspect the exception's
+``formatparse_context`` attribute. See :ref:`conversion-context` for an example.
+
 .. note::
 
    For some malformed patterns (for example a missing ``}`` after a field), :func:`parse`
@@ -35,6 +38,7 @@ parse_batch
 
 .. autoclass:: formatparse.BatchConversionError
    :members:
+   :inherited-members:
 
 To try another pattern only for mismatches, check for ``None``. A row with
 an invalid calendar date already matched the pattern.

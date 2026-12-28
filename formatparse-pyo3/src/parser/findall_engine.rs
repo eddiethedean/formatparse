@@ -83,8 +83,9 @@ pub(crate) fn findall_matches(
             let Some(captures) = cursor.next(search_regex, string)? else {
                 break;
             };
-            if let Some(result) =
-                cursor.resolve(captures, search_regex, string, &ctx, stream.as_ref())?
+            if let Some(result) = cursor
+                .resolve(captures, search_regex, string, &ctx, stream.as_ref())
+                .map_err(|err| evaluation.annotate(err, string, Some(0)))?
             {
                 cursor.accept();
                 results.push(result);

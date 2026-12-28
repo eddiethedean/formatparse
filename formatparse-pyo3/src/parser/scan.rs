@@ -216,7 +216,7 @@ impl ScanCursor {
         ctx: &CapturedMatchContext<'_>,
         stream: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if !self.retry_overlaps || matches!(ctx.evaluation, Evaluation::Eager) {
+        if !self.retry_overlaps || matches!(ctx.evaluation, Evaluation::Eager(_)) {
             return match_with_captures(&captures, ctx);
         }
         let first = captures.get(0).expect("checked by next");
@@ -441,7 +441,12 @@ impl DeferredScan {
         start_char: usize,
         state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let result = self.evaluate_bytes(ctx, state)?;
+        let result = self.evaluate_bytes(ctx, state).map_err(|err| {
+            // A search with pos stores only the selected slice, whereas
+            // start_char refers to the original input.
+            let offset = start_char.checked_sub(self.text[..self.start].chars().count());
+            ctx.evaluation.annotate(err, &self.text, offset)
+        })?;
         if !result.is_none(ctx.py) {
             let mut offsets = ByteCharIndexCursor::at(self.start, start_char);
             result
@@ -697,7 +702,7 @@ mod tests {
                     fields: &parser.fields,
                     py,
                     custom_converters: &HashMap::new(),
-                    evaluation: &Evaluation::Eager,
+                    evaluation: &Evaluation::Eager(Default::default()),
                 };
                 let caps = parser
                     .get_search_regex(false)

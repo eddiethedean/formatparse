@@ -119,7 +119,7 @@ impl FindallIter {
         }
         let extra_types = converters.as_ref().map(|map| map.extract(py)).transpose()?;
         let evaluation = if self.evaluate_result {
-            Evaluation::Eager
+            Evaluation::Eager(Default::default())
         } else {
             Evaluation::Deferred(converters)
         };
@@ -144,9 +144,10 @@ impl FindallIter {
                 custom_converters: extra_types.as_ref().unwrap_or(&self.extra_types),
                 evaluation: &evaluation,
             };
-            if let Some(result) =
-                self.cursor
-                    .resolve(caps, regex, &self.haystack, &ctx, Some(stream))?
+            if let Some(result) = self
+                .cursor
+                .resolve(caps, regex, &self.haystack, &ctx, Some(stream))
+                .map_err(|err| evaluation.annotate(err, &self.haystack, Some(0)))?
             {
                 self.cursor.accept();
                 self.matches_emitted += 1;

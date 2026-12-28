@@ -13,12 +13,12 @@ use pyo3::types::PyTuple;
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
-pub(crate) struct BatchContext {
-    error: Cell<Option<ConversionContext>>,
+pub(crate) struct ConversionState {
+    error: Cell<Option<Box<CaptureFailure>>>,
     active: RefCell<Vec<Py<FormatParser>>>,
 }
 
-impl BatchContext {
+impl ConversionState {
     /// Composed parsers are mutable Python objects. Guard against cycles when
     /// calling a child directly without going through Python's recursion check.
     pub(crate) fn parse_composed(
@@ -39,7 +39,7 @@ impl BatchContext {
     }
 }
 
-struct ConversionContext {
+struct CaptureFailure {
     // Keys use the same convention as FieldSpans, innermost capture first.
     keys: Vec<String>,
     specifier: String,
@@ -53,7 +53,7 @@ impl CapturedMatchContext<'_> {
         position: usize,
         span: Option<(usize, usize)>,
     ) {
-        let Evaluation::Collect(context) = self.evaluation else {
+        let Evaluation::Eager(context) = self.evaluation else {
             return;
         };
         let key = self.fields.field_names[i]
@@ -77,17 +77,17 @@ impl CapturedMatchContext<'_> {
         } else {
             converter_key(spec).to_owned()
         };
-        context.error.set(Some(ConversionContext {
+        context.error.set(Some(Box::new(CaptureFailure {
             keys: vec![key],
             specifier,
             span,
-        }));
+        })));
     }
 }
 
 impl Evaluation {
     pub(crate) fn nested_failure(&self, key: String, offset: usize) {
-        if let Self::Collect(context) = self {
+        if let Self::Eager(context) = self {
             // Nested matching and layout errors have no conversion context.
             if let Some(mut child) = context.error.take() {
                 child.keys.push(key);
@@ -97,6 +97,34 @@ impl Evaluation {
         }
     }
 
+    fn take_failure(&self, py: Python<'_>, err: &PyErr) -> Option<Box<CaptureFailure>> {
+        let Self::Eager(context) = self else {
+            return None;
+        };
+        let failure = context.error.take()?;
+        if !err.is_instance_of::<PyException>(py)
+            || err.is_instance_of::<PyMemoryError>(py)
+            || err.is_instance_of::<PyRecursionError>(py)
+            || err.is_instance_of::<OptionalFieldLimitError>(py)
+        {
+            return None;
+        }
+        Some(failure)
+    }
+
+    /// Enrich only the original conversion exception, after nested captures
+    /// have unwound. A custom exception must never be replaced by an error
+    /// from constructing or assigning its metadata.
+    pub(crate) fn annotate(&self, err: PyErr, input: &str, char_offset: Option<usize>) -> PyErr {
+        Python::attach(|py| {
+            let Some(failure) = self.take_failure(py, &err) else {
+                return;
+            };
+            let _ = failure.attach(py, &err, input, char_offset);
+        });
+        err
+    }
+
     pub(crate) fn batch_error(
         &self,
         py: Python<'_>,
@@ -104,38 +132,58 @@ impl Evaluation {
         input: &str,
         err: PyErr,
     ) -> PyResult<Py<PyAny>> {
-        let Self::Collect(context) = self else {
+        let Some(failure) = self.take_failure(py, &err) else {
             return Err(err);
         };
-        let Some(context) = context.error.take() else {
-            return Err(err);
-        };
-        if !err.is_instance_of::<PyException>(py)
-            || err.is_instance_of::<PyMemoryError>(py)
-            || err.is_instance_of::<PyRecursionError>(py)
-            || err.is_instance_of::<OptionalFieldLimitError>(py)
-        {
-            return Err(err);
-        }
-
-        let mut path = Vec::new();
-        for key in context.keys.iter().rev() {
-            crate::result::append_capture_path(py, &mut path, key)?;
-        }
-        let span = context.span.map(|(a, b)| {
-            let start = char_len(&input[..a]);
-            (start, start + char_len(&input[a..b]))
-        });
+        let span = failure.char_span(input, Some(0));
         Ok(py
             .import("formatparse")?
             .getattr("BatchConversionError")?
             .call1((
                 index,
                 err.into_value(py),
-                PyTuple::new(py, path)?,
-                context.specifier,
+                failure.path(py)?,
+                failure.specifier,
                 span,
             ))?
             .unbind())
+    }
+}
+
+impl CaptureFailure {
+    fn path<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let mut path = Vec::new();
+        for key in self.keys.iter().rev() {
+            crate::result::append_capture_path(py, &mut path, key)?;
+        }
+        PyTuple::new(py, path)
+    }
+
+    fn char_span(&self, input: &str, char_offset: Option<usize>) -> Option<(usize, usize)> {
+        let (a, b) = self.span?;
+        let start = char_offset? + char_len(input.get(..a)?);
+        Some((start, start + char_len(input.get(a..b)?)))
+    }
+
+    fn attach(
+        &self,
+        py: Python<'_>,
+        err: &PyErr,
+        input: &str,
+        char_offset: Option<usize>,
+    ) -> PyResult<()> {
+        let span = self.char_span(input, char_offset);
+        let details = py
+            .import("formatparse")?
+            .getattr("ConversionContext")?
+            .call1((self.path(py)?, &self.specifier, span))?;
+        let value = err.value(py);
+        // Like frozen dataclasses, some exceptions restrict __setattr__.
+        if value.setattr("formatparse_context", &details).is_err() {
+            value
+                .getattr("__dict__")?
+                .set_item("formatparse_context", details)?;
+        }
+        Ok(())
     }
 }
