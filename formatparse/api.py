@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterator, List, Optional, Sequence, Union
+from typing import Any, Iterator, List, Literal, Optional, Sequence, Union, overload
 
 from ._native import (
     FormatParser,
@@ -16,7 +16,7 @@ from ._native import (
     _search,
 )
 from .exceptions import RepeatedNameError
-from .types import ExtraTypes, ValidationMode, ValidatorMap
+from .types import BatchConversionError, ExtraTypes, ValidationMode, ValidatorMap
 from .validation import ValidationPipeline, post_parse_validate
 
 
@@ -283,13 +283,55 @@ class ValidatedParser:
         )
 
 
+_BatchResults = List[Optional[ParseResult]]
+_BatchOutcomes = List[Union[ParseResult, BatchConversionError, None]]
+
+
+@overload
 def parse_batch(
     pattern: str,
     strings: Sequence[str],
     extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
-) -> List[Optional[ParseResult]]:
+    *,
+    collect_errors: Literal[False] = False,
+) -> _BatchResults: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Sequence[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: Literal[True],
+) -> _BatchOutcomes: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Sequence[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: bool,
+) -> Union[_BatchResults, _BatchOutcomes]: ...
+
+
+def parse_batch(
+    pattern: str,
+    strings: Sequence[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: bool = False,
+) -> Union[_BatchResults, _BatchOutcomes]:
     """Parse many strings with the same pattern (compile once, sequential apply).
 
     This is intended for workloads that apply one pattern to many strings: the
@@ -297,19 +339,24 @@ def parse_batch(
     :func:`compile`) and each string is parsed in order. Non-matches appear as
     ``None`` at the corresponding index.
 
-    ``strings`` is copied to a list of ``str`` on the Rust side (pass a
-    ``list`` or ``tuple`` of strings; a bare ``str`` is treated as an iterable
-    of characters, which is usually not what you want).
+    By default, the first conversion exception stops the batch. With
+    ``collect_errors=True``, a :class:`BatchConversionError` replaces the
+    failed result and parsing continues with the next row. Use ``is None``
+    to select only mismatches for a fallback pattern. Input validation,
+    compilation errors and resource limits still abort the batch.
 
     :param pattern: Format specification pattern
     :param strings: Sequence of strings to parse (e.g. list or tuple)
     :param extra_types: Same as :func:`parse`
     :param case_sensitive: Same as :func:`parse`
     :param evaluate_result: Same as :func:`parse`
-    :returns: List of :class:`ParseResult` or ``None`` per input string
-    :raises ValueError: Same pattern-compile rules as :func:`parse`; if the pattern is in the
-        narrow class where :func:`parse` returns ``None``, this function returns a list of
-        ``None`` with one entry per input string.
+    :param collect_errors: Return conversion failures in the result list.
+        Requires ``evaluate_result=True``.
+    :returns: One result, mismatch or collected error per input, in order.
+    :raises ValueError: If collecting errors with deferred evaluation.
+    :raises PatternParseMismatch: For malformed patterns such as a missing
+        closing brace when collecting errors. The default mode returns a
+        list of ``None`` for these patterns, like :func:`parse`.
 
     Example::
 
@@ -322,7 +369,12 @@ def parse_batch(
     if isinstance(strings, (str, bytes)):
         raise TypeError("expected a sequence of strings, not a single str")
     return _parse_batch(
-        pattern, list(strings), extra_types, case_sensitive, evaluate_result
+        pattern,
+        list(strings),
+        extra_types,
+        case_sensitive,
+        evaluate_result,
+        collect_errors=collect_errors,
     )
 
 

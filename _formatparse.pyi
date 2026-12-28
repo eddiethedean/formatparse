@@ -3,6 +3,8 @@
 from collections.abc import Hashable, Iterator, Mapping
 from typing import Any, SupportsIndex
 
+from formatparse.types import BatchConversionError
+
 class OptionalFieldLimitError(RuntimeError): ...
 class PatternParseMismatch(ValueError): ...
 
@@ -104,7 +106,9 @@ def parse_batch(
     extra_types: Mapping[str, Any] | None = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
-) -> list[ParseResult | None]: ...
+    *,
+    collect_errors: bool = False,
+) -> list[ParseResult | BatchConversionError | None]: ...
 def search(
     pattern: str,
     string: str,
