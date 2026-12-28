@@ -4,21 +4,18 @@ use crate::parser::matching::{
 };
 use crate::pattern_cache::ConverterSnapshot;
 use crate::result::ParseResult;
-use crate::types::conversion::converter_key;
 use fancy_regex::Regex;
 use formatparse_core::parser::pattern::ComposedPattern;
 use formatparse_core::parser::MAX_FIELDS;
 use formatparse_core::{FieldSpec, FieldType};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Field layout produced at pattern-compile time (narrow interface for matchers).
 #[derive(Default)]
 pub(crate) struct CompiledFields {
-    /// Fields that retain their original child converters for deferred evaluation.
-    pub child_fields: HashSet<usize>,
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
     pub field_specs: Vec<FieldSpec>,
@@ -226,14 +223,6 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
-        let mut child_fields = HashSet::new();
-        for (i, spec) in field_specs.iter().enumerate() {
-            if matches!(spec.field_type, FieldType::Nested)
-                || source.composed_types.contains_key(converter_key(spec))
-            {
-                child_fields.insert(i);
-            }
-        }
         let field_count = field_specs.len();
         Ok(Self {
             optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
@@ -246,7 +235,6 @@ impl FormatParser {
             search_regex: Arc::new(search_regex),
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
-                child_fields,
                 strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
                 field_names,

@@ -39,6 +39,6 @@ mod py_match;
 mod raw;
 
 pub(crate) use custom_type::{field_capture_count, GroupCount};
-pub use nested_dict::insert_nested_dict;
+pub(crate) use nested_dict::insert_bracketed_capture;
 pub use py_match::{match_layout, match_with_captures};
 pub use raw::match_with_captures_raw;

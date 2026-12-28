@@ -60,9 +60,13 @@ Brackets add string segments, including numeric keys like ``"0"``.
 Dots stay literal, so ``{person.age}`` has the path ``("person.age",)``.
 Positional fields use zero-based integers. Omitted fields have no entry.
 An empty capture has equal start and end indices, including inside a child parser.
+Repeated bracketed fields must agree after conversion. When comparing child
+results, the parser checks their values and ignores their offsets. A conflict
+rejects the match, so a deferred ``evaluate_result()`` returns ``None``.
+
 If two captures have the same tuple path, the last one in the input
-wins, even when the bracket spellings differ. Merged datetime fields
-span their fragments.
+wins, even when the bracket spellings differ. A merged datetime spans all
+its fragments. Its final fragment determines which capture comes last.
 
 Names can repeat at different nesting levels. A later bracketed field
 can replace a child in ``named``, but ``path_spans`` keeps the earlier
@@ -84,7 +88,8 @@ that returns an unrelated ``ParseResult`` contributes only the span of
 the field itself. Use ``composed_type`` to expose a child parser's captures.
 
 Deferred matches retain composed parsers, including those supplied for
-built-in types such as ``d``. You can also supply a different converter to
+built-in types such as ``d`` or given a narrower regex with ``with_pattern``.
+You can also supply a different converter to
 ``evaluate_result``. A composed parser receives the original capture, so
 child spans still refer to the input before ``:ml`` or ``:blk`` folds line
 continuations.

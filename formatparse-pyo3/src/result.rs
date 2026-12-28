@@ -4,7 +4,7 @@ use crate::unicode_offsets::{
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) type ChildCaptures = HashMap<String, Py<ParseResult>>;
@@ -85,6 +85,59 @@ impl ParseResult {
         self
     }
 
+    /// Repeated captures can produce separate child results with equal values
+    /// but different spellings and spans. Compare only the converted contents.
+    pub(crate) fn capture_values_equal(
+        py: Python<'_>,
+        left: &Py<PyAny>,
+        right: &Py<PyAny>,
+    ) -> PyResult<bool> {
+        let (left, right) = (left.bind(py), right.bind(py));
+        if !left.is_instance_of::<Self>() || !right.is_instance_of::<Self>() {
+            return left.eq(right);
+        }
+        // Child results can appear below bracket dictionaries. Walk these
+        // containers iteratively, including any shared or cyclic custom values.
+        let mut pending = vec![(left.clone(), right.clone())];
+        let mut seen = HashSet::new();
+        while let Some((x, y)) = pending.pop() {
+            if let (Ok(a), Ok(b)) = (x.cast::<Self>(), y.cast::<Self>()) {
+                if !seen.insert((x.as_ptr(), y.as_ptr())) {
+                    continue;
+                }
+                let (a, b) = (a.borrow(), b.borrow());
+                if a.fixed.len() != b.fixed.len() || a.named.len() != b.named.len() {
+                    return Ok(false);
+                }
+                for (v, w) in a.fixed.iter().zip(&b.fixed) {
+                    pending.push((v.bind(py).clone(), w.bind(py).clone()));
+                }
+                for (name, v) in &a.named {
+                    let Some(w) = b.named.get(name) else {
+                        return Ok(false);
+                    };
+                    pending.push((v.bind(py).clone(), w.bind(py).clone()));
+                }
+            } else if let (Ok(a), Ok(b)) = (x.cast_exact::<PyDict>(), y.cast_exact::<PyDict>()) {
+                if !seen.insert((x.as_ptr(), y.as_ptr())) {
+                    continue;
+                }
+                if a.len() != b.len() {
+                    return Ok(false);
+                }
+                for (key, v) in a.iter() {
+                    let Some(w) = b.get_item(key)? else {
+                        return Ok(false);
+                    };
+                    pending.push((v, w));
+                }
+            } else if !x.eq(&y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// All spans have already been normalized to Python character indices.
     fn collect_path_spans(
         &self,
@@ -93,10 +146,10 @@ impl ParseResult {
         offset: usize,
     ) -> PyResult<()> {
         let py = output.py();
-        // Different spellings can map to the same path. Visit captures in
-        // input order so the last one wins, just like repeated field names.
+        // A merged datetime may start before an alias but finish after it.
+        // Visit spans in order of their final fragment so the last capture wins.
         let mut spans: Vec<_> = self.field_spans.iter().collect();
-        spans.sort_unstable_by_key(|&(key, span)| (span, key));
+        spans.sort_unstable_by_key(|&(key, &(start, end))| (end, start, key));
         for (key, &(start, end)) in spans {
             let depth = path.len();
             if let Ok(index) = key.parse::<usize>() {

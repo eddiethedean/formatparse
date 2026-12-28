@@ -6,8 +6,7 @@ use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
-use super::nested_dict::{get_nested_dict_value, insert_nested_dict};
-use super::{CapturedMatchContext, LayoutMatch, RegexMatchContext};
+use super::{insert_bracketed_capture, CapturedMatchContext, LayoutMatch, RegexMatchContext};
 
 pub fn match_with_captures(
     captures: &Captures<'_, str>,
@@ -147,13 +146,9 @@ fn materialize<'a>(
             continue;
         };
         if fields.has_nested_dict_fields[i] {
-            let path = crate::parser::parse_field_path(name);
-            if let Some(existing) = get_nested_dict_value(&named, &path, py)? {
-                if !existing.bind(py).eq(value.bind(py))? {
-                    return Ok(None);
-                }
+            if !insert_bracketed_capture(&mut named, name, value, py)? {
+                return Ok(None);
             }
-            insert_nested_dict(&mut named, &path, value, py)?;
         } else if let Some(existing) = named.get(name) {
             if !existing.bind(py).eq(value.bind(py))? {
                 return Ok(None);
@@ -174,7 +169,7 @@ fn materialize<'a>(
             },
             py,
             ctx.custom_converters,
-        );
+        )?;
         Ok(Some(Py::new(py, raw)?.into_py_any(py)?))
     } else {
         let result =

@@ -1,6 +1,8 @@
 use crate::error;
 use crate::parser::format_parser::CompiledFields;
+use crate::parser::matching::insert_bracketed_capture;
 use crate::result::{ChildCaptures, ParseResult};
+use crate::types::conversion::converter_key;
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
@@ -15,6 +17,46 @@ struct DeferredLayouts {
     input: String,
     case_sensitive: bool,
     parser: crate::parser::FormatParser,
+}
+
+/// Keep the current caller's converters for nested and composed fields.
+/// A plain converter can share the same cached regex as a composed parser.
+struct ChildConverters {
+    fields: Vec<bool>,
+    converters: HashMap<String, Py<PyAny>>,
+}
+
+impl ChildConverters {
+    fn capture(
+        py: Python<'_>,
+        fields: &CompiledFields,
+        converters: &HashMap<String, Py<PyAny>>,
+    ) -> PyResult<Option<Arc<Self>>> {
+        if converters.is_empty() {
+            return Ok(None);
+        }
+        let composed = py.import("formatparse.custom")?.getattr("ComposedType")?;
+        let mut children = Vec::with_capacity(fields.field_count);
+        for (i, spec) in fields.field_specs.iter().enumerate() {
+            let child = if fields.nested_parsers[i].is_some() {
+                true
+            } else if let Some(converter) = converters.get(converter_key(spec)) {
+                converter.bind(py).get_type().is_subclass(&composed)?
+            } else {
+                false
+            };
+            children.push(child);
+        }
+        Ok(children.contains(&true).then(|| {
+            Arc::new(Self {
+                fields: children,
+                converters: converters
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone_ref(py)))
+                    .collect(),
+            })
+        }))
+    }
 }
 
 /// Owned components for constructing a [`Match`].
@@ -34,7 +76,7 @@ pub struct Match {
     #[pyo3(get)]
     pattern: String,
     fields: Arc<CompiledFields>,
-    child_converters: Option<Arc<HashMap<String, Py<PyAny>>>>,
+    child_converters: Option<Arc<ChildConverters>>,
     captures: Vec<Option<String>>, // Raw captured strings
     #[pyo3(get)]
     pub span: (usize, usize),
@@ -67,13 +109,18 @@ impl Match {
             return Ok(result.unwrap_or_else(|| py.None()));
         }
         let custom_converters = extra_types.unwrap_or_default();
-        let child_converters = self.child_converters.as_ref().map(|stored| {
-            stored
-                .iter()
-                .chain(&custom_converters)
-                .map(|(key, value)| (key.clone(), value.clone_ref(py)))
-                .collect::<HashMap<_, _>>()
-        });
+        let merged = self
+            .child_converters
+            .as_ref()
+            .filter(|_| !custom_converters.is_empty())
+            .map(|stored| {
+                stored
+                    .converters
+                    .iter()
+                    .chain(&custom_converters)
+                    .map(|(key, value)| (key.clone(), value.clone_ref(py)))
+                    .collect::<HashMap<_, _>>()
+            });
         let mut children = ChildCaptures::new();
         let mut fixed = Vec::new();
         let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
@@ -88,10 +135,11 @@ impl Match {
                         "capture failed alignment/precision validation",
                     ));
                 }
-                let converters = if self.fields.child_fields.contains(&i) {
-                    child_converters.as_ref().unwrap_or(&custom_converters)
-                } else {
-                    &custom_converters
+                let converters = match &self.child_converters {
+                    Some(stored) if stored.fields[i] => {
+                        merged.as_ref().unwrap_or(&stored.converters)
+                    }
+                    _ => &custom_converters,
                 };
                 let converted = match self.fields.strftime_leader[i] {
                     Some(leader) if leader != i => continue,
@@ -113,13 +161,10 @@ impl Match {
 
                 if let Some(original_name) = self.fields.field_names.get(i).and_then(|n| n.as_ref())
                 {
-                    // Check if this is a dict-style field name (contains [])
-                    if original_name.contains('[') {
-                        // Parse the path and insert into nested dict structure
-                        let path = crate::parser::parse_field_path(original_name);
-                        crate::parser::matching::insert_nested_dict(
-                            &mut named, &path, converted, py,
-                        )?;
+                    if self.fields.has_nested_dict_fields[i] {
+                        if !insert_bracketed_capture(&mut named, original_name, converted, py)? {
+                            return Ok(py.None());
+                        }
                     } else {
                         // Regular flat field name
                         // Check for repeated field names - values must match
@@ -175,27 +220,16 @@ impl Match {
         init: MatchInit,
         py: Python<'_>,
         converters: &HashMap<String, Py<PyAny>>,
-    ) -> Self {
-        // Cached nested parsers may belong to another caller with the same
-        // regex. Keep this call's converters for child evaluation only.
-        let child_converters = (!init.fields.child_fields.is_empty() && !converters.is_empty())
-            .then(|| {
-                Arc::new(
-                    converters
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone_ref(py)))
-                        .collect(),
-                )
-            });
-        Self {
-            child_converters,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            child_converters: ChildConverters::capture(py, &init.fields, converters)?,
             deferred_layouts: None,
             pattern: init.pattern,
             fields: init.fields,
             captures: init.captures,
             span: init.span,
             field_spans: init.field_spans,
-        }
+        })
     }
 
     pub fn with_offset(mut self, offset: usize) -> Self {

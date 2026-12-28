@@ -449,3 +449,84 @@ def test_empty_capture_keeps_composed_child_spans(pattern, path, deferred):
     if deferred:
         result = result.evaluate_result()
     assert result.path_spans == {path: (0, 0), path + ("part",): (0, 0)}
+
+
+@pytest.mark.parametrize(
+    "api", [fp.parse, fp.search, fp.findall, fp.findall_iter, fp.parse_batch]
+)
+@pytest.mark.parametrize("key", ["Code", "d"])
+def test_deferred_composed_converter_with_narrower_pattern(api, key):
+    pattern = "{x:" + key + "}"
+    child = fp.with_pattern(r"\d{3}")(fp.composed_type(fp.compile("0{n:d}")))
+    text = ["042"] if api is fp.parse_batch else "042"
+
+    def match(converter, deferred):
+        result = api(
+            pattern, text, extra_types={key: converter}, evaluate_result=not deferred
+        )
+        if api is fp.parse_batch:
+            return result[0]
+        return next(iter(result)) if api in (fp.findall, fp.findall_iter) else result
+
+    # A plain converter and a composed parser can share one compiled regex.
+    plain = fp.with_pattern(r"\d{3}")(lambda text: text)
+    assert match(plain, False)["x"] == "042"
+    raw = match(child, True)
+    result = raw.evaluate_result()
+    assert result["x"]["n"] == 42
+    expected = {("x",): (0, 3), ("x", "n"): (1, 3)}
+    assert result.path_spans == match(child, False).path_spans == expected
+    assert raw.evaluate_result(extra_types={key: int}).path_spans == {("x",): (0, 3)}
+    assert raw.evaluate_result().path_spans == result.path_spans
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "{row[item]:{n:d}}|{row[item]:{n:d}}",
+        "{row[item]:d}|{[row][item]:d}",
+    ],
+)
+def test_deferred_conflicting_bracket_values_reject_match(api, pattern):
+    raw = _first_match(api, pattern, "1|2", evaluate_result=False)
+    assert raw.evaluate_result() is None
+    eager = api(pattern, "1|2")
+    if api in (fp.findall, fp.findall_iter):
+        assert list(eager) == []
+    else:
+        assert eager is None
+
+
+def test_deferred_bracket_comparison_uses_converted_values():
+    raw = fp.parse("{a[b]}|{[a][b]}", "ONE|one", evaluate_result=False)
+    lower = raw.evaluate_result(extra_types={"s": str.lower})
+    assert lower.named == {"a": {"b": "one"}}
+    assert lower.path_spans == {("a", "b"): (4, 7)}
+    assert raw.evaluate_result() is None
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_merged_datetime_last_fragment_wins_over_interleaved_alias(api, deferred):
+    pattern = "雪{a:%Y}|{[a]:%Y-%m}-{a:%m}"
+    text = "雪2024|2024-12-12"
+    result = _first_match(api, pattern, text, evaluate_result=not deferred)
+    if deferred:
+        result = result.evaluate_result()
+    assert result.field_spans == {"a": (1, 16), "[a]": (6, 13)}
+    assert result.path_spans == {("a",): (1, 16)}
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    "child", ["{n:d}", "{:d}", "{inner:{n:d}}", "{row[value]:{n:d}}"]
+)
+def test_repeated_bracketed_children_compare_values_without_offsets(deferred, child):
+    field = "{row[item]:" + child + "}"
+    result = fp.parse(field + "|" + field, "01|1", evaluate_result=not deferred)
+    if deferred:
+        result = result.evaluate_result()
+    assert result is not None
+    assert result.path_spans["row", "item"] == (3, 4)
+    assert set(result.path_spans.values()) == {(3, 4)}
