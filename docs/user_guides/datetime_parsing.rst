@@ -127,6 +127,40 @@ You can use custom datetime formats with strftime-style patterns:
 Timezone Handling
 -----------------
 
+Time-only formats with ``%z`` return a timezone-aware ``datetime.time``.
+Omitting the offset produces a naive time.
+
+When a date omits the year, parsing uses the current local year to resolve
+week numbers and day-of-year values. If a directive occurs more than once,
+its last occurrence supplies the value. Each ``%z`` offset must be valid,
+even when a later offset replaces it. Locale formats such as ``%x`` supply
+their components in pattern order. In ``%Y %x``, the year from ``%x`` wins.
+
+Compact times such as ``930`` with ``%H%M`` follow Python's ``strptime``
+rules even with repeated directives. Searches for ``%c``, ``%x`` and ``%X``
+use the locale active when the pattern is compiled. The shared pattern
+cache distinguishes different ``LC_TIME`` settings.
+
+.. doctest::
+
+   >>> parse("{:%G%V%u %z %z}", "2024153 +0100 +0200")[0].isoformat()
+   '2024-04-10T00:00:00+02:00'
+   >>> parse("{:%H:%M%z}", "12:30+0530")[0].isoformat()
+   '12:30:00+05:30'
+
+With ``:tt``, ``:ta``, ``:te`` and ``:th``, a numeric offset ends after two minute
+digits. A numeric field can follow it without a separator.
+
+.. doctest::
+
+   >>> record = parse("{t:tt}{id:02d}", "12:34 +010042")
+   >>> record["t"].isoformat(), record["id"]
+   ('12:34:00+01:00', 42)
+
+Numeric offsets require hours from 0 through 23 and minutes from 0 through 59.
+An invalid component raises ``ValueError`` during conversion. Some patterns,
+including ``:tg``, can reject malformed offsets during matching.
+
 Parsed datetimes may include timezone information. The `FixedTzOffset` class
 represents fixed timezone offsets:
 

@@ -194,6 +194,7 @@ pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
         FieldType::Custom(name) => name.as_str(),
         FieldType::String => "s",
         FieldType::Integer => "d",
+        FieldType::Float if spec.original_type_char == Some('F') => "F",
         FieldType::Float => "f",
         FieldType::Boolean => "b",
         FieldType::Letters => "l",
@@ -219,6 +220,14 @@ pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
         FieldType::IndentBlock => "blk",
         FieldType::Nested => "nested",
     }
+}
+
+pub(crate) fn decimal_from_text(py: Python, value: &str) -> PyResult<Py<PyAny>> {
+    Ok(py
+        .import("decimal")?
+        .getattr("Decimal")?
+        .call1((value,))?
+        .unbind())
 }
 
 pub fn convert_value(

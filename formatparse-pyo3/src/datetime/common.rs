@@ -1,14 +1,13 @@
 use once_cell::sync::Lazy;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use regex::Regex;
 use std::collections::HashMap;
 
 // Cached regex patterns for timezone and time parsing
-pub(crate) static RE_TZ_COLON: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"([+-])(\d{1,2}):?(\d{2})").unwrap());
-
-pub(crate) static RE_TZ_4DIGIT: Lazy<Regex> = Lazy::new(|| Regex::new(r"([+-])(\d{4})").unwrap());
+static RE_TZ_OFFSET: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^([+-])([0-9]{1,2}):?([0-9]{2})$").unwrap());
 
 pub(crate) static RE_TZ_IN_STRING: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\s+([+-]\d{1,2}:?[0-5][0-9])$").unwrap());
@@ -80,43 +79,29 @@ pub fn create_fixed_tz(py: Python, offset_minutes: i32, name: &str) -> PyResult<
     tz.into_py_any(py)
 }
 
-/// Parse timezone string into FixedTzOffset
-/// Handles formats: +1:00, +10:00, +10:30, +1000, etc.
+/// Validate components before combining them so invalid minutes cannot
+/// carry into the hours, and the resulting offset is strictly under 24 hours.
 pub fn parse_timezone(py: Python, tz_str: &str) -> PyResult<Py<PyAny>> {
-    // Handle formats: +1:00, +10:00, +10:30, +1000, etc.
-    if let Some(caps) = RE_TZ_COLON.captures(tz_str) {
-        if let (Some(sign_match), Some(hour_match), Some(min_match)) =
-            (caps.get(1), caps.get(2), caps.get(3))
-        {
-            let sign = if sign_match.as_str() == "+" { 1 } else { -1 };
-            let hour: i32 = hour_match
-                .as_str()
-                .parse()
-                .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid timezone"))?;
-            let min: i32 = min_match.as_str().parse().unwrap_or(0);
-            let offset_minutes = sign * (hour * 60 + min);
-            return create_fixed_tz(py, offset_minutes, "");
-        }
-    }
-    // Also handle 4-digit format: +1000 (1 hour, 00 minutes)
-    if let Some(caps) = RE_TZ_4DIGIT.captures(tz_str) {
-        if let (Some(sign_match), Some(tz_match)) = (caps.get(1), caps.get(2)) {
-            let sign = if sign_match.as_str() == "+" { 1 } else { -1 };
-            let tz_str = tz_match.as_str();
-            // Regex ensures exactly 4 digits, but add defensive check
-            if tz_str.len() >= 4 {
-                let hour: i32 = tz_str[..2].parse().map_err(|_| {
-                    PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid timezone")
-                })?;
-                let min: i32 = tz_str[2..4].parse().map_err(|_| {
-                    PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid timezone")
-                })?;
-                let offset_minutes = sign * (hour * 60 + min);
-                return create_fixed_tz(py, offset_minutes, "");
-            }
-        }
-    }
-    Ok(py.None())
+    let caps = RE_TZ_OFFSET
+        .captures(tz_str)
+        .ok_or_else(|| PyValueError::new_err("Invalid timezone offset"))?;
+    let (_, [sign, hours, minutes]) = caps.extract();
+    let hours = hours
+        .parse::<i32>()
+        .ok()
+        .filter(|&h| h < 24)
+        .ok_or_else(|| {
+            PyValueError::new_err("Invalid timezone offset: timezone hour must be in 0..23")
+        })?;
+    let minutes = minutes
+        .parse::<i32>()
+        .ok()
+        .filter(|&m| m < 60)
+        .ok_or_else(|| {
+            PyValueError::new_err("Invalid timezone offset: timezone minute must be in 0..59")
+        })?;
+    let total = hours * 60 + minutes;
+    create_fixed_tz(py, if sign == "-" { -total } else { total }, tz_str)
 }
 
 /// Parse time string with optional AM/PM indicator
@@ -306,15 +291,15 @@ mod tests {
 
     #[test]
     fn test_regex_tz_colon() {
-        assert!(RE_TZ_COLON.is_match("+10:30"));
-        assert!(RE_TZ_COLON.is_match("-05:00"));
-        assert!(RE_TZ_COLON.is_match("+1:00"));
+        assert!(RE_TZ_OFFSET.is_match("+10:30"));
+        assert!(RE_TZ_OFFSET.is_match("-05:00"));
+        assert!(RE_TZ_OFFSET.is_match("+1:00"));
     }
 
     #[test]
     fn test_regex_tz_4digit() {
-        assert!(RE_TZ_4DIGIT.is_match("+1000"));
-        assert!(RE_TZ_4DIGIT.is_match("-0530"));
+        assert!(RE_TZ_OFFSET.is_match("+1000"));
+        assert!(RE_TZ_OFFSET.is_match("-0530"));
     }
 
     #[test]

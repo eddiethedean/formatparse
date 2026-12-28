@@ -141,8 +141,14 @@ fn parse_batch(
 
     Python::attach(|py| -> PyResult<Py<PyAny>> {
         let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
+        let evaluation = match_rs::Evaluation::new(evaluate_result, extra_types.as_ref())?;
         for s in &strings {
-            match parser.parse_internal(s, case_sensitive, extra_types.as_ref(), evaluate_result)? {
+            match parser.parse_with_evaluation(
+                s,
+                case_sensitive,
+                extra_types.as_ref(),
+                &evaluation,
+            )? {
                 Some(obj) => {
                     crate::result::normalize_python_result_spans(obj.bind(py), s)?;
                     out.push(obj);
@@ -150,8 +156,7 @@ fn parse_batch(
                 None => out.push(py.None().into_py_any(py)?),
             }
         }
-        let items: Vec<_> = out.iter().map(|o| o.bind(py)).collect();
-        PyList::new(py, items)?.into_py_any(py)
+        evaluation.result_list(py, out)
     })
 }
 
@@ -202,11 +207,12 @@ fn search(
                 let mut adjusted = parse_result.borrow().clone().with_offset(byte_start);
                 adjusted.spans_as_char_indices(string);
                 Ok(Some(Py::new(py, adjusted)?.into_py_any(py)?))
-            } else if let Ok(match_obj) = result.bind(py).cast::<crate::match_rs::Match>() {
-                let mut adjusted = match_obj.borrow().clone().with_offset(byte_start);
-                adjusted.spans_as_char_indices(string);
-                Ok(Some(Py::new(py, adjusted)?.into_py_any(py)?))
             } else {
+                let match_obj = result.bind(py).getattr("_raw")?.cast_into::<Match>()?;
+                let mut adjusted = match_obj.borrow_mut();
+                adjusted.add_offset(byte_start);
+                adjusted.spans_as_char_indices(string);
+                drop(adjusted);
                 Ok(Some(result))
             }
         })
@@ -268,7 +274,7 @@ fn findall_iter(
     case_sensitive: bool,
     evaluate_result: bool,
     max_matches: Option<usize>,
-) -> PyResult<Py<FindallIter>> {
+) -> PyResult<Py<PyAny>> {
     formatparse_core::validate_input_length(string)
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
 
@@ -298,17 +304,15 @@ fn findall_iter(
             .unwrap_or_default()
     });
 
-    Py::new(
-        py,
-        FindallIter::new(
-            parser,
-            string.to_string(),
-            case_sensitive,
-            evaluate_result,
-            et_map,
-            max_matches,
-        ),
-    )
+    FindallIter::new(
+        parser,
+        string.to_string(),
+        case_sensitive,
+        evaluate_result,
+        et_map,
+        max_matches,
+    )?
+    .into_iterator(py)
 }
 
 /// Compile a pattern into a FormatParser for reuse.
@@ -473,8 +477,13 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FormatParser>()?;
     m.add_class::<Format>()?;
     m.add_class::<FixedTzOffset>()?;
-    m.add_class::<Match>()?;
+    py.run(
+        pyo3::ffi::c_str!(include_str!("match.py")),
+        Some(&m.dict()),
+        None,
+    )?;
+    m.add("Match", m.getattr("Match")?)?;
     m.add_class::<Results>()?;
-    m.add_class::<FindallIter>()?;
+    m.add("FindallIter", m.getattr("FindallIter")?)?;
     Ok(())
 }

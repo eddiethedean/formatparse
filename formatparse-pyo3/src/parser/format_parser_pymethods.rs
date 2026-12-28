@@ -67,7 +67,7 @@ fn field_type_validation_tag(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::String => "s".to_string(),
         FieldType::Integer => "d".to_string(),
-        FieldType::Float => "f".to_string(),
+        FieldType::Float => crate::types::conversion::converter_key(spec).to_string(),
         FieldType::Boolean => "b".to_string(),
         FieldType::Letters => "l".to_string(),
         FieldType::Word => "w".to_string(),
@@ -147,8 +147,12 @@ impl FormatParser {
             return Err(PyValueError::new_err("Input string contains null byte"));
         }
 
-        // Only custom converters can change the compiled regex between calls.
-        if self.stored_extra_types.is_none() && extra_types.is_none() {
+        // Locale composites must resolve against the current LC_TIME, just
+        // as they do for search and streaming matches.
+        if self.stored_extra_types.is_none()
+            && extra_types.is_none()
+            && !crate::pattern_cache::uses_time_locale(&self.pattern)
+        {
             let result = self.parse_internal(string, case_sensitive, None, evaluate_result)?;
             return crate::result::normalize_optional_python_result_spans(result, string);
         }
@@ -242,13 +246,10 @@ impl FormatParser {
         // Also replace )\s*( with ) ( for backward compatibility
         result = result.replace(r")\s*(", ") (");
 
-        // Simplify float patterns to match expected format
-        // Our pattern: ([+-]?(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?)
-        // Expected: ([-+ ]?\d*\.\d+)
-        // Replace the complex float pattern with the simpler one
+        // Display the canonical parse spelling for unqualified fixed-point fields.
         result = result.replace(
-            r"([+-]?(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?)",
-            r"([-+ ]?\d*\.\d+)",
+            r"([-+ ]?(?:(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?|nan|NAN|inf|INF))",
+            r"([-+ ]?(?:\d*\.\d+|nan|NAN|inf|INF))",
         );
 
         // For alignment patterns like {:>} that produce "( *(.+?))", we need to unwrap
@@ -324,7 +325,7 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
         max_matches: Option<usize>,
-    ) -> PyResult<Py<FindallIter>> {
+    ) -> PyResult<Py<PyAny>> {
         validate_input_length(string).map_err(PyValueError::new_err)?;
 
         if string.contains('\0') {
@@ -347,17 +348,15 @@ impl FormatParser {
             };
             get_or_create_normalized_parser(&self.pattern, cache_et)
         })?;
-        Py::new(
-            py,
-            FindallIter::new(
-                parser,
-                string.to_string(),
-                case_sensitive,
-                evaluate_result,
-                merged_map,
-                max_matches,
-            ),
-        )
+        FindallIter::new(
+            parser,
+            string.to_string(),
+            case_sensitive,
+            evaluate_result,
+            merged_map,
+            max_matches,
+        )?
+        .into_iterator(py)
     }
 
     /// Restore normalized pattern state without treating it as raw source again.

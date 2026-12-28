@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Uppercase `:F` now returns `decimal.Decimal` directly from the input, preserving significant digits and trailing zeros. Use `:f` for a Python `float`. Both types accept signed `nan` and `inf`.
+- Time-only `%z` fields retain the UTC offset and fractional seconds (#171). Built-in date and time parsers reject out-of-range offset components before constructing a timezone (#182).
+- Deferred matches retain the converters supplied when matching. Passing `extra_types` to `evaluate_result()` overrides only those keys for that evaluation.
+
 ### Planned
 
 - Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).

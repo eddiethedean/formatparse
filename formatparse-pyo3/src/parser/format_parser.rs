@@ -1,6 +1,7 @@
+use crate::match_rs::Evaluation;
 use crate::parser::matching::{
-    capture::strftime_merge_leader_per_field, field_capture_count, match_layout, GroupCount,
-    LayoutMatch, RegexMatchContext,
+    capture::strftime_merge_leader_per_field, field_capture_count, match_layout,
+    CapturedMatchContext, GroupCount, LayoutMatch, RegexMatchContext,
 };
 use crate::pattern_cache::ConverterSnapshot;
 use crate::result::ParseResult;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 pub(crate) struct CompiledFields {
     /// First fragment of each merged datetime, indexed by field.
     pub strftime_leader: Vec<Option<usize>>,
+    pub repeated_fields: Vec<(usize, usize)>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -116,6 +118,7 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         group_counts: Option<&BTreeMap<String, GroupCount>>,
     ) -> PyResult<Self> {
+        let locale = crate::datetime::strftime::locale_patterns(&source.format)?;
         let (
             mut regex_str_with_anchors,
             regex_str,
@@ -125,13 +128,13 @@ impl FormatParser {
             name_mapping,
             allows_empty_default_string_match,
         ) = source
-            .compile(true)
+            .compile_with_locale(true, &locale)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Search/findall use a separate compile path without "empty delimited" `.*?` groups so
         // unanchored matching does not stop early (e.g. `{}, {}` on "Hello, World").
         let (regex_str_search_anchored, ..) = source
-            .compile(false)
+            .compile_with_locale(false, &locale)
             .map_err(crate::parser::pattern::pattern_compile_error_to_py)?;
 
         // Validate field count
@@ -223,6 +226,16 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
+        let mut first_by_name = HashMap::new();
+        let mut repeated_fields = Vec::new();
+        for (i, name) in field_names.iter().enumerate() {
+            if let Some(name) = name {
+                let first = *first_by_name.entry(name).or_insert(i);
+                if first != i {
+                    repeated_fields.push((first, i));
+                }
+            }
+        }
         let field_count = field_specs.len();
         Ok(Self {
             optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
@@ -235,6 +248,7 @@ impl FormatParser {
             search_regex: Arc::new(search_regex),
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
+                repeated_fields,
                 strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
                 field_names,
@@ -257,39 +271,22 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        // Use pre-compiled search regex
-        let search_regex = if case_sensitive {
-            &self.search_regex
-        } else {
-            self.search_regex_case_insensitive
-                .as_ref()
-                .unwrap_or(&self.search_regex)
-        };
-
+        let regex = self.get_search_regex(case_sensitive);
         Python::attach(|py| {
-            if let Some(captures) = search_regex
-                .captures(string)
-                .map_err(crate::error::fancy_regex_match_error)?
-            {
-                let extra_types_ref = if let Some(ref et) = extra_types {
-                    et
-                } else {
-                    &HashMap::new()
-                };
-                return match_layout(
-                    LayoutMatch::Regex(captures),
-                    &RegexMatchContext {
-                        optional: None,
-                        case_sensitive,
-                        string,
-                        capture_remainder: false,
-                        original: self,
-                        fields: &self.fields,
-                        py,
-                        custom_converters: extra_types_ref,
-                        evaluate_result,
-                    },
-                );
+            let evaluation = Evaluation::new(evaluate_result, extra_types.as_ref())?;
+            let empty = HashMap::new();
+            let ctx = CapturedMatchContext {
+                pattern: &self.pattern,
+                fields: &self.fields,
+                py,
+                custom_converters: extra_types.as_ref().unwrap_or(&empty),
+                evaluation: &evaluation,
+            };
+            let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref());
+            while let Some(captures) = cursor.next(regex, string)? {
+                if let Some(result) = cursor.resolve(captures, regex, string, &ctx, None)? {
+                    return Ok(Some(result));
+                }
             }
             Ok(None)
         })
@@ -302,6 +299,17 @@ impl FormatParser {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
+        let evaluation = Evaluation::new(evaluate_result, extra_types)?;
+        self.parse_with_evaluation(string, case_sensitive, extra_types, &evaluation)
+    }
+
+    pub(crate) fn parse_with_evaluation(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        extra_types: Option<&HashMap<String, Py<PyAny>>>,
+        evaluation: &Evaluation,
+    ) -> PyResult<Option<Py<PyAny>>> {
         if let Some(matched) = self.capture_layout(string, case_sensitive)? {
             if let Some(result) = self.evaluate_layout(
                 self,
@@ -309,19 +317,13 @@ impl FormatParser {
                 matched,
                 case_sensitive,
                 extra_types,
-                evaluate_result,
+                evaluation,
             )? {
                 return Ok(Some(result));
             }
         }
         if let Some(optional) = &self.optional {
-            return optional.parse_shorter(
-                self,
-                string,
-                case_sensitive,
-                extra_types,
-                evaluate_result,
-            );
+            return optional.parse_shorter(self, string, case_sensitive, extra_types, evaluation);
         }
         Ok(None)
     }
@@ -355,7 +357,7 @@ impl FormatParser {
         matched: LayoutMatch<'_>,
         case_sensitive: bool,
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
-        evaluate_result: bool,
+        evaluation: &Evaluation,
     ) -> PyResult<Option<Py<PyAny>>> {
         Python::attach(|py| {
             match_layout(
@@ -369,14 +371,14 @@ impl FormatParser {
                     fields: &self.fields,
                     py,
                     custom_converters: extra_types.unwrap_or(&HashMap::new()),
-                    evaluate_result,
+                    evaluation,
                 },
             )
         })
     }
 
     /// Get the search regex for a given case sensitivity
-    pub(crate) fn get_search_regex(&self, case_sensitive: bool) -> &Regex {
+    pub(crate) fn get_search_regex(&self, case_sensitive: bool) -> &Arc<Regex> {
         if case_sensitive {
             &self.search_regex
         } else {

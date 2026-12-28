@@ -34,7 +34,8 @@ def test_named_typed():
 def test_numbered():
     _test_expression("{0}", r"(.+?)")
     _test_expression("{0} {1}", r"(.+?) (.+?)")
-    _test_expression("{0:f} {1:f}", r"([-+ ]?\d*\.\d+) ([-+ ]?\d*\.\d+)")
+    fixed_point = r"([-+ ]?(?:\d*\.\d+|nan|NAN|inf|INF))"
+    _test_expression("{0:f} {1:f}", f"{fixed_point} {fixed_point}")
 
 
 def test_bird():

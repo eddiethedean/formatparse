@@ -220,7 +220,12 @@ impl OptionalFields {
             if let ConvertOutcome::Ok(scalar) = convert_builtin_scalar(spec, value) {
                 let converted = scalar.to_py_object(ctx.py)?;
                 if let Some(previous) = seen.insert(name, converted.clone_ref(ctx.py)) {
-                    if !previous.bind(ctx.py).eq(converted.bind(ctx.py))? {
+                    if !super::matching::repeated_equal(
+                        ctx.py,
+                        &previous,
+                        &converted,
+                        super::matching::builtin_float(spec, ctx.custom_converters),
+                    )? {
                         return Ok(false);
                     }
                 }
@@ -270,7 +275,7 @@ impl OptionalFields {
         string: &str,
         case_sensitive: bool,
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
-        evaluate: bool,
+        evaluate: &crate::match_rs::Evaluation,
     ) -> PyResult<Option<Py<PyAny>>> {
         let mut attempts = 1;
         let n = self.names.len();

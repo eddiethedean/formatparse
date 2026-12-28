@@ -4,7 +4,7 @@ use crate::unicode_offsets::{
 };
 use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PySlice, PyString, PyTuple};
+use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -72,6 +72,45 @@ fn repr_trunc(s: &str, max_chars: usize) -> String {
 }
 
 impl ParseResult {
+    // A deferred scan may need to save a result until an earlier match
+    // is requested. Keep converter outputs in Python containers during
+    // that interval so the GC can see cycles through the owning match.
+    pub(crate) fn park_values(&mut self, window: &Bound<'_, PyDict>) -> PyResult<()> {
+        let fixed = PyList::empty(window.py());
+        for value in self.fixed.drain(..) {
+            fixed.append(value)?;
+        }
+        window.set_item("fixed", fixed)?;
+        window.set_item("named", std::mem::take(&mut self.named))?;
+        // A child is itself a native result. Moving the parent mapping alone
+        // would leave the child's converter outputs invisible to Python.
+        if let Some(children) = &self.children {
+            let saved = PyDict::new(window.py());
+            for (key, child) in children.iter() {
+                let values = PyDict::new(window.py());
+                child.borrow_mut(window.py()).park_values(&values)?;
+                saved.set_item(key, values)?;
+            }
+            window.set_item("children", saved)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_values(&mut self, window: &Bound<'_, PyDict>) -> PyResult<()> {
+        self.fixed = window.call_method1("pop", ("fixed",))?.extract()?;
+        self.named = window.call_method1("pop", ("named",))?.extract()?;
+        if let Some(children) = &self.children {
+            let saved = window.call_method1("pop", ("children",))?;
+            for (key, child) in children.iter() {
+                let values = saved.get_item(key)?;
+                child
+                    .borrow_mut(window.py())
+                    .restore_values(values.cast::<PyDict>()?)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(
         fixed: Vec<Py<PyAny>>,
         named: HashMap<String, Py<PyAny>>,
@@ -114,10 +153,16 @@ impl ParseResult {
         py: Python<'_>,
         left: &Py<PyAny>,
         right: &Py<PyAny>,
+        allow_nan: bool,
     ) -> PyResult<bool> {
         let (left, right) = (left.bind(py), right.bind(py));
         if !left.is_instance_of::<Self>() || !right.is_instance_of::<Self>() {
-            return left.eq(right);
+            return crate::parser::matching::repeated_equal(
+                py,
+                left.as_unbound(),
+                right.as_unbound(),
+                allow_nan,
+            );
         }
         // Child results can appear below bracket dictionaries. Walk these
         // containers iteratively, including any shared or cyclic custom values.
@@ -301,8 +346,10 @@ pub(crate) fn normalize_python_result_spans_with_cursor(
         parse_result
             .borrow_mut()
             .spans_as_char_indices_with_cursor(haystack, cursor);
-    } else if let Ok(match_result) = result.cast::<crate::match_rs::Match>() {
-        match_result
+    } else {
+        result
+            .getattr("_raw")?
+            .cast_into::<crate::match_rs::Match>()?
             .borrow_mut()
             .spans_as_char_indices_with_cursor(haystack, cursor);
     }

@@ -24,6 +24,7 @@ pub enum RawValue {
     String(String),
     Integer(i64),
     Float(f64),
+    Decimal(String),
     Boolean(bool),
     None,
 }
@@ -86,6 +87,7 @@ impl RawValue {
         match self {
             RawValue::String(s) => s.into_py_any(py),
             RawValue::Integer(n) => n.into_py_any(py),
+            RawValue::Decimal(s) => crate::types::conversion::decimal_from_text(py, s),
             RawValue::Float(f) => f.into_py_any(py),
             RawValue::Boolean(b) => b.into_py_any(py),
             RawValue::None => Ok(py.None()),

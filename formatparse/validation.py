@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import warnings
+from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
@@ -301,26 +302,45 @@ class ValidationPipeline:
 
 
 def in_range(
-    min_value: Optional[Union[int, float]] = None,
-    max_value: Optional[Union[int, float]] = None,
-) -> Callable[[Union[int, float]], None]:
+    min_value: Optional[Union[int, float, Decimal]] = None,
+    max_value: Optional[Union[int, float, Decimal]] = None,
+) -> Callable[[Union[int, float, Decimal]], None]:
     """Return a validator that accepts numeric ``value`` within ``[min_value, max_value]``.
 
+    For decimal comparisons, floating-point operands are converted using their
+    decimal spelling so inclusive endpoints such as 0.1 stay inclusive.
+
     :param min_value: Minimum allowed value (inclusive), or ``None`` for no lower bound.
-    :type min_value: int or float, optional
+    :type min_value: int, float or Decimal, optional
     :param max_value: Maximum allowed value (inclusive), or ``None`` for no upper bound.
-    :type max_value: int or float, optional
+    :type max_value: int, float or Decimal, optional
     :returns: Validator callable for use in :func:`~formatparse.apply_validators` or pipelines.
     """
 
-    def check(value: Union[int, float]) -> None:
+    def decimal_bound(
+        bound: Optional[Union[int, float, Decimal]],
+    ) -> Optional[Union[int, Decimal]]:
+        return Decimal(str(bound)) if isinstance(bound, float) else bound
+
+    decimal_bounds = decimal_bound(min_value), decimal_bound(max_value)
+    has_decimal_bound = isinstance(min_value, Decimal) or isinstance(max_value, Decimal)
+
+    def check(value: Union[int, float, Decimal]) -> None:
         if type(value) is bool:
             raise ValidationError("expected numeric value, got bool")
-        if min_value is not None and value < min_value:
+        # NaN is unordered, so neither bound comparison would reject it.
+        if (min_value is not None or max_value is not None) and value != value:
+            raise ValidationError("NaN is outside the allowed range")
+        if has_decimal_bound and isinstance(value, float):
+            value = Decimal(str(value))
+        lower, upper = (
+            decimal_bounds if isinstance(value, Decimal) else (min_value, max_value)
+        )
+        if lower is not None and value < lower:
             raise ValidationError(
                 f"expected value >= {min_value!r}, got {value!r}",
             )
-        if max_value is not None and value > max_value:
+        if upper is not None and value > upper:
             raise ValidationError(
                 f"expected value <= {max_value!r}, got {value!r}",
             )

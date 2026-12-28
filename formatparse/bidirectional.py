@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
-from ._native import FormatParser, ParseResult
+from ._native import FormatParser, ParseResult, _parse
 from .api import compile
 from .types import ExtraTypes, FieldConstraint
 
@@ -21,6 +23,88 @@ def _reject_unsafe_format_pattern(pattern: str) -> None:
         )
 
 
+class _FixedDecimal:
+    """Render numeric values without letting F padding change their value."""
+
+    def __init__(self, value: float | Decimal) -> None:
+        self.value = value
+
+    def __format__(self, spec: str) -> str:
+        if not spec.endswith("F"):
+            return format(self.value, spec)
+        # Decimal requires an explicit fill with an alignment and zero flag.
+        # Normalize >08F to 0>8F, respecting an existing fill character.
+        spec = re.sub(
+            r"^(.?)([<>=^])([+ -]?#?)0(?=\d)",
+            lambda m: (m[1] or "0") + m[2] + m[3],
+            spec,
+        )
+        rendered = self._render(spec)
+        # Digit and sign fills can make distinct values indistinguishable.
+        # Only check these formats, comparing against the rounded, unpadded
+        # value, so normal decimal formatting stays independent of parsing.
+        fill = re.fullmatch(r"([+\-\d.])[<>=^]([+ -]?)#?\d+,?(\.\d+)?F", spec)
+        if fill:
+            plain = self._render(fill[2] + (fill[3] or "") + "F")
+            if rendered != plain:
+                result = _parse("{:" + spec + "}", rendered)
+                expected = Decimal(plain)
+                actual = result[0] if result is not None else None
+                if (
+                    actual is None
+                    or actual.is_signed() != expected.is_signed()
+                    or not (
+                        actual == expected or (actual.is_nan() and expected.is_nan())
+                    )
+                ):
+                    raise ValueError(f"ambiguous decimal padding for {spec!r}")
+        return rendered
+
+    def _render(self, spec: str) -> str:
+        if (isinstance(self.value, float) and not math.isfinite(self.value)) or (
+            isinstance(self.value, Decimal) and self.value.is_infinite()
+        ):
+            # Implicit zero padding would place digits before INF or NAN.
+            return format(float(self.value), re.sub(r"^([+ -]?#?)0(?=\d)", r"\1", spec))
+        if not isinstance(self.value, Decimal):
+            # Preserve Python's default precision and binary float rounding.
+            return format(self.value, spec)
+        if "#" in spec:
+            # Older Decimal implementations reject the alternate form flag.
+            # At zero precision its point occupies one column of the width.
+            if spec.endswith(".0F") and self.value.is_finite():
+                try:
+                    return format(self.value, spec)
+                except ValueError:
+                    pass
+                alternate = re.fullmatch(
+                    r"(?:(.?)([<>=^]))?([+ -]?)#(0?)(\d*)(,?)\.0F", spec
+                )
+                if alternate:
+                    fill, align, sign, zero, width, grouping = alternate.groups()
+                    text = format(self.value, sign + grouping + ".0F") + "."
+                    fill = fill or ("0" if zero else " ")
+                    align = align or ("=" if zero else ">")
+                    size = int(width or 0)
+                    if align == "=":
+                        start = int(text[0] in "+- ")
+                        return text[:start] + text[start:].rjust(size - start, fill)
+                    return format(text, f"{fill}{align}{size}")
+            spec = re.sub(r"^((?:.?[<>=^])?[+ -]?)#(?=[\d,.F])", r"\1", spec)
+        if self.value.is_nan():
+            return format(self.value, spec).replace("NaN", "NAN")
+        # Decimal.__format__ may omit the point for integral values. A bare
+        # integer is valid only when the caller explicitly requested .0F.
+        exponent = self.value.as_tuple().exponent
+        if (
+            isinstance(exponent, int)
+            and exponent >= 0
+            and not re.search(r"\.\d+F$", spec)
+        ):
+            spec = spec[:-1] + ".1F"
+        return format(self.value, spec)
+
+
 def _format_args_kwargs(
     pattern: str,
     field_constraints: List[FieldConstraint],
@@ -28,6 +112,12 @@ def _format_args_kwargs(
     fixed: List[Any],
 ) -> str:
     """Format using field constraint order for mixed named and positional fields."""
+
+    def operand(value: Any, constraint: FieldConstraint) -> Any:
+        if constraint["type"] == "F" and isinstance(value, (int, float, Decimal)):
+            return _FixedDecimal(value)
+        return value
+
     args: List[Any] = []
     kwargs: Dict[str, Any] = {}
     pos_idx = 0
@@ -35,9 +125,9 @@ def _format_args_kwargs(
         name = constraint["name"]
         if name:
             if name in named:
-                kwargs[name] = named[name]
+                kwargs[name] = operand(named[name], constraint)
         elif pos_idx < len(fixed):
-            args.append(fixed[pos_idx])
+            args.append(operand(fixed[pos_idx], constraint))
             pos_idx += 1
     return pattern.format(*args, **kwargs)
 
@@ -228,6 +318,10 @@ class BidirectionalPattern:
                 if field_type == "d" and not isinstance(value, int):
                     errors.append(
                         f"Field '{field_name or i}': expected int, got {type(value).__name__}"
+                    )
+                elif field_type == "F" and not isinstance(value, (int, float, Decimal)):
+                    errors.append(
+                        f"Field '{field_name or i}': expected a decimal number, got {type(value).__name__}"
                     )
                 elif field_type == "f" and not isinstance(value, (int, float)):
                     errors.append(

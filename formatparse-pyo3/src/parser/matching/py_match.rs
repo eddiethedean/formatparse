@@ -1,4 +1,4 @@
-use crate::match_rs::{Match, MatchInit};
+use crate::match_rs::{Evaluation, Match, MatchInit};
 use crate::result::{ChildCaptures, ParseResult};
 use crate::types::conversion::validate_alignment_precision_for_capture;
 use fancy_regex::Captures;
@@ -32,9 +32,9 @@ pub fn match_layout(
                 return Ok(None);
             }
         }
-        if !ctx.evaluate_result && optional.has_repeated_names() {
+        if matches!(ctx.evaluation, Evaluation::Deferred(_)) && optional.has_repeated_names() {
             return Ok(Some(
-                Py::new(ctx.py, Match::deferred_layouts(ctx))?.into_py_any(ctx.py)?,
+                ctx.evaluation.wrap(ctx.py, Match::deferred_layouts(ctx))?,
             ));
         }
     }
@@ -45,7 +45,7 @@ pub fn match_layout(
         fields,
         py: ctx.py,
         custom_converters: ctx.custom_converters,
-        evaluate_result: ctx.evaluate_result,
+        evaluation: ctx.evaluation,
     };
     let omitted = |i| {
         ctx.optional
@@ -90,7 +90,8 @@ fn materialize<'a>(
     let fields = ctx.fields;
     let py = ctx.py;
     let count = fields.field_count;
-    let mut saved = (!ctx.evaluate_result).then(|| Vec::with_capacity(count));
+    let mut saved =
+        (matches!(ctx.evaluation, Evaluation::Deferred(_))).then(|| Vec::with_capacity(count));
     let mut fixed = Vec::new();
     let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
     let mut children = ChildCaptures::new();
@@ -116,7 +117,7 @@ fn materialize<'a>(
         if name.is_none() {
             position += 1;
         }
-        if !ctx.evaluate_result {
+        if matches!(ctx.evaluation, Evaluation::Deferred(_)) {
             continue;
         }
         let converted = if let Some(leader) = fields.strftime_leader[i] {
@@ -142,11 +143,22 @@ fn materialize<'a>(
             continue;
         };
         if fields.has_nested_dict_fields[i] {
-            if !insert_bracketed_capture(&mut named, name, value, py)? {
+            if !insert_bracketed_capture(
+                &mut named,
+                name,
+                value,
+                py,
+                super::builtin_float(spec, ctx.custom_converters),
+            )? {
                 return Ok(None);
             }
         } else if let Some(existing) = named.get(name) {
-            if !existing.bind(py).eq(value.bind(py))? {
+            if !super::repeated_equal(
+                py,
+                existing,
+                &value,
+                super::builtin_float(spec, ctx.custom_converters),
+            )? {
                 return Ok(None);
             }
         } else {
@@ -155,18 +167,14 @@ fn materialize<'a>(
     }
 
     if let Some(captures) = saved {
-        let raw = Match::new(
-            MatchInit {
-                pattern: ctx.pattern.to_owned(),
-                fields: fields.clone(),
-                captures,
-                span,
-                field_spans,
-            },
-            py,
-            ctx.custom_converters,
-        )?;
-        Ok(Some(Py::new(py, raw)?.into_py_any(py)?))
+        let raw = Match::new(MatchInit {
+            pattern: ctx.pattern.to_owned(),
+            fields: fields.clone(),
+            captures,
+            span,
+            field_spans,
+        });
+        Ok(Some(ctx.evaluation.wrap(py, raw)?))
     } else {
         let result =
             ParseResult::new_with_spans(fixed, named, span, field_spans).with_children(children);

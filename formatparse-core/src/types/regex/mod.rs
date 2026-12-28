@@ -11,6 +11,7 @@ mod tests;
 pub(crate) use datetime_fragment::{
     embedded_global_datetime, embedded_offset_guard, global_datetime_pattern, OffsetEndGuard,
 };
+pub(crate) use helpers::strftime_pattern_with_locale;
 pub use helpers::strftime_to_regex;
 
 use crate::types::definitions::{FieldSpec, FieldType};
