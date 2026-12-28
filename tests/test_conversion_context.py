@@ -1,7 +1,7 @@
 """Capture details on exceptions from eager and deferred conversions (#244)."""
 
 from dataclasses import FrozenInstanceError
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import get_type_hints
 
 import pytest
@@ -175,15 +175,33 @@ def test_stream_after_a_success_reports_the_second_match_in_original_text():
     assert caught.value.formatparse_context.span == (12, 22)
 
 
-BAD_DECIMAL = "1.2e" + "9" * 20
+@pytest.fixture
+def bad_decimal(monkeypatch):
+    text = "1.2e" + "9" * 20
+    with localcontext():
+        try:
+            Decimal(text)
+        except InvalidOperation:
+            return text
+
+    # PyPy accepts this large exponent. Make only this token fail
+    # at Decimal construction so the native scan and layout paths still run.
+    class BoundedDecimal(Decimal):
+        def __new__(cls, value):
+            if value == text:
+                raise InvalidOperation
+            return super().__new__(cls, value)
+
+    monkeypatch.setattr("decimal.Decimal", BoundedDecimal)
+    return text
 
 
 @pytest.mark.parametrize("api", ["index", "to_list", "findall_iter", "compiled_iter"])
 @pytest.mark.parametrize("field", ["amount", ""])
-def test_decimal_scan_failure_uses_saved_character_span(api, field):
+def test_decimal_scan_failure_uses_saved_character_span(api, field, bad_decimal):
     pattern = "{:d}|{" + field + ":F}"
     prefix = "雪1|1.0🚀2|"
-    text = prefix + BAD_DECIMAL
+    text = prefix + bad_decimal
     with pytest.raises(InvalidOperation) as caught:
         if api in ("index", "to_list"):
             results = fp.findall(pattern, text)
@@ -204,9 +222,9 @@ def test_decimal_scan_failure_uses_saved_character_span(api, field):
 
 @pytest.mark.parametrize("prefix", ["雪 ", ""])
 @pytest.mark.parametrize("deferred", [False, True])
-def test_repeated_decimal_failure_in_optional_layout(prefix, deferred):
+def test_repeated_decimal_failure_in_optional_layout(prefix, deferred, bad_decimal):
     parser = fp.compile("{label?} {amount:F} {amount:F}")
-    text = prefix + "2.3 " + BAD_DECIMAL
+    text = prefix + "2.3 " + bad_decimal
     if deferred:
         match = parser.parse(text, evaluate_result=False)
         assert match.evaluate_result(extra_types={"F": lambda _: 0})["amount"] == 0
@@ -221,10 +239,10 @@ def test_repeated_decimal_failure_in_optional_layout(prefix, deferred):
 
 
 @pytest.mark.parametrize("composed", [False, True])
-def test_batch_collects_optional_decimal_failure_and_continues(composed):
+def test_batch_collects_optional_decimal_failure_and_continues(composed, bad_decimal):
     pattern = "{label?} {amount:F} {amount:F}"
     prefix = "🚀" if composed else ""
-    rows = [prefix + "雪 " + BAD_DECIMAL + " 2.3", prefix + "ok 1.1 1.1"]
+    rows = [prefix + "雪 " + bad_decimal + " 2.3", prefix + "ok 1.1 1.1"]
     types: fp.ExtraTypes = {}
     if composed:
         types = {"Child": fp.composed_type(fp.compile(pattern))}
@@ -235,7 +253,7 @@ def test_batch_collects_optional_decimal_failure_and_continues(composed):
     assert (error.index, error.specifier) == (0, "F")
     assert error.path == (("row", "amount") if composed else ("amount",))
     start = len(prefix) + 2
-    assert error.span == (start, start + len(BAD_DECIMAL))
+    assert error.span == (start, start + len(bad_decimal))
     assert isinstance(result, fp.ParseResult)
     if composed:
         result = result["row"]
