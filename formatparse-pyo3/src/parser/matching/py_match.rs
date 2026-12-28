@@ -1,16 +1,15 @@
 use crate::match_rs::{Match, MatchInit};
 use crate::result::ParseResult;
-use fancy_regex::{Captures, Regex};
-use formatparse_core::{FieldSpec, FieldType};
+use fancy_regex::Captures;
+use formatparse_core::FieldType;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
-use super::custom_type::validate_custom_type_pattern;
 use super::nested_dict::{get_nested_dict_value, insert_nested_dict};
 use super::{
     capture::{extract_capture, per_field_capture_geometry, strftime_merge_leader_per_field},
-    capture_string_for_match_storage, CapturedMatchContext, RegexMatchContext,
+    capture_string_for_match_storage, CapturedMatchContext, LayoutMatch, RegexMatchContext,
 };
 
 fn py_objects_equal(py: Python<'_>, a: &Py<PyAny>, b: &Py<PyAny>) -> PyResult<bool> {
@@ -282,10 +281,13 @@ pub fn match_with_captures(
     }
 }
 
-/// Match a regex against a string and extract results
-pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<Option<Py<PyAny>>> {
+/// Materialize a selected layout, using the same captures in both evaluation modes.
+pub fn match_layout(
+    matched: LayoutMatch<'_>,
+    ctx: &RegexMatchContext<'_>,
+) -> PyResult<Option<Py<PyAny>>> {
     let string = ctx.string;
-    let pattern = ctx.pattern;
+    let pattern = &ctx.original.pattern;
     let field_specs = ctx.field_specs;
     let field_names = ctx.field_names;
     let normalized_names = ctx.normalized_names;
@@ -295,10 +297,19 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
     let evaluate_result = ctx.evaluate_result;
     let nested_parsers = ctx.nested_parsers;
 
-    let captures = regex
-        .captures(string)
-        .map_err(crate::error::fancy_regex_match_error)?;
-    if let Some(captures) = captures {
+    if let Some(optional) = ctx.optional {
+        if let LayoutMatch::Regex(captures) = &matched {
+            if !optional.accepts(captures, ctx)? {
+                return Ok(None);
+            }
+        }
+        if !evaluate_result && optional.has_repeated_names() {
+            return Ok(Some(
+                Py::new(py, Match::deferred_layouts(ctx))?.into_py_any(py)?,
+            ));
+        }
+    }
+    if let LayoutMatch::Regex(captures) = matched {
         // Pre-allocate with capacity based on expected field count
         let field_count = field_specs.len();
         let mut fixed = Vec::with_capacity(field_count);
@@ -317,13 +328,8 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
             full_match.end()
         };
 
-        if !custom_converters.is_empty() {
-            for spec in field_specs {
-                if matches!(spec.field_type, FieldType::Custom(_)) {
-                    validate_custom_type_pattern(spec, custom_converters, py)?;
-                }
-            }
-        }
+        // Group counts were validated at compile time. A deferred
+        // conversion override has no role in capture extraction.
         let strftime_merge_leader = strftime_merge_leader_per_field(field_specs, field_names);
         let capture_geom = per_field_capture_geometry(field_specs, custom_type_groups);
 
@@ -364,6 +370,20 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
                 };
                 let value_str = &string[field_start..field_end];
 
+                // Omit empty optional strings before conversion and dictionary
+                // insertion. Their output key may also hold a required subtree.
+                if value_str.is_empty()
+                    && ctx
+                        .optional
+                        .is_some_and(|opt| opt.contains(&field_names[i]))
+                {
+                    // Optional fields are plain strings with no inner capture groups.
+                    if !evaluate_result {
+                        captures_vec.push(None);
+                    }
+                    continue;
+                }
+
                 // Store capture for Match object (only if needed); fold input continuations for :ml/:blk
                 if !evaluate_result {
                     captures_vec.push(Some(capture_string_for_match_storage(spec, value_str)));
@@ -376,9 +396,11 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
                 }
 
                 if evaluate_result {
-                    if !crate::types::conversion::validate_alignment_precision_for_capture(
-                        spec, value_str,
-                    ) {
+                    if ctx.optional.is_none()
+                        && !crate::types::conversion::validate_alignment_precision_for_capture(
+                            spec, value_str,
+                        )
+                    {
                         return Ok(None);
                     }
 
@@ -506,6 +528,10 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
                                     }
                                 }
                                 insert_nested_dict(&mut named, &path, converted, py)?;
+                                if ctx.optional.is_some() {
+                                    field_spans
+                                        .insert(original_name.clone(), (field_start, field_end));
+                                }
                             } else {
                                 // Regular flat field name
                                 // Fast path: most fields are not repeated, so check first
@@ -588,21 +614,19 @@ pub fn match_with_regex(regex: &Regex, ctx: &RegexMatchContext<'_>) -> PyResult<
             Ok(Some(Py::new(py, match_obj)?.into_py_any(py)?))
         }
     } else {
-        Ok(None)
+        match_empty_default_string_parse(ctx)
     }
 }
 
-/// Full parse of `""` when the pattern has no non-empty literals and every field is a
-/// default unconstrained string (`parse_pattern` sets `allows_empty_default_string_match`).
-pub fn match_empty_default_string_parse(
-    pattern: &str,
-    field_specs: &[FieldSpec],
-    field_names: &[Option<String>],
-    normalized_names: &[Option<String>],
-    py: Python<'_>,
-    custom_converters: &HashMap<String, Py<PyAny>>,
-    evaluate_result: bool,
-) -> PyResult<Option<Py<PyAny>>> {
+/// Full parse of an empty input when all fields are unconstrained strings.
+fn match_empty_default_string_parse(ctx: &RegexMatchContext<'_>) -> PyResult<Option<Py<PyAny>>> {
+    let pattern = &ctx.original.pattern;
+    let field_specs = ctx.field_specs;
+    let field_names = ctx.field_names;
+    let normalized_names = ctx.normalized_names;
+    let py = ctx.py;
+    let custom_converters = ctx.custom_converters;
+    let evaluate_result = ctx.evaluate_result;
     let value_str = "";
     let field_start: usize = 0;
     let field_end: usize = 0;
@@ -618,10 +642,15 @@ pub fn match_empty_default_string_parse(
     let mut fixed_index = 0usize;
 
     for (i, spec) in field_specs.iter().enumerate() {
-        if !custom_converters.is_empty() {
-            let _pattern_groups = validate_custom_type_pattern(spec, custom_converters, py)?;
+        if ctx
+            .optional
+            .is_some_and(|opt| opt.contains(&field_names[i]))
+        {
+            if !evaluate_result {
+                captures_vec.push(None);
+            }
+            continue;
         }
-
         if !evaluate_result {
             captures_vec.push(Some(value_str.to_string()));
             if let Some(norm_name) = normalized_names.get(i).and_then(|n| n.as_ref()) {
@@ -648,6 +677,9 @@ pub fn match_empty_default_string_parse(
                         }
                     }
                     insert_nested_dict(&mut named, &path, converted, py)?;
+                    if ctx.optional.is_some() {
+                        field_spans.insert(original_name.clone(), (field_start, field_end));
+                    }
                 } else {
                     match named.get(original_name) {
                         Some(existing_value) => {

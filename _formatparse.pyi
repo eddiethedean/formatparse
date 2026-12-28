@@ -3,6 +3,7 @@
 from collections.abc import Hashable, Iterator, Mapping
 from typing import Any
 
+class OptionalFieldLimitError(RuntimeError): ...
 class PatternParseMismatch(ValueError): ...
 
 class ParseResult:
@@ -79,7 +80,7 @@ class Match:
     span: tuple[int, int]
     def evaluate_result(
         self, *, extra_types: Mapping[str, Any] | None = None
-    ) -> ParseResult: ...
+    ) -> ParseResult | None: ...
 
 class FixedTzOffset:
     def __init__(self, offset_minutes: int, name: str) -> None: ...

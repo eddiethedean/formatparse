@@ -82,6 +82,7 @@ from __future__ import annotations
 from ._native import (
     FindallIter,
     FormatParser,
+    OptionalFieldLimitError,
     ParseResult,
     PatternParseMismatch,
     Results,
@@ -126,6 +127,7 @@ from .validation import (
 
 __all__ = [
     "__version__",
+    "OptionalFieldLimitError",
     "PatternParseMismatch",
     "ParseResult",
     "FormatParser",

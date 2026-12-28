@@ -27,6 +27,89 @@ Positional fields use empty braces:
    >>> result.fixed
    ('Hello', 'World')
 
+.. _optional-named-fields:
+
+Optional named fields
+~~~~~~~~~~~~~~~~~~~~~
+
+For whole-string matches with ``parse``, ``parse_batch`` or a compiled parser's
+``parse`` method, add ``?`` immediately after a plain field name. An omitted or
+empty optional field has no entry in ``named`` or ``spans``. Required fields keep
+their empty captures.
+
+.. doctest::
+
+   >>> import formatparse
+   >>> person = formatparse.compile("{name}, {city?}")
+   >>> person.parse("Ada, London").named["city"]
+   'London'
+   >>> person.parse("Ada").named
+   {'name': 'Ada'}
+   >>> person.parse("Ada, ").named
+   {'name': 'Ada'}
+
+The complete layout wins whenever it matches. Otherwise, the parser tries
+layouts with the most fields first. The first retained field follows the
+literal prefix directly. Each later field keeps the separator immediately
+before it in the original pattern. The literal suffix always stays.
+
+Among equally long alternatives, prefer fewer blank required captures, then
+earlier optional fields. For example, ``{title?}, {name}, {suffix?}`` assigns
+``Ada`` to ``name`` in ``"Ada, "`` and to ``title`` in ``Ada, Lovelace``.
+
+Each optional name must be unique and cannot also be required. Only plain
+named strings use this syntax. Required neighbors may have types. In 0.8.9
+``{city?}`` behaved like ``{city}``. Use ``{city}`` to keep that behavior.
+Literal question marks, escaped braces, format specs such as ``{city:?}``,
+and the complete-layout behavior of ``search`` and ``findall`` are unchanged.
+
+Layout ranking uses the captured text before conversion, so a blank required
+field has the same effect with immediate and deferred evaluation. The parser
+checks alignment and precision on all fields before calling a converter.
+A converter on a lower-ranked layout does not run when a better match succeeds.
+Repeated built-in scalar fields are checked for equality before calling custom
+converters. For example, two ``:d`` fields can agree even when one captures
+``01`` and the other captures ``1``. Fields with a custom converter still
+need that converter to determine equality.
+
+With optional fields and repeated names, ``evaluate_result=False`` keeps the
+input and defers conversion. Pass custom converters at compile or parse time
+so the parser knows which comparisons depend on conversion. Calling
+``match.evaluate_result()`` retries the layouts in the same order with the
+original case sensitivity and compiled patterns. Passing ``extra_types`` to
+``match.evaluate_result()`` changes how captured values are converted. Each
+layout keeps its original capture boundaries, even if a replacement converter
+declares a different regex. Converted values can still determine which layout
+satisfies the repeated names. If none does, evaluation returns ``None``.
+Converter exceptions still propagate.
+
+.. doctest::
+
+   >>> parser = formatparse.compile("{prefix?}:{x}|{x}", {"s": str.lower})
+   >>> match = parser.parse("a:b|A:B", evaluate_result=False)
+   >>> match.evaluate_result().named
+   {'x': 'a:b'}
+
+Empty optional fields are skipped before building the result, so parsing
+``/123`` with ``{person?}/{person[id]:d}`` preserves ``person[id]``. A populated
+field cannot share its key with a dictionary. For example, ``John/123``
+raises ``ValueError`` because ``person`` would have to hold both ``John`` and
+the dictionary. This rule applies in either field order.
+
+Optional layouts apply at the top level. A :doc:`nested or composed parser
+<nesting_and_composition>` embeds the child's complete layout in the parent
+regex. For example, ``{person:{name}, {city?}}`` matches ``"Ada, "`` but requires
+the comma and space. To accept ``Ada`` as well, capture the entire person
+as text and call ``person.parse`` on that text separately.
+
+A mismatch returns ``None``. Conversion errors propagate. If deciding the
+result would require more than 64 layouts for one input (including the full
+layout), the parser raises ``formatparse.OptionalFieldLimitError``, a subclass
+of ``RuntimeError``. Up to six optional fields fit within this budget even
+when every layout must be tried. Shorter layouts are compiled on demand
+and share a separate cache of 256 entries across all parsers. Evicting a
+layout only means it must be compiled again when needed.
+
 Type Specifiers
 ---------------
 

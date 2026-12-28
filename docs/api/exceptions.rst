@@ -6,6 +6,11 @@ PatternParseMismatch
 
 .. autoexception:: formatparse.PatternParseMismatch
 
+OptionalFieldLimitError
+-----------------------
+
+.. autoexception:: formatparse.OptionalFieldLimitError
+
 ValidationError
 ---------------
 

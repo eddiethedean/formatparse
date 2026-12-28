@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Whole-string parsing supports optional named strings such as `{name}, {city?}` (#240). Use `{city}` to retain the previous required-field behavior of `{city?}`. Searches that need more than 64 layouts raise `OptionalFieldLimitError`.
+
 ### Planned
 
 - Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).

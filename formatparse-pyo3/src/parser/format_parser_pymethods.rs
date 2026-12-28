@@ -14,7 +14,7 @@ use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-fn merge_call_extra_types(
+pub(crate) fn merge_call_extra_types(
     py: Python<'_>,
     stored: &Option<HashMap<String, Py<PyAny>>>,
     provided: Option<HashMap<String, Py<PyAny>>>,
@@ -33,6 +33,34 @@ fn merge_call_extra_types(
         }
     }
     Ok(Some(merged))
+}
+
+/// Parse an already-normalized pattern using the caller's actual converters,
+/// even if the cached regex was compiled with equivalent converter metadata.
+fn parse_with_converters(
+    pattern: &str,
+    string: &str,
+    case_sensitive: bool,
+    stored: &Option<HashMap<String, Py<PyAny>>>,
+    extra_types: Option<HashMap<String, Py<PyAny>>>,
+    evaluate_result: bool,
+) -> PyResult<Option<Py<PyAny>>> {
+    let merged_extra_types = Python::attach(|py| merge_call_extra_types(py, stored, extra_types))?;
+    let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {
+        let cache_et = merged_extra_types.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
+                .collect()
+        });
+        get_or_create_normalized_parser(pattern, cache_et)
+    })?;
+    let result = parser.parse_internal(
+        string,
+        case_sensitive,
+        merged_extra_types.as_ref(),
+        evaluate_result,
+    )?;
+    crate::result::normalize_optional_python_result_spans(result, string)
 }
 
 fn field_type_validation_tag(spec: &FieldSpec) -> String {
@@ -81,6 +109,7 @@ impl FormatParser {
                 static EMPTY_REGEX: Lazy<Arc<Regex>> =
                     Lazy::new(|| Arc::new(Regex::new("^$").expect("valid empty regex")));
                 Ok(Self {
+                    optional: None,
                     pattern: String::new(),
                     source: Default::default(),
                     regex: Arc::clone(&EMPTY_REGEX),
@@ -89,7 +118,7 @@ impl FormatParser {
                     regex_case_insensitive: None,
                     search_regex: Arc::clone(&EMPTY_REGEX),
                     search_regex_case_insensitive: None,
-                    fields: CompiledFields {
+                    fields: Arc::new(CompiledFields {
                         field_specs: Vec::new(),
                         field_names: Vec::new(),
                         normalized_names: Vec::new(),
@@ -97,7 +126,7 @@ impl FormatParser {
                         has_nested_dict_fields: Vec::new(),
                         nested_parsers: Vec::new(),
                         field_count: 0,
-                    },
+                    }),
                     name_mapping: HashMap::new(),
                     stored_extra_types: None,
                     allows_empty_default_string_match: false,
@@ -132,23 +161,14 @@ impl FormatParser {
             return crate::result::normalize_optional_python_result_spans(result, string);
         }
 
-        let merged_extra_types =
-            Python::attach(|py| merge_call_extra_types(py, &self.stored_extra_types, extra_types))?;
-        let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {
-            let cache_et = merged_extra_types.as_ref().map(|m| {
-                m.iter()
-                    .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                    .collect()
-            });
-            get_or_create_normalized_parser(&self.pattern, cache_et)
-        })?;
-        let result = parser.parse_internal(
+        parse_with_converters(
+            &self.pattern,
             string,
             case_sensitive,
-            merged_extra_types.as_ref(),
+            &self.stored_extra_types,
+            extra_types,
             evaluate_result,
-        )?;
-        crate::result::normalize_optional_python_result_spans(result, string)
+        )
     }
 
     /// Get the list of named field names (returns normalized names for compatibility)
