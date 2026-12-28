@@ -171,3 +171,110 @@ def test_converter_returning_an_unrelated_result_has_no_child_captures():
     raw = fp.parse("x={code:Child}", "x=42", {"Child": child}, evaluate_result=False)
     result = raw.evaluate_result(extra_types={"Child": lookup})
     assert result.path_spans == {("code",): (2, 4)}
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_same_name_in_different_scopes_uses_its_own_capture(api, deferred):
+    pattern = "👤 {record:{id:d}|{child:{id:d}}}"
+    text = "👤 12|345"
+    result = api(pattern, text, evaluate_result=not deferred)
+    if api in (fp.findall, fp.findall_iter):
+        result = next(iter(result))
+    if deferred:
+        result = result.evaluate_result()
+    record = result["record"]
+    assert record["id"] == 12
+    assert record["child"]["id"] == 345
+    assert record.spans == {"id": (0, 2), "child": (3, 6)}
+    assert result.path_spans["record", "id"] == (2, 4)
+    assert result.path_spans["record", "child", "id"] == (5, 8)
+
+
+def test_composed_capture_cannot_shadow_normalized_bracket_name():
+    child = fp.composed_type(fp.compile("{order_id:d}"))
+    result = fp.parse("{order[id]:d}|{item:Child}", "12|345", {"Child": child})
+    assert result["order"]["id"] == 12
+    assert result.path_spans["order", "id"] == (0, 2)
+    assert result.path_spans["item", "order_id"] == (3, 6)
+
+
+@pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_bracket_sibling_preserves_earlier_child_capture(api, deferred):
+    pattern = "{person:{age:d}}|{person[name]};"
+    result = api(pattern, "32|Ada;", evaluate_result=not deferred)
+    if api in (fp.findall, fp.findall_iter):
+        result = next(iter(result))
+    if deferred:
+        result = result.evaluate_result()
+    assert result.path_spans == {
+        ("person",): (0, 2),
+        ("person", "age"): (0, 2),
+        ("person", "name"): (3, 6),
+    }
+
+
+def test_bracket_sibling_preserves_composed_child_below_dictionary():
+    child = fp.composed_type(fp.compile("{age:d}"))
+    result = fp.parse(
+        "{row[person]:Child}|{row[person][name]}", "32|Ada", {"Child": child}
+    )
+    assert result.path_spans["row", "person", "age"] == (0, 2)
+    assert result.path_spans["row", "person", "name"] == (3, 6)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "span"),
+    [
+        ("x={code:Child}", "x=42", (2, 4)),
+        ("{p?}:{n}|{n}|{code:Child}", "a|a|42", (4, 6)),
+        ("x={row:{code:Child}}", "x=42", (2, 4)),
+    ],
+)
+def test_same_length_unrelated_override_has_no_child_spans(pattern, text, span):
+    child = fp.composed_type(fp.compile("{value:d}"))
+    raw = fp.parse(pattern, text, {"Child": child}, evaluate_result=False)
+    unrelated = fp.parse("B{tag}", "BY")
+    result = raw.evaluate_result(extra_types={"Child": lambda _: unrelated})
+    path = ("row", "code") if "row" in pattern else ("code",)
+    assert result.path_spans[path] == span
+    assert path + ("tag",) not in result.path_spans
+    assert raw.evaluate_result().path_spans[path + ("value",)] == span
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("pattern", ["{a[b]:d}|{[a][b]:d}", "{[a][b]:d}|{a[b]:d}"])
+def test_equivalent_bracket_paths_keep_last_capture(pattern, deferred):
+    parser = fp.compile(pattern)
+    for _ in range(32):
+        result = parser.parse("01|1", evaluate_result=not deferred)
+        if deferred:
+            result = result.evaluate_result()
+        assert result.path_spans == {("a", "b"): (3, 4)}
+        assert set(result.field_spans) == {"a[b]", "[a][b]"}
+
+
+def test_mixed_paths_keep_last_capture_for_shared_leaf():
+    result = fp.parse("{person:{age:d}|{id:d}}|{person[age]:d}", "32|123|45")
+    assert result.path_spans["person", "age"] == (7, 9)
+    assert result.path_spans["person", "id"] == (3, 6)
+
+
+def test_composed_override_supplies_its_own_child_paths():
+    child = fp.composed_type(fp.compile("{value:d}"))
+    replacement = fp.composed_type(fp.compile("0{digits:d}"))
+    raw = fp.parse("x={code:Child}", "x=042", {"Child": child}, evaluate_result=False)
+    changed = raw.evaluate_result(extra_types={"Child": replacement})
+    assert changed.path_spans == {("code",): (2, 5), ("code", "digits"): (3, 5)}
+    assert raw.evaluate_result().path_spans["code", "value"] == (2, 5)
+
+
+def test_child_name_does_not_change_optional_layout_selection():
+    parser = fp.compile("{prefix?}:{id:d}|{child:{id:d}}|{id:d}")
+    for text in ("1|234|1", "tag:1|234|1"):
+        result = parser.parse(text)
+        assert result["id"] == 1
+        assert result["child"]["id"] == 234
+        assert text[slice(*result.path_spans["child", "id"])] == "234"
+        assert result.path_spans[("id",)] == (len(text) - 1, len(text))

@@ -18,7 +18,8 @@ pub(crate) struct CompiledFields {
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
-    pub custom_type_groups: Vec<usize>,
+    /// Outer regex capture for each field, including unnamed fields.
+    pub capture_indices: Vec<usize>,
     pub has_nested_dict_fields: Vec<bool>,
     pub nested_parsers: Vec<Option<Arc<FormatParser>>>,
     pub field_count: usize,
@@ -220,6 +221,19 @@ impl FormatParser {
                 .collect()
         })?;
 
+        // A nested or composed pattern can reuse a name from its parent.
+        // Regex name lookup would then select the last group of that name.
+        // Count each field wrapper and its inner groups once, at compile time.
+        let mut capture_indices = Vec::with_capacity(field_specs.len());
+        let mut next = 1usize;
+        for (spec, groups) in field_specs.iter().zip(custom_type_groups) {
+            capture_indices.push(next);
+            next = next
+                .checked_add(groups)
+                .and_then(|n| n.checked_add(1 + usize::from(spec.has_alignment_capture())))
+                .ok_or_else(|| PyValueError::new_err("Invalid regex capture count"))?;
+        }
+
         // Pre-compute which fields have nested dict names (contain '[')
         // This avoids checking original_name.contains('[') in the hot path
         let has_nested_dict_fields: Vec<bool> = field_names
@@ -291,7 +305,7 @@ impl FormatParser {
                 field_specs,
                 field_names,
                 normalized_names,
-                custom_type_groups,
+                capture_indices,
                 has_nested_dict_fields,
                 nested_parsers,
                 field_count,

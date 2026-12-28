@@ -59,10 +59,28 @@ Child results keep their own offsets relative to the captured substring.
 Brackets add string segments, including numeric keys like ``"0"``.
 Dots stay literal, so ``{person.age}`` has the path ``("person.age",)``.
 Positional fields use zero-based integers. Omitted fields have no entry.
-Repeated names follow ``spans`` and keep the last capture, with merged
-datetime fields spanning their fragments. Each lookup of ``path_spans``
-returns a fresh dictionary from saved captures without rerunning the
-parser or converters.
+If two captures have the same tuple path, the last one in the input
+wins, even when the bracket spellings differ. Merged datetime fields
+span their fragments.
+
+Names can repeat at different nesting levels. A later bracketed field
+can replace a child in ``named``, but ``path_spans`` keeps the earlier
+child's captures as well.
+
+.. doctest::
+
+   >>> result = parse("{id:d}|{person:{id:d}}|{person[name]}", "12|345|Ada")
+   >>> result.path_spans[("id",)]
+   (0, 2)
+   >>> result.path_spans[("person", "id")]
+   (3, 6)
+   >>> result.path_spans[("person", "name")]
+   (7, 10)
+
+Each lookup of ``path_spans`` returns a fresh dictionary from saved
+captures without rerunning the parser or converters. A custom converter
+that returns an unrelated ``ParseResult`` contributes only the span of
+the field itself. Use ``composed_type`` to expose a child parser's captures.
 
 Composition with ``composed_type``
 ----------------------------------

@@ -1,15 +1,14 @@
 use crate::match_rs::{Match, MatchInit};
-use crate::result::ParseResult;
+use crate::result::{ChildCaptures, ParseResult};
 use fancy_regex::Captures;
-use formatparse_core::FieldType;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
 use super::nested_dict::{get_nested_dict_value, insert_nested_dict};
 use super::{
-    capture::{extract_capture, per_field_capture_geometry, strftime_merge_leader_per_field},
-    capture_string_for_match_storage, CapturedMatchContext, LayoutMatch, RegexMatchContext,
+    capture::strftime_merge_leader_per_field, capture_string_for_match_storage,
+    CapturedMatchContext, LayoutMatch, RegexMatchContext,
 };
 
 fn py_objects_equal(py: Python<'_>, a: &Py<PyAny>, b: &Py<PyAny>) -> PyResult<bool> {
@@ -23,7 +22,6 @@ pub fn match_with_captures(
     let field_specs = &ctx.fields.field_specs;
     let field_names = &ctx.fields.field_names;
     let normalized_names = &ctx.fields.normalized_names;
-    let custom_type_groups = &ctx.fields.custom_type_groups;
     let has_nested_dict_fields = &ctx.fields.has_nested_dict_fields;
     let pattern = ctx.pattern;
     let py = ctx.py;
@@ -37,46 +35,21 @@ pub fn match_with_captures(
     let end = full_match.end(); // Already absolute position in full string
 
     let strftime_merge_leader = strftime_merge_leader_per_field(field_specs, field_names);
-    let capture_geom = per_field_capture_geometry(field_specs, custom_type_groups);
 
     // Pre-allocate with capacity based on expected field count
     let field_count = field_specs.len();
     // Fast path: for single-field patterns, use optimized allocation
     let mut fixed = Vec::with_capacity(field_count);
     let mut named: HashMap<String, Py<PyAny>> = HashMap::with_capacity(field_count.max(1));
+    let mut children = ChildCaptures::new();
     let mut field_spans: HashMap<String, (usize, usize)> =
         HashMap::with_capacity(field_count.max(1));
     let mut captures_vec = Vec::with_capacity(field_count); // For Match object when evaluate_result=False
     let mut named_captures = HashMap::with_capacity(field_count); // For Match object when evaluate_result=False
     let mut fixed_index = 0;
-    let mut group_offset = 0;
-    // Track the actual capture group index (accounts for both named and unnamed groups)
-    let mut actual_capture_index = 1; // Start at 1 (group 0 is full match)
 
     for (i, spec) in field_specs.iter().enumerate() {
-        // Use pre-computed pattern_groups (cached during FormatParser creation)
-        let pattern_groups = custom_type_groups.get(i).copied().unwrap_or(0);
-
-        // Extract capture group
-        let cap = extract_capture(
-            captures,
-            i,
-            normalized_names,
-            spec,
-            actual_capture_index,
-            group_offset,
-        );
-
-        // Increment actual_capture_index for the next field (both named and unnamed groups consume an index)
-        // But only increment if we actually used a positional group (not a named group)
-        if normalized_names.get(i).and_then(|n| n.as_ref()).is_none() {
-            actual_capture_index += 1;
-        } else {
-            // Named groups still consume an index in the regex, so increment
-            actual_capture_index += 1;
-        }
-
-        if let Some(cap) = cap {
+        if let Some(cap) = ctx.fields.capture(captures, i) {
             let value_str = cap.as_str();
             let field_start = cap.start();
             let field_end = cap.end();
@@ -124,10 +97,7 @@ pub fn match_with_captures(
                         if strftime_merge_leader.get(j).copied().flatten() != Some(i) {
                             continue;
                         }
-                        let (aci, goj) = capture_geom[j];
-                        let cap_j =
-                            extract_capture(captures, j, normalized_names, spec_j, aci, goj);
-                        let Some(cap_j) = cap_j else {
+                        let Some(cap_j) = ctx.fields.capture(captures, j) else {
                             return Ok(None);
                         };
                         let vs = cap_j.as_str();
@@ -178,28 +148,15 @@ pub fn match_with_captures(
                         fixed.push(converted);
                     }
                 } else {
-                    let converted: Py<PyAny> = if matches!(spec.field_type, FieldType::Nested) {
-                        let nested_arc = ctx
-                            .fields
-                            .nested_parsers
-                            .get(i)
-                            .and_then(|x| x.as_ref())
-                            .ok_or_else(|| {
-                                pyo3::exceptions::PyValueError::new_err(
-                                    "internal error: nested parser missing",
-                                )
-                            })?;
-                        match nested_arc.parse_nested_capture(py, value_str, custom_converters)? {
-                            Some(pr) => pr.into_py_any(py)?,
-                            None => return Ok(None),
-                        }
-                    } else {
-                        crate::types::conversion::convert_value(
-                            spec,
-                            value_str,
-                            py,
-                            custom_converters,
-                        )?
+                    let Some(converted) = ctx.fields.convert_capture(
+                        py,
+                        i,
+                        value_str,
+                        custom_converters,
+                        &mut children,
+                    )?
+                    else {
+                        return Ok(None);
                     };
 
                     // Use original field name (with hyphens/dots) for the result
@@ -250,20 +207,12 @@ pub fn match_with_captures(
                 }
             }
         }
-
-        if spec.has_alignment_capture() {
-            group_offset += 1;
-        }
-        // Increment group offset for custom patterns with groups (the groups inside the pattern become part of the overall regex)
-        if pattern_groups > 0 {
-            group_offset += pattern_groups;
-        }
     }
 
     // Create result object (positions are already absolute)
     if evaluate_result {
         let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans)
-            .with_children(py, &ctx.fields.child_keys)?;
+            .with_children(children);
         // Py::new() is already optimized when GIL is held
         Ok(Some(Py::new(py, parse_result)?.into_py_any(py)?))
     } else {
@@ -296,11 +245,9 @@ pub fn match_layout(
     let field_specs = &ctx.fields.field_specs;
     let field_names = &ctx.fields.field_names;
     let normalized_names = &ctx.fields.normalized_names;
-    let custom_type_groups = &ctx.fields.custom_type_groups;
     let py = ctx.py;
     let custom_converters = ctx.custom_converters;
     let evaluate_result = ctx.evaluate_result;
-    let nested_parsers = &ctx.fields.nested_parsers;
 
     if let Some(optional) = ctx.optional {
         if let LayoutMatch::Regex(captures) = &matched {
@@ -319,6 +266,7 @@ pub fn match_layout(
         let field_count = field_specs.len();
         let mut fixed = Vec::with_capacity(field_count);
         let mut named: HashMap<String, Py<PyAny>> = HashMap::with_capacity(field_count);
+        let mut children = ChildCaptures::new();
         let mut field_spans: HashMap<String, (usize, usize)> = HashMap::with_capacity(field_count);
         let mut captures_vec = Vec::with_capacity(field_count); // For Match object when evaluate_result=False
         let mut named_captures = HashMap::with_capacity(field_count); // For Match object when evaluate_result=False
@@ -336,37 +284,11 @@ pub fn match_layout(
         // Group counts were validated at compile time. A deferred
         // conversion override has no role in capture extraction.
         let strftime_merge_leader = strftime_merge_leader_per_field(field_specs, field_names);
-        let capture_geom = per_field_capture_geometry(field_specs, custom_type_groups);
 
         let mut fixed_index = 0;
-        let mut group_offset = 0;
-        // Track the actual capture group index (accounts for both named and unnamed groups)
-        let mut actual_capture_index = 1; // Start at 1 (group 0 is full match)
 
         for (i, spec) in field_specs.iter().enumerate() {
-            // Capturing groups inside this field's regex fragment (custom converters or nested).
-            let pattern_groups = custom_type_groups[i];
-
-            // Extract capture group
-            let cap = extract_capture(
-                &captures,
-                i,
-                normalized_names,
-                spec,
-                actual_capture_index,
-                group_offset,
-            );
-
-            // Increment actual_capture_index for the next field (both named and unnamed groups consume an index)
-            // But only increment if we actually used a positional group (not a named group)
-            if normalized_names.get(i).and_then(|n| n.as_ref()).is_none() {
-                actual_capture_index += 1;
-            } else {
-                // Named groups still consume an index in the regex, so increment
-                actual_capture_index += 1;
-            }
-
-            if let Some(cap) = cap {
+            if let Some(cap) = ctx.fields.capture(&captures, i) {
                 let field_start = cap.start();
                 let field_end = if ctx.capture_remainder && i + 1 == field_count {
                     end
@@ -424,10 +346,7 @@ pub fn match_layout(
                             if strftime_merge_leader.get(j).copied().flatten() != Some(i) {
                                 continue;
                             }
-                            let (aci, goj) = capture_geom[j];
-                            let cap_j =
-                                extract_capture(&captures, j, normalized_names, spec_j, aci, goj);
-                            let Some(cap_j) = cap_j else {
+                            let Some(cap_j) = ctx.fields.capture(&captures, j) else {
                                 return Ok(None);
                             };
                             let vs = cap_j.as_str();
@@ -489,30 +408,15 @@ pub fn match_layout(
                             fixed_index += 1;
                         }
                     } else {
-                        let converted: Py<PyAny> = if matches!(spec.field_type, FieldType::Nested) {
-                            let nested_arc = nested_parsers
-                                .get(i)
-                                .and_then(|x| x.as_ref())
-                                .ok_or_else(|| {
-                                    pyo3::exceptions::PyValueError::new_err(
-                                        "internal error: nested parser missing",
-                                    )
-                                })?;
-                            match nested_arc.parse_nested_capture(
-                                py,
-                                value_str,
-                                custom_converters,
-                            )? {
-                                Some(pr) => pr.into_py_any(py)?,
-                                None => return Ok(None),
-                            }
-                        } else {
-                            crate::types::conversion::convert_value(
-                                spec,
-                                value_str,
-                                py,
-                                custom_converters,
-                            )?
+                        let Some(converted) = ctx.fields.convert_capture(
+                            py,
+                            i,
+                            value_str,
+                            custom_converters,
+                            &mut children,
+                        )?
+                        else {
+                            return Ok(None);
                         };
 
                         // Use original field name (with hyphens/dots) for the result
@@ -586,19 +490,11 @@ pub fn match_layout(
             } else {
                 captures_vec.push(None);
             }
-
-            if spec.has_alignment_capture() {
-                group_offset += 1;
-            }
-            // Increment group offset for custom patterns with groups (the groups inside the pattern become part of the overall regex)
-            if pattern_groups > 0 {
-                group_offset += pattern_groups;
-            }
         }
 
         if evaluate_result {
             let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans)
-                .with_children(py, &ctx.fields.child_keys)?;
+                .with_children(children);
             // Py::new() is already optimized when GIL is held
             Ok(Some(Py::new(py, parse_result)?.into_py_any(py)?))
         } else {
@@ -715,8 +611,7 @@ fn match_empty_default_string_parse(ctx: &RegexMatchContext<'_>) -> PyResult<Opt
     }
 
     if evaluate_result {
-        let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans)
-            .with_children(py, &ctx.fields.child_keys)?;
+        let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans);
         Ok(Some(Py::new(py, parse_result)?.into_py_any(py)?))
     } else {
         let match_obj = Match::new(

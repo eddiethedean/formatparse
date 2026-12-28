@@ -7,6 +7,8 @@ use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub(crate) type ChildCaptures = HashMap<String, Py<ParseResult>>;
+
 #[pyclass(from_py_object)]
 pub struct ParseResult {
     fixed: Vec<Py<PyAny>>,
@@ -14,7 +16,7 @@ pub struct ParseResult {
     pub named: HashMap<String, Py<PyAny>>,
     pub span: (usize, usize),
     pub field_spans: HashMap<String, (usize, usize)>, // Maps field index/name to (start, end)
-    children: Option<Arc<HashMap<String, Py<ParseResult>>>>,
+    children: Option<Arc<ChildCaptures>>,
 }
 
 impl Clone for ParseResult {
@@ -76,30 +78,11 @@ impl ParseResult {
         }
     }
 
-    /// Keep parser-produced children independent of mutable bracket dictionaries.
-    /// Their offsets stay local even when search relocates the parent.
-    pub(crate) fn with_children(
-        mut self,
-        py: Python<'_>,
-        keys: &HashMap<usize, String>,
-    ) -> PyResult<Self> {
-        if keys.is_empty() {
-            return Ok(self);
+    pub(crate) fn with_children(mut self, children: ChildCaptures) -> Self {
+        if !children.is_empty() {
+            self.children = Some(Arc::new(children));
         }
-        let mut children = HashMap::with_capacity(keys.len());
-        for key in keys.values() {
-            let value = if let Ok(index) = key.parse::<usize>() {
-                self.fixed.get(index).map(|v| v.clone_ref(py))
-            } else {
-                let path = crate::parser::parse_field_path(key);
-                crate::parser::matching::get_nested_dict_value(&self.named, &path, py)?
-            };
-            if let Some(child) = value.and_then(|v| v.extract::<Py<ParseResult>>(py).ok()) {
-                children.insert(key.clone(), child);
-            }
-        }
-        self.children = Some(Arc::new(children));
-        Ok(self)
+        self
     }
 
     /// All spans have already been normalized to Python character indices.
@@ -110,7 +93,11 @@ impl ParseResult {
         offset: usize,
     ) -> PyResult<()> {
         let py = output.py();
-        for (key, &(start, end)) in &self.field_spans {
+        // Different spellings can map to the same path. Visit captures in
+        // input order so the last one wins, just like repeated field names.
+        let mut spans: Vec<_> = self.field_spans.iter().collect();
+        spans.sort_unstable_by_key(|&(key, span)| (span, key));
+        for (key, &(start, end)) in spans {
             let depth = path.len();
             if let Ok(index) = key.parse::<usize>() {
                 path.push(index.into_py_any(py)?);
@@ -128,12 +115,9 @@ impl ParseResult {
                 .as_ref()
                 .and_then(|children| children.get(key))
             {
-                // A converter override can return a result for another input.
-                // Only a full capture has the child's local coordinate system.
-                let child = child.borrow(py);
-                if child.span == (0, end - start) {
-                    child.collect_path_spans(output, path, offset + start)?;
-                }
+                child
+                    .borrow(py)
+                    .collect_path_spans(output, path, offset + start)?;
             }
             path.truncate(depth);
         }

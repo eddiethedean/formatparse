@@ -52,6 +52,6 @@ mod py_match;
 mod raw;
 
 pub use custom_type::validate_custom_type_pattern;
-pub use nested_dict::{get_nested_dict_value, insert_nested_dict};
+pub use nested_dict::insert_nested_dict;
 pub use py_match::{match_layout, match_with_captures};
 pub use raw::match_with_captures_raw;

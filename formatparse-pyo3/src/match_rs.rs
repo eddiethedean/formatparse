@@ -1,6 +1,6 @@
 use crate::error;
 use crate::parser::format_parser::CompiledFields;
-use crate::result::ParseResult;
+use crate::result::{ChildCaptures, ParseResult};
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
@@ -76,6 +76,7 @@ impl Match {
                 .map(|(key, value)| (key.clone(), value.clone_ref(py)))
                 .collect::<HashMap<_, _>>()
         });
+        let mut children = ChildCaptures::new();
         let mut fixed = Vec::new();
         let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
 
@@ -107,14 +108,11 @@ impl Match {
                 } else {
                     &custom_converters
                 };
-                let converted = if let Some(child) = &self.fields.nested_parsers[i] {
-                    let Some(result) = child.parse_nested_capture(py, value_str, converters)?
-                    else {
-                        return Ok(py.None());
-                    };
-                    result.into_any()
-                } else {
-                    crate::types::conversion::convert_value(spec, value_str, py, converters)?
+                let Some(converted) =
+                    self.fields
+                        .convert_capture(py, i, value_str, converters, &mut children)?
+                else {
+                    return Ok(py.None());
                 };
 
                 if let Some(original_name) = self.fields.field_names.get(i).and_then(|n| n.as_ref())
@@ -148,7 +146,7 @@ impl Match {
 
         let parse_result =
             ParseResult::new_with_spans(fixed, named, self.span, self.field_spans.clone())
-                .with_children(py, &self.fields.child_keys)?;
+                .with_children(children);
         // Py::new() is already optimized when GIL is held
         Py::new(py, parse_result)?.into_py_any(py)
     }
