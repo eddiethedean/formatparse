@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking change for Rust callers** (#247). The regex builders in `formatparse-core` now return `fancy_regex::Regex` from `fancy-regex` 0.22. Code that expects the 0.21 type will fail to compile. Update direct dependencies to `formatparse-core = "0.9"` and `fancy-regex = "0.22"` together. See the [Rust migration guide](formatparse-core/README.md#upgrading-from-08). Python callers need no dependency changes.
+- **Breaking change for Rust callers** (#247). The `build_regex`, `build_case_insensitive_regex`, and `build_search_regex` functions in `formatparse-core` now use `fancy_regex::Regex` from `fancy-regex` 0.22. Code that expects the 0.21 type will fail to compile. Update direct dependencies to `formatparse-core = "0.9"` and `fancy-regex = "0.22"` together. Python callers need no dependency changes.
 
 ### Added
 
