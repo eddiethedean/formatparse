@@ -90,8 +90,8 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
 
 // A fill may also be a sign, digit or part of a special value. Prefer
 // an intact numeric token over stripping characters from that token.
-fn decimal_text(spec: &FieldSpec, text: &str) -> String {
-    let Some((align, fill)) = spec.decimal_padding() else {
+pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String {
+    let Some((align, fill)) = padding else {
         return text.to_owned();
     };
     static TOKEN: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
@@ -158,9 +158,9 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
             Err(e) => ConvertOutcome::Err(e),
         },
         // Preserve the original digits and exponent for decimal.Decimal, including scans.
-        FieldType::Float if spec.original_type_char == Some('F') => {
-            ConvertOutcome::Ok(ConvertedScalar::Decimal(decimal_text(spec, value)))
-        }
+        FieldType::Float if spec.original_type_char == Some('F') => ConvertOutcome::Ok(
+            ConvertedScalar::Decimal(decimal_text(spec.decimal_padding(), value)),
+        ),
         FieldType::Float => match value.parse::<f64>() {
             Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),
             Err(_) => match value.trim().parse::<f64>() {

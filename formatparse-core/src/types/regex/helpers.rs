@@ -43,7 +43,9 @@ pub(crate) fn strftime_pattern_with_locale(
         if ch == '%' {
             if let Some(next_ch) = chars.next() {
                 let regex_part = match next_ch {
-                    'Y' => r"\d{4}",
+                    'Y' | 'G' => r"\d{4}",
+                    'V' => r"(?:5[0-3]|[1-4]\d|0?[1-9])",
+                    'u' => r"[1-7]",
                     'y' => r"\d{2}",
                     'm' => r"\d{1,2}",
                     'd' => r"\d{1,2}",

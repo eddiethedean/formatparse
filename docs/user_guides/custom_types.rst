@@ -50,8 +50,10 @@ the evaluated result's span for the final position.
 
 To keep evaluated results disjoint, use the same converters throughout
 a scan. Asking for a later item first can evaluate earlier items in the
-same overlapping sequence. Their results are saved until requested.
-Evaluating an item again reruns its converters.
+same overlapping sequence. Their results are saved until requested or until
+the caller releases those matches. Evaluating an item again reruns its
+converters. Repeated access to a bound method on the same instance shares
+scan progress.
 
 .. doctest::
 

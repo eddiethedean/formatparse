@@ -35,9 +35,9 @@ to request an integer spelling.
 
 Decimal fields accept padding before or after the value, or between the
 sign and digits with ``=`` alignment. A valid decimal keeps all its digits
-and its sign, even if one of them is also the fill character. Formatting a
-``Decimal`` raises ``ValueError`` if padding would change the value when
-parsed again. For example, ``{:1>8F}`` would turn ``2.0`` into
+and its sign, even if one of them is also the fill character. Formatting an
+``int``, ``float`` or ``Decimal`` raises ``ValueError`` if padding would change
+the rounded value or sign when parsed again. For example, ``{:1>8F}`` would turn ``2.0`` into
 ``111112.0``. Use a space or another nonnumeric fill to avoid ambiguity.
 
 .. doctest::

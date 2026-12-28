@@ -59,7 +59,7 @@ impl Evaluation {
         &self,
         py: Python<'_>,
         raw: Match,
-        state: Option<&Py<PyDict>>,
+        state: Option<(&Py<PyDict>, usize)>,
     ) -> PyResult<Py<PyAny>> {
         let Self::Deferred(saved) = self else {
             unreachable!()
@@ -117,7 +117,7 @@ impl Match {
         &self,
         py: Python,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
-        _state: Option<&Bound<'_, PyDict>>,
+        _state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let converters = &extra_types.unwrap_or_default();
         if let Some(scan) = &self.deferred_scan {

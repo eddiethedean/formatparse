@@ -23,9 +23,9 @@ def _reject_unsafe_format_pattern(pattern: str) -> None:
 
 
 class _FixedDecimal:
-    """Render Decimal values using spellings accepted by the F parser."""
+    """Render numeric values without letting F padding change their value."""
 
-    def __init__(self, value: Decimal) -> None:
+    def __init__(self, value: float | Decimal) -> None:
         self.value = value
 
     def __format__(self, spec: str) -> str:
@@ -58,6 +58,9 @@ class _FixedDecimal:
         return rendered
 
     def _render(self, spec: str) -> str:
+        if not isinstance(self.value, Decimal):
+            # Preserve Python's default precision and binary float rounding.
+            return format(self.value, spec)
         if self.value.is_infinite():
             # As with Decimal NaN, pad with spaces. A zero before INF would
             # turn the spelling into an invalid numeric token.
@@ -86,7 +89,7 @@ def _format_args_kwargs(
     """Format using field constraint order for mixed named and positional fields."""
 
     def operand(value: Any, constraint: FieldConstraint) -> Any:
-        if constraint["type"] == "F" and isinstance(value, Decimal):
+        if constraint["type"] == "F" and isinstance(value, (int, float, Decimal)):
             return _FixedDecimal(value)
         return value
 

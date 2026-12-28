@@ -1,12 +1,52 @@
+from types import BuiltinMethodType as _BuiltinMethodType
+from types import MethodType as _MethodType
+from weakref import WeakKeyDictionary as _WeakKeys
+from weakref import WeakValueDictionary as _WeakValues
+
+
+def _same_converter(left, right):
+    # A bound method is recreated on attribute access. Avoid calling an
+    # arbitrary converter's __eq__ or hashing its (possibly unhashable) owner.
+    if left is right:
+        return True
+    if type(left) is _MethodType and type(right) is _MethodType:
+        return left.__self__ is right.__self__ and left.__func__ is right.__func__
+    if type(left) is _BuiltinMethodType and type(right) is _BuiltinMethodType:
+        return left.__self__ is right.__self__ and left == right
+    return False
+
+
+class _ScanPass:
+    """Progress for one converter mapping, shared by overlapping matches."""
+
+    def __init__(self, live):
+        self.progress = None
+        self._live = live
+        self._saved = _WeakKeys()
+
+    def window(self, start):
+        # A stream can discard an item before a later retry crosses into it.
+        # Only keep offsets and pending results for items still in use.
+        item = self._live.get(start)
+        if item is None:
+            return None
+        return self._saved.setdefault(item, {})
+
+
 class Match:
     """A deferred result. Keep the converter mapping visible to Python's GC."""
 
-    __slots__ = ("_converters", "_raw", "_scan")
+    __slots__ = ("__weakref__", "_converters", "_raw", "_scan")
 
     def __init__(self, raw, converters, scan=None):
-        self._scan = scan
         self._raw = raw
         self._converters = converters
+        self._scan = None
+        if scan is not None:
+            self._scan, start = scan
+            if "live" not in self._scan:
+                self._scan["live"] = _WeakValues()
+            self._scan["live"][start] = self
 
     @property
     def pattern(self):
@@ -22,18 +62,21 @@ class Match:
             converters = dict(converters or {}, **extra_types)
         state = None
         if self._scan is not None:
-            # Share progress only for the same callable identities. Keep the
-            # default pass and one override pass, even for unhashable callables.
             if extra_types is None:
-                state = self._scan.setdefault("default", {})
+                if "default" not in self._scan:
+                    self._scan["default"] = _ScanPass(self._scan["live"])
+                state = self._scan["default"]
             else:
                 previous = self._scan.get("converters")
                 if (
                     previous is None
                     or previous.keys() != converters.keys()
-                    or any(previous[k] is not v for k, v in converters.items())
+                    or any(
+                        not _same_converter(previous[k], v)
+                        for k, v in converters.items()
+                    )
                 ):
                     self._scan["converters"] = converters
-                    self._scan["override"] = {}
+                    self._scan["override"] = _ScanPass(self._scan["live"])
                 state = self._scan["override"]
         return self._raw.evaluate_result(extra_types=converters, _state=state)

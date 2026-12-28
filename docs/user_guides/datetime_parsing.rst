@@ -133,7 +133,8 @@ Omitting the offset produces a naive time.
 When a date omits the year, parsing uses the current local year to resolve
 week numbers and day-of-year values. If a directive occurs more than once,
 its last occurrence supplies the value. Each ``%z`` offset must be valid,
-even when a later offset replaces it.
+even when a later offset replaces it. Locale formats such as ``%x`` supply
+their components in pattern order. In ``%Y %x``, the year from ``%x`` wins.
 
 Compact times such as ``930`` with ``%H%M`` follow Python's ``strptime``
 rules even with repeated directives. Searches for ``%c``, ``%x`` and ``%X``
@@ -142,6 +143,8 @@ cache distinguishes different ``LC_TIME`` settings.
 
 .. doctest::
 
+   >>> parse("{:%G%V%u %z %z}", "2024153 +0100 +0200")[0].isoformat()
+   '2024-04-10T00:00:00+02:00'
    >>> parse("{:%H:%M%z}", "12:30+0530")[0].isoformat()
    '12:30:00+05:30'
 

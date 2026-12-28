@@ -833,3 +833,216 @@ def test_cached_locale_pattern_tracks_lc_time():
         assert fp.parse(pattern, first)[0] == day
     finally:
         locale.setlocale(locale.LC_TIME, original)
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "pattern,text,expected",
+    [
+        ("{x:02d}1{x:02d}1", "1111212121", (4, 8)),
+        ("1{x:02d}1{x:02d}", "1112122122122", (4, 10)),
+        ("{x:02d}{x:02d}12", "11121222212", (5, 11)),
+    ],
+)
+def test_bounded_retries_check_every_crossing(api, reverse, pattern, text, expected):
+    assert [r.span for r in fp.findall(pattern, text)] == [expected]
+    items = deferred_items(api, pattern, text)
+    for extra in (None, {"d": int}, None):
+        results = [
+            m.evaluate_result(extra_types=extra)
+            for m in (reversed(items) if reverse else items)
+        ]
+        assert [r.span for r in results if r is not None] == [expected]
+
+
+@pytest.mark.parametrize("value", [2, 2.0, Decimal("2.0")])
+@pytest.mark.parametrize("spec", ["->10F", "1>10.1F", "0<8.0F"])
+@pytest.mark.parametrize("named", [False, True])
+def test_ambiguous_fill_rejected_for_every_numeric_operand(value, spec, named):
+    pattern = fp.BidirectionalPattern("{" + ("x" if named else "") + ":" + spec + "}")
+    args = {"x": value} if named else (value,)
+    assert pattern.validate(args)[0]
+    with pytest.raises(ValueError, match="ambiguous"):
+        pattern.format(args)
+
+
+@pytest.mark.parametrize("value", [2, -2.5, -0.0, 2.675, float("inf")])
+@pytest.mark.parametrize("spec", ["F", ">010.2F", "+.2F", "*<8.2F"])
+def test_float_and_integer_formatting_preserves_native_rounding(value, spec):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    rendered = pattern.format((value,))
+    assert rendered == format(value, spec)
+    assert pattern.parse(rendered) is not None
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_bound_method_override_reuses_progress(api, reverse):
+    class Converter:
+        __hash__ = None
+
+        def __init__(self):
+            self.calls = 0
+
+        def normalize(self, text):
+            self.calls += 1
+            return text.lower()
+
+    items = deferred_items(api, "{x:w}|{x:w}", "|".join(["a", "A"] * 500))
+    for obj in (Converter(), Converter()):
+        for item in reversed(items) if reverse else items:
+            assert item.evaluate_result(extra_types={"w": obj.normalize})["x"] == "a"
+        assert obj.calls == 1000
+
+
+def test_bound_method_progress_distinguishes_instance_and_function():
+    class Converter:
+        def __init__(self, lower):
+            self.lower = lower
+
+        def normalize(self, text):
+            return text.lower() if self.lower else text
+
+        def identity(self, text):
+            return text
+
+    a, b = Converter(True), Converter(False)
+    first, second = deferred_items("findall", "{x:w}|{x:w}", "a|A|A|a")
+    for method, expected in [
+        (a.normalize, (4, 7)),
+        (b.normalize, None),
+        (a.normalize, (4, 7)),
+        (a.identity, None),
+    ]:
+        result = second.evaluate_result(extra_types={"w": method})
+        assert (result.span if result else None) == expected
+    assert first.evaluate_result().span == (2, 5)
+
+
+def test_streaming_shifted_pairs_release_consumed_offsets():
+    import sys
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("tracemalloc measures CPython allocations")
+    import tracemalloc
+
+    items = fp.findall_iter("{x:w}|{x:w}", "b" + "|a" * 20000, evaluate_result=False)
+    first = next(items)
+    assert first.evaluate_result().span == (2, 5)
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        for item in items:
+            item.evaluate_result()
+        growth = tracemalloc.get_traced_memory()[0] - before
+        assert growth < 512 * 1024
+        assert first.evaluate_result().span == (2, 5)
+        assert item.evaluate_result().span == (39998, 40001)
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize(
+    "spec,left,right",
+    [
+        ("8d", "0003", "3"),
+        (">8F", "0003.0", "3.0"),
+        ("^8F", "0003.0", "  3.0 "),
+        ("*>8F", "0003.0", "*****3.0"),
+        ("*<8F", "0003.0***", "3.0*****"),
+        ("=8F", "0003.0", "+    3.0"),
+    ],
+)
+def test_padded_retries_preserve_earliest_suffix(api, spec, left, right):
+    field = "{x:" + spec + "}"
+    text = "雪12" + left + "|" + right
+    result = match(api, field + "|" + field, text)
+    assert result.span == (3, len(text))
+    assert result["x"] == 3
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("stamp", ["2024153", "2020537", "2025011"])
+def test_compact_iso_week_with_repeated_offsets(api, stamp):
+    text = stamp + " +0100 +0200"
+    result = match(api, "{:%G%V%u %z %z}", text)
+    assert result[0] == datetime.strptime(stamp + " +0200", "%G%V%u %z")
+    assert result[0].utcoffset() == timedelta(hours=2)
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "fmt", ["%Y %x", "%x %Y", "%I %p %X", "%X %I %p", "%Y %c", "%c %Y"]
+)
+def test_locale_components_respect_order_with_repeated_zone(api, fmt):
+    import locale
+    from datetime import timezone
+
+    original = locale.setlocale(locale.LC_TIME)
+    try:
+        locale.setlocale(locale.LC_TIME, "C")
+        earlier = datetime(2023, 2, 10, 21, 15, 16, tzinfo=timezone.utc)
+        later = datetime(2024, 4, 25, 4, 14, 25, tzinfo=timezone.utc)
+        first, second = (
+            fmt.rsplit(" ", 1) if fmt.startswith("%I") else fmt.split(" ", 1)
+        )
+        text = earlier.strftime(first) + " " + later.strftime(second)
+        actual = match(api, "{:" + fmt + " %z %z}", text + " +0100 +0200")[0]
+        assert actual.utcoffset() == timedelta(hours=2)
+        if "%X" in fmt:
+            assert actual.hour == later.hour
+        else:
+            assert actual.year == later.year
+    finally:
+        locale.setlocale(locale.LC_TIME, original)
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize("left", ["F", ">8F", "·^8F"])
+def test_mixed_decimal_padding_uses_each_capture_spec(api, left):
+    pattern = "{x:" + left + "}|{x:*>8F}"
+    text = "12003.0|*****3.0"
+    assert match(api, pattern, text).span == (2, len(text))
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize(
+    "kind,value,other", [("w", "abcdefghijkl", "ok"), ("F", "123456789012.0", "2.0")]
+)
+def test_long_separate_matches_do_not_run_each_others_converters(
+    api, kind, value, other
+):
+    calls = []
+
+    def record(text):
+        calls.append(text)
+        return text
+
+    field = "{x:" + kind + "}"
+    first, last = deferred_items(
+        api, field + "|" + field, f"{value}|{value};{other}|{other}", {kind: record}
+    )
+    assert last.evaluate_result()["x"].strip() == other
+    assert [c.strip() for c in calls] == [other, other]
+    assert first.evaluate_result()["x"] == value
+
+
+def test_builtin_bound_method_keeps_converter_progress():
+    class Counter:
+        calls = 0
+
+        def __eq__(self, other):
+            self.calls += 1
+            return False
+
+    counter = Counter()
+    values = [counter]
+    items = deferred_items("findall_iter", "{x:w}|{x:w}", "|".join(["a"] * 100))
+    for item in items:
+        assert item.evaluate_result(extra_types={"w": values.count})["x"] == 0
+    assert counter.calls == 100

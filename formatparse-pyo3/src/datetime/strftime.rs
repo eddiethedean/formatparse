@@ -52,7 +52,7 @@ fn unique_directives(
     // literals the same way as strptime when splitting accepted input.
     let mut pattern = String::from("(?i)^");
     // Greedy digit counts alone would split 930 as hour 93, minute 0.
-    let patterns = directive_patterns(format_str, "cxXHIMSmdjUW")?;
+    let patterns = directive_patterns(format_str, "cxXHIMSmdjUWGVu")?;
     let mut directives = Vec::new();
     let mut chars = format_str.chars();
     while let Some(ch) = chars.next() {
@@ -79,30 +79,31 @@ fn unique_directives(
     let captures = regex.captures(value).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err("Invalid repeated datetime format")
     })?;
-    // Locale composites expand into ordinary directives. Parse each one
-    // separately, giving explicitly supplied components precedence.
+    // Expand locale composites at their original position. Walking
+    // backwards keeps the last value of each component and preserves the
+    // relative order of alternative spellings such as %I %p and %H.
     let mut seen = std::collections::HashSet::new();
     let mut formats = Vec::new();
     let mut values = Vec::new();
     for (i, &code) in directives.iter().enumerate().rev() {
-        if !matches!(code, 'x' | 'X' | 'c') && seen.insert(code) {
-            formats.push(format!("%{code}"));
-            values.push(captures[i + 1].to_owned());
-        } else if code == 'z' {
-            // The final offset is validated by the combined strptime call.
-            // Validate every superseded one with the same offset grammar.
-            datetime.call_method1("strptime", (&captures[i + 1], "%z"))?;
-        }
-    }
-    for (i, &code) in directives.iter().enumerate().rev() {
+        let text = &captures[i + 1];
         let components = match code {
             'x' => "Ymd",
             'X' => "HMS",
             'c' => "YmdHMS",
-            _ => continue,
+            _ => {
+                if seen.insert(code) {
+                    formats.push(format!("%{code}"));
+                    values.push(text.to_owned());
+                } else if code == 'z' {
+                    // Validate discarded offsets as well as the final one.
+                    datetime.call_method1("strptime", (text, "%z"))?;
+                }
+                continue;
+            }
         };
-        let dt = datetime.call_method1("strptime", (&captures[i + 1], format!("%{code}")))?;
-        for part in components.chars() {
+        let dt = datetime.call_method1("strptime", (text, format!("%{code}")))?;
+        for part in components.chars().rev() {
             if seen.insert(part) {
                 let fmt = format!("%{part}");
                 values.push(dt.call_method1("strftime", (&fmt,))?.extract()?);
