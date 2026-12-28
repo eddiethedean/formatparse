@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 mod datetime;
 mod error;
+mod field_spans;
 mod match_rs;
 mod parser;
 mod pattern_cache;

@@ -72,6 +72,7 @@ Match spans
 - **span** — ``(start, end)`` of the full match
 - **spans** — per-field spans keyed by name or index
 - **field_spans** — named fields only
+- **spans_for(name)** — every occurrence of a named field in input order
 - **path_spans** — :ref:`capture paths <capture-paths>` including nested fields
 
 See :doc:`../api/native_reference`.

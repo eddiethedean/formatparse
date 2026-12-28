@@ -18,6 +18,9 @@ ParseResult
 - **spans** — ``dict[Hashable, tuple[int, int]]``: per-field spans keyed by name or
   positional index.
 - **field_spans** — ``dict[str, tuple[int, int]]``: spans for named fields only.
+- **spans_for(name)** — ``list[tuple[int, int]]`` of half-open character spans for
+  every capture of the original field name, in input order. Missing or omitted
+  fields return an empty list. Each call returns a fresh list from saved offsets.
 - **path_spans** — ``dict[tuple[str | int, ...], tuple[int, int]]`` maps
   :ref:`capture paths <capture-paths>` to half-open character spans in the
   input of this result.
@@ -27,6 +30,24 @@ ParseResult
   positional field, and out-of-range indices raise ``IndexError``.
 - **\_\_contains\_\_** — test whether a field name or positional index is valid,
   including negative indices.
+
+For example, the same integer can have different spellings in the input:
+
+.. doctest::
+
+   >>> import formatparse
+   >>> text = "雪[042|42|0042]"
+   >>> result = formatparse.search("[{x:d}|{x:d}|{x:d}]", text)
+   >>> result.named
+   {'x': 42}
+   >>> result.spans_for("x")
+   [(2, 5), (6, 8), (9, 13)]
+   >>> [text[start:end] for start, end in result.spans_for("x")]
+   ['042', '42', '0042']
+
+``field_spans`` still reports one span per name. For a date assembled from
+several directives, that span covers the whole date and ``spans_for`` returns
+the individual fragments.
 
 FormatParser
 ------------

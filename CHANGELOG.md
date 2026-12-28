@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
 - ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
 
+### Added
+
+- `ParseResult.spans_for(name)` returns all character spans of a repeated named field in capture order (#242).
+
 ## [0.9.0] - 2026-12-28
 
 ### Changed
