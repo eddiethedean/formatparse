@@ -114,23 +114,6 @@ impl Match {
 }
 
 impl Match {
-    pub(crate) fn omit_empty_optional(
-        &mut self,
-        pattern: &str,
-        names: &std::collections::HashSet<String>,
-    ) {
-        self.pattern = pattern.to_owned();
-        for (i, name) in self.field_names.iter().enumerate() {
-            let Some(name) = name else { continue };
-            if names.contains(name) && self.field_spans.get(name).is_some_and(|(a, b)| a == b) {
-                self.field_spans.remove(name);
-                if let Some(normalized) = &self.normalized_names[i] {
-                    self.named_captures.remove(normalized);
-                }
-            }
-        }
-    }
-
     pub fn new(init: MatchInit) -> Self {
         Self {
             pattern: init.pattern,

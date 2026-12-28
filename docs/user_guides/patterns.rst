@@ -27,6 +27,8 @@ Positional fields use empty braces:
    >>> result.fixed
    ('Hello', 'World')
 
+.. _optional-named-fields:
+
 Optional named fields
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -53,13 +55,25 @@ before it in the original pattern. The literal suffix always stays.
 
 Among equally long alternatives, prefer fewer blank required captures, then
 earlier optional fields. For example, ``{title?}, {name}, {suffix?}`` assigns
-``Ada`` to ``name`` in ``Ada, `` and to ``title`` in ``Ada, Lovelace``.
+``Ada`` to ``name`` in ``"Ada, "`` and to ``title`` in ``Ada, Lovelace``.
 
 Each optional name must be unique and cannot also be required. Only plain
 named strings use this syntax. Required neighbors may have types. In 0.8.9
 ``{city?}`` behaved like ``{city}``. Use ``{city}`` to keep that behavior.
 Literal question marks, escaped braces, format specs such as ``{city:?}``,
 and the complete-layout behavior of ``search`` and ``findall`` are unchanged.
+
+Layout ranking uses the captured text before conversion, so a blank required
+field has the same effect with immediate and deferred evaluation. A converter
+on a lower-ranked layout does not run when a better match succeeds. Empty
+optional fields are skipped before building the result, so parsing
+``/123`` with ``{person?}/{person[id]:d}`` preserves ``person[id]``.
+
+Optional layouts apply at the top level. A :doc:`nested or composed parser
+<nesting_and_composition>` embeds the child's complete layout in the parent
+regex. For example, ``{person:{name}, {city?}}`` matches ``"Ada, "`` but requires
+the comma and space. To accept ``Ada`` as well, capture the entire person
+as text and call ``person.parse`` on that text separately.
 
 A mismatch returns ``None``. Conversion errors propagate. If deciding the
 result would require more than 64 layouts for one input (including the full

@@ -41,9 +41,17 @@ pub struct CapturedMatchContext<'a> {
     pub evaluate_result: bool,
 }
 
-/// Inputs to [`match_with_regex`] beyond the compiled `Regex`.
+/// Captures borrow the input, so even ambiguous alternatives need no Python
+/// objects or copies of field values until we select a layout.
+pub(crate) enum LayoutMatch<'t> {
+    Regex(fancy_regex::Captures<'t, str>),
+    EmptyDefaultStrings,
+}
+
+/// Inputs to [`match_layout`] beyond the raw captures.
 pub struct RegexMatchContext<'a> {
     pub capture_remainder: bool,
+    pub optional: Option<&'a super::optional::OptionalFields>,
     pub string: &'a str,
     pub pattern: &'a str,
     pub field_specs: &'a [FieldSpec],
@@ -56,7 +64,7 @@ pub struct RegexMatchContext<'a> {
     pub evaluate_result: bool,
 }
 
-mod capture;
+pub(super) mod capture;
 mod custom_type;
 mod nested_dict;
 mod py_match;
@@ -64,5 +72,5 @@ mod raw;
 
 pub use custom_type::validate_custom_type_pattern;
 pub use nested_dict::insert_nested_dict;
-pub use py_match::{match_empty_default_string_parse, match_with_captures, match_with_regex};
+pub use py_match::{match_layout, match_with_captures};
 pub use raw::match_with_captures_raw;

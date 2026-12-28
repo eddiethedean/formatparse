@@ -1,4 +1,4 @@
-use crate::parser::matching::FieldCaptureSlices;
+use crate::parser::matching::{match_layout, FieldCaptureSlices, LayoutMatch, RegexMatchContext};
 use crate::pattern_cache::{extract_extra_types_identity, ExtraTypeIdentity};
 use crate::result::ParseResult;
 use fancy_regex::Regex;
@@ -291,10 +291,9 @@ impl FormatParser {
         };
 
         Python::attach(|py| {
-            if search_regex
+            if let Some(captures) = search_regex
                 .captures(string)
                 .map_err(crate::error::fancy_regex_match_error)?
-                .is_some()
             {
                 let extra_types_ref = if let Some(ref et) = extra_types {
                     et
@@ -302,9 +301,10 @@ impl FormatParser {
                     &HashMap::new()
                 };
                 let f = &self.fields;
-                return crate::parser::matching::match_with_regex(
-                    search_regex,
-                    &crate::parser::matching::RegexMatchContext {
+                return match_layout(
+                    LayoutMatch::Regex(captures),
+                    &RegexMatchContext {
+                        optional: None,
                         string,
                         capture_remainder: false,
                         pattern: &self.pattern,
@@ -330,61 +330,71 @@ impl FormatParser {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if let Some(optional) = &self.optional {
-            return optional.parse(self, string, case_sensitive, extra_types, evaluate_result);
+        if let Some(matched) = self.capture_layout(string, case_sensitive)? {
+            if let Some(result) =
+                self.evaluate_layout(self, string, matched, extra_types, evaluate_result)?
+            {
+                return Ok(Some(result));
+            }
         }
-        self.parse_layout(string, case_sensitive, extra_types, evaluate_result)
+        if let Some(optional) = &self.optional {
+            return optional.parse_shorter(
+                self,
+                string,
+                case_sensitive,
+                extra_types,
+                evaluate_result,
+            );
+        }
+        Ok(None)
     }
 
-    pub(crate) fn parse_layout(
+    pub(super) fn capture_layout<'t>(
         &self,
-        string: &str,
+        string: &'t str,
         case_sensitive: bool,
+    ) -> PyResult<Option<LayoutMatch<'t>>> {
+        if string.is_empty()
+            && self.allows_empty_default_string_match
+            && self.fields.field_count > 0
+        {
+            return Ok(Some(LayoutMatch::EmptyDefaultStrings));
+        }
+        let regex = if case_sensitive {
+            &self.regex
+        } else {
+            self.regex_case_insensitive.as_ref().unwrap_or(&self.regex)
+        };
+        Ok(regex
+            .captures(string)
+            .map_err(crate::error::fancy_regex_match_error)?
+            .map(LayoutMatch::Regex))
+    }
+
+    pub(super) fn evaluate_layout(
+        &self,
+        original: &FormatParser,
+        string: &str,
+        matched: LayoutMatch<'_>,
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         Python::attach(|py| {
-            let empty = HashMap::<String, Py<PyAny>>::new();
-            let extra_types_ref = extra_types.unwrap_or(&empty);
-
-            // Use existing regex (custom type handling is done in convert_value)
-            let regex = if case_sensitive {
-                &self.regex
-            } else {
-                self.regex_case_insensitive.as_ref().unwrap_or(&self.regex)
-            };
-
             let f = &self.fields;
-            if string.is_empty()
-                && self.allows_empty_default_string_match
-                && !f.field_specs.is_empty()
-            {
-                if let Some(obj) = crate::parser::matching::match_empty_default_string_parse(
-                    &self.pattern,
-                    &f.field_specs,
-                    &f.field_names,
-                    &f.normalized_names,
-                    py,
-                    extra_types_ref,
-                    evaluate_result,
-                )? {
-                    return Ok(Some(obj));
-                }
-            }
-
-            crate::parser::matching::match_with_regex(
-                regex,
-                &crate::parser::matching::RegexMatchContext {
+            match_layout(
+                matched,
+                &RegexMatchContext {
                     string,
                     capture_remainder: self.capture_remainder,
-                    pattern: &self.pattern,
+                    pattern: &original.pattern,
+                    optional: original.optional.as_deref(),
                     field_specs: &f.field_specs,
                     field_names: &f.field_names,
                     normalized_names: &f.normalized_names,
                     custom_type_groups: &f.custom_type_groups,
                     nested_parsers: &f.nested_parsers,
                     py,
-                    custom_converters: extra_types_ref,
+                    custom_converters: extra_types.unwrap_or(&HashMap::new()),
                     evaluate_result,
                 },
             )

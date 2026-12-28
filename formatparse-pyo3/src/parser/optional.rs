@@ -1,9 +1,8 @@
 //! Whole-string optional layouts. Only compile shorter patterns on demand, through
 //! the same bounded cache and compiler as explicit alternatives.
+use super::matching::{capture::extract_capture, LayoutMatch};
 use super::FormatParser;
-use crate::match_rs::Match;
 use crate::pattern_cache::get_or_create_normalized_parser;
-use crate::result::ParseResult;
 use formatparse_core::parser::pattern::parse_field;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -141,33 +140,44 @@ impl OptionalFields {
         Ok(parser)
     }
 
-    // Count blank required captures before pruning only empty optional captures.
-    fn finish(&self, obj: &Bound<'_, PyAny>, pattern: &str) -> PyResult<usize> {
-        let blank_required = |spans: &HashMap<String, (usize, usize)>| {
-            spans
-                .iter()
-                .filter(|(key, (a, b))| a == b && !self.names.contains(*key))
-                .count()
-        };
-        if let Ok(result) = obj.cast::<ParseResult>() {
-            let mut result = result.borrow_mut();
-            let blanks = blank_required(&result.field_spans);
-            for name in &self.names {
-                if result.field_spans.get(name).is_some_and(|(a, b)| a == b) {
-                    result.named.remove(name);
-                    result.field_spans.remove(name);
-                }
-            }
-            Ok(blanks)
-        } else {
-            let mut raw = obj.cast::<Match>()?.borrow_mut();
-            let blanks = blank_required(&raw.field_spans);
-            raw.omit_empty_optional(pattern, &self.names);
-            Ok(blanks)
-        }
+    pub(super) fn contains(&self, name: &Option<String>) -> bool {
+        name.as_ref().is_some_and(|n| self.names.contains(n))
     }
 
-    pub fn parse(
+    // Score raw captures before invoking converters. Python result spans can
+    // omit dictionary paths or merge several fields into a single key.
+    fn blank_required(
+        &self,
+        parser: &FormatParser,
+        matched: &LayoutMatch<'_>,
+        input_len: usize,
+    ) -> usize {
+        let fields = &parser.fields;
+        let mut blanks = 0;
+        let mut offset = 0;
+        for (i, spec) in fields.field_specs.iter().enumerate() {
+            if !self.contains(&fields.field_names[i]) {
+                let empty = match matched {
+                    LayoutMatch::EmptyDefaultStrings => true,
+                    LayoutMatch::Regex(captures) => {
+                        extract_capture(captures, i, &fields.normalized_names, spec, i + 1, offset)
+                            .is_some_and(|cap| {
+                                if parser.capture_remainder && i + 1 == fields.field_count {
+                                    cap.start() == input_len
+                                } else {
+                                    cap.start() == cap.end()
+                                }
+                            })
+                    }
+                };
+                blanks += usize::from(empty);
+            }
+            offset += fields.custom_type_groups[i] + usize::from(spec.has_alignment_capture());
+        }
+        blanks
+    }
+
+    pub fn parse_shorter(
         &self,
         parser: &FormatParser,
         string: &str,
@@ -176,16 +186,11 @@ impl OptionalFields {
         evaluate: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         Python::attach(|py| {
-            if let Some(obj) = parser.parse_layout(string, case_sensitive, extra_types, evaluate)? {
-                self.finish(obj.bind(py), &parser.pattern)?;
-                return Ok(Some(obj));
-            }
             let mut attempts = 1;
             let n = self.names.len();
             for count in (0..n).rev() {
                 let mut keep: Vec<_> = (0..count).collect();
-                let mut best = None;
-                let mut fewest_blanks = usize::MAX;
+                let mut pending = Vec::new();
                 loop {
                     if attempts == MAX_LAYOUTS {
                         return Err(OptionalFieldLimitError::new_err(format!(
@@ -195,18 +200,20 @@ impl OptionalFields {
                     attempts += 1;
                     let candidate =
                         self.candidate(py, attempts - 2, &parser.pattern, &keep, extra_types)?;
-                    if let Some(obj) =
-                        candidate.parse_layout(string, case_sensitive, extra_types, evaluate)?
-                    {
-                        let blanks = self.finish(obj.bind(py), &parser.pattern)?;
-                        // A trailing delimiter can otherwise assign "Ada" to title
-                        // and leave name empty. Preserve the first tie at each score.
+                    if let Some(matched) = candidate.capture_layout(string, case_sensitive)? {
+                        let blanks = self.blank_required(&candidate, &matched, string.len());
                         if blanks == 0 || count == 0 {
-                            return Ok(Some(obj));
-                        }
-                        if blanks < fewest_blanks {
-                            best = Some(obj);
-                            fewest_blanks = blanks;
+                            if let Some(obj) = candidate.evaluate_layout(
+                                parser,
+                                string,
+                                matched,
+                                extra_types,
+                                evaluate,
+                            )? {
+                                return Ok(Some(obj));
+                            }
+                        } else {
+                            pending.push((blanks, candidate, matched));
                         }
                     }
                     // Next lexicographic combination, without enumerating a powerset.
@@ -218,8 +225,15 @@ impl OptionalFields {
                         keep[j] = keep[j - 1] + 1;
                     }
                 }
-                if best.is_some() {
-                    return Ok(best);
+                // Keep earlier fields first on ties. A repeated-name mismatch
+                // can rule out the best candidate, while conversion errors propagate.
+                pending.sort_by_key(|(blanks, _, _)| *blanks);
+                for (_, candidate, matched) in pending {
+                    if let Some(obj) =
+                        candidate.evaluate_layout(parser, string, matched, extra_types, evaluate)?
+                    {
+                        return Ok(Some(obj));
+                    }
                 }
             }
             Ok(None)

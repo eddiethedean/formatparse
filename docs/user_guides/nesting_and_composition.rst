@@ -1,6 +1,12 @@
 Nesting and composition
 =======================
 
+Both nested patterns and ``composed_type`` embed the complete child layout.
+If the child uses :ref:`optional named fields <optional-named-fields>`, the
+parent still requires the separators around those fields. An empty optional
+capture is omitted when evaluating the child. To allow shorter child layouts,
+parse the captured text separately with the child parser.
+
 Nested field patterns
 ---------------------
 

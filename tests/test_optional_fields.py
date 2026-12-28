@@ -103,3 +103,86 @@ def test_generated_layouts():
                     named = {k: v for k, v in expected.named.items() if v != ""}
                     assert actual.named == named
                     assert actual.spans == {k: expected.spans[k] for k in named}
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_only_winning_layout_runs_converters(deferred):
+    calls = []
+
+    @fp.with_pattern("[A-Za-z]*")
+    def name(value):
+        calls.append(value)
+        if not value:
+            raise ValueError("discarded blank capture")
+        return value.upper()
+
+    types = {"Name": name}
+    parser = fp.compile("{title?}, {name:Name}, {suffix?}", types)
+    result = parser.parse("Ada, ", evaluate_result=not deferred)
+    if deferred:
+        assert calls == []
+        result = result.evaluate_result(extra_types=types)
+    assert result.named == {"name": "ADA"}
+    assert calls == ["Ada"]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    ("pattern", "text"),
+    [
+        ("{person?}/{person[id]:d}", "/123"),
+        ("{person[id]:d}/{person?}", "123/"),
+        ("{person?}/{person[id]:d}/{suffix?}", "/123"),
+    ],
+)
+def test_blank_optional_preserves_required_dictionary(pattern, text, deferred):
+    result = fp.parse(pattern, text, evaluate_result=not deferred)
+    if deferred:
+        result = result.evaluate_result()
+    assert result.named == {"person": {"id": 123}}
+    assert "person" not in result.spans
+
+
+def test_required_dictionary_capture_ranks_the_same_in_both_modes():
+    parser = fp.compile("{title?}, {person[name]}, {suffix?}")
+    for text in ("Ada, ", "Zoë, ", "Dr, Ada", "Dr, , Jr"):
+        eager = parser.parse(text)
+        deferred = parser.parse(text, evaluate_result=False).evaluate_result()
+        assert eager.named == deferred.named
+        assert eager.spans == deferred.spans
+    assert parser.parse("Ada, ").named == {"person": {"name": "Ada"}}
+    assert parser.parse("Dr, , Jr").named["person"] == {"name": ""}
+
+
+def test_embedded_parsers_use_the_complete_child_layout():
+    child = fp.compile("{name}, {city?}")
+    assert child.parse("Ada").named == {"name": "Ada"}
+    for parent in (
+        fp.compile("{person:{name}, {city?}}"),
+        fp.compile("{person:Person}", {"Person": fp.composed_type(child)}),
+    ):
+        assert parent.parse("Ada") is None
+        assert parent.parse("Ada, ").named["person"].named == {"name": "Ada"}
+        assert parent.parse("Ada, London").named["person"].named["city"] == "London"
+
+
+def test_blank_required_tie_converts_only_the_earlier_layout():
+    calls = []
+
+    @fp.with_pattern("[A-Za-z]*")
+    def record(value):
+        calls.append(value)
+        return value
+
+    parser = fp.compile("{title?}, {name:Record}, {suffix?}", {"Record": record})
+    assert parser.parse(", ").named == {"name": ""}
+    assert calls == [""]
+
+
+def test_empty_default_strings_skip_optional_before_dict_insertion():
+    parser = fp.compile("{person?}{person[name]}{}")
+    eager = parser.parse("")
+    deferred = parser.parse("", evaluate_result=False).evaluate_result()
+    assert eager.named == deferred.named == {"person": {"name": ""}}
+    assert eager.fixed == deferred.fixed == ("",)
+    assert eager.spans == deferred.spans == {"person[name]": (0, 0), 0: (0, 0)}
