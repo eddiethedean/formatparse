@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import (
     Any,
     Callable,
@@ -26,6 +27,29 @@ class ConverterProtocol(Protocol):
 
 
 ExtraTypes = Dict[str, ConverterProtocol]
+
+
+@dataclass(frozen=True)
+class BatchConversionError:
+    """The first failed conversion in a row of :func:`parse_batch`.
+
+    ``index`` is the zero-based input index and ``cause`` is the original
+    exception. ``path`` contains the capture keys from outermost to innermost,
+    as in :attr:`ParseResult.path_spans`. ``specifier`` identifies the type or
+    strftime format. ``span`` is the half-open character range in the input
+    row, or ``None`` for a datetime assembled from multiple captures.
+    """
+
+    index: int
+    cause: Exception
+    path: tuple[str | int, ...]
+    specifier: str
+    span: tuple[int, int] | None
+
+    @property
+    def field(self) -> str | int:
+        """Return the innermost field name or positional index."""
+        return self.path[-1]
 
 
 class FieldConstraint(TypedDict, total=False):

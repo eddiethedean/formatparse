@@ -11,6 +11,23 @@ use std::sync::Arc;
 
 pub(crate) type ChildCaptures = HashMap<String, Py<ParseResult>>;
 
+/// Extend a Python capture path using the key convention shared by FieldSpans
+/// and batch conversion failures.
+pub(crate) fn append_capture_path(
+    py: Python<'_>,
+    path: &mut Vec<Py<PyAny>>,
+    key: &str,
+) -> PyResult<()> {
+    if let Ok(index) = key.parse::<usize>() {
+        path.push(index.into_py_any(py)?);
+    } else {
+        for segment in crate::parser::parse_field_path(key) {
+            path.push(segment.into_py_any(py)?);
+        }
+    }
+    Ok(())
+}
+
 fn positional_index(key: &Bound<'_, PyAny>) -> PyResult<Option<isize>> {
     if key.is_exact_instance_of::<PyString>() {
         return Ok(None);
@@ -220,13 +237,7 @@ impl ParseResult {
         spans.sort_unstable_by_key(|&(key, (start, end))| (end, start, key));
         for (key, (start, end)) in spans {
             let depth = path.len();
-            if let Ok(index) = key.parse::<usize>() {
-                path.push(index.into_py_any(py)?);
-            } else {
-                for segment in crate::parser::parse_field_path(key) {
-                    path.push(segment.into_py_any(py)?);
-                }
-            }
+            append_capture_path(py, path, key)?;
             output.set_item(
                 PyTuple::new(py, path.iter())?,
                 (offset + start, offset + end),

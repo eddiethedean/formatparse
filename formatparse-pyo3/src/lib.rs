@@ -8,6 +8,7 @@ use pyo3::types::{PyDict, PyList};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
+mod batch;
 mod datetime;
 mod error;
 mod field_spans;
@@ -92,14 +93,20 @@ fn parse(
 /// `extra_types`, `case_sensitive`, and `evaluate_result`). Non-matches
 /// become Python `None` at that index in the returned list.
 #[pyfunction]
-#[pyo3(signature = (pattern, strings, extra_types=None, case_sensitive=false, evaluate_result=true))]
+#[pyo3(signature = (pattern, strings, extra_types=None, case_sensitive=false, evaluate_result=true, *, collect_errors=false))]
 fn parse_batch(
     pattern: &str,
     strings: Vec<String>,
     extra_types: Option<HashMap<String, Py<PyAny>>>,
     case_sensitive: bool,
     evaluate_result: bool,
+    collect_errors: bool,
 ) -> PyResult<Py<PyAny>> {
+    if collect_errors && !evaluate_result {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "collect_errors requires evaluate_result=True",
+        ));
+    }
     for s in &strings {
         formatparse_core::validate_input_length(s)
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
@@ -125,7 +132,7 @@ fn parse_batch(
                 if e.is_instance_of::<PyNotImplementedError>(py) {
                     return Err(e);
                 }
-                if e.is_instance_of::<crate::error::PatternParseMismatch>(py) {
+                if !collect_errors && e.is_instance_of::<crate::error::PatternParseMismatch>(py) {
                     let none_obj = py.None().into_py_any(py)?;
                     let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
                     for _ in 0..strings.len() {
@@ -141,19 +148,20 @@ fn parse_batch(
 
     Python::attach(|py| -> PyResult<Py<PyAny>> {
         let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
-        let evaluation = match_rs::Evaluation::new(evaluate_result, extra_types.as_ref())?;
-        for s in &strings {
-            match parser.parse_with_evaluation(
-                s,
-                case_sensitive,
-                extra_types.as_ref(),
-                &evaluation,
-            )? {
-                Some(obj) => {
+        let evaluation = if collect_errors {
+            match_rs::Evaluation::Collect(Default::default())
+        } else {
+            match_rs::Evaluation::new(evaluate_result, extra_types.as_ref())?
+        };
+        for (index, s) in strings.iter().enumerate() {
+            match parser.parse_with_evaluation(s, case_sensitive, extra_types.as_ref(), &evaluation)
+            {
+                Ok(Some(obj)) => {
                     crate::result::normalize_python_result_spans(obj.bind(py), s)?;
                     out.push(obj);
                 }
-                None => out.push(py.None().into_py_any(py)?),
+                Ok(None) => out.push(py.None()),
+                Err(err) => out.push(evaluation.batch_error(py, index, s, err)?),
             }
         }
         evaluation.result_list(py, out)

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub(crate) enum Evaluation {
     Eager,
+    Collect(std::cell::Cell<Option<Box<crate::batch::ConversionContext>>>),
     Deferred(Option<Py<PyDict>>),
 }
 
@@ -121,14 +122,14 @@ impl Match {
         _state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let converters = &extra_types.unwrap_or_default();
+        let ctx = crate::parser::matching::CapturedMatchContext {
+            pattern: &self.pattern,
+            fields: &self.fields,
+            py,
+            custom_converters: converters,
+            evaluation: &Evaluation::Eager,
+        };
         if let Some(scan) = &self.deferred_scan {
-            let ctx = crate::parser::matching::CapturedMatchContext {
-                pattern: &self.pattern,
-                fields: &self.fields,
-                py,
-                custom_converters: converters,
-                evaluation: &Evaluation::Eager,
-            };
             return scan.evaluate(&ctx, self.span.0, _state);
         }
         if let Some(deferred) = &self.deferred_layouts {
@@ -161,14 +162,7 @@ impl Match {
                     Some(leader) => self
                         .fields
                         .merged_datetime(py, leader, |j| self.captures[j].as_deref())?,
-                    None => self.fields.convert_capture(
-                        py,
-                        i,
-                        fixed.len(),
-                        value_str,
-                        converters,
-                        &mut children,
-                    )?,
+                    None => ctx.convert_capture(i, fixed.len(), value_str, 0, &mut children)?,
                 };
                 let Some(converted) = converted else {
                     return Ok(py.None());

@@ -10,7 +10,32 @@ import pickle
 
 import pytest
 
-from formatparse import BidirectionalPattern, compile, findall, parse, search
+from formatparse import (
+    BatchConversionError,
+    BidirectionalPattern,
+    compile,
+    findall,
+    parse,
+    parse_batch,
+    search,
+)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("collect_errors", [False, True])
+def test_parse_batch_success(benchmark, collect_errors):
+    rows = [str(i) for i in range(1000)]
+    results = benchmark(parse_batch, "{id:d}", rows, collect_errors=collect_errors)
+    assert results[-1]["id"] == 999
+
+
+@pytest.mark.benchmark
+def test_parse_batch_mixed(benchmark):
+    rows = ["2024-01-01", "oops", "2024-02-31", "2024-01-03"] * 250
+    results = benchmark(parse_batch, "{day:ti}", rows, collect_errors=True)
+    assert isinstance(results[-2], BatchConversionError)
+    assert results[-2].index == 998
+    assert results[-1]["day"].day == 3
 
 
 @pytest.mark.benchmark

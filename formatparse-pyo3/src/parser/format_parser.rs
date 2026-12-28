@@ -394,6 +394,7 @@ impl FormatParser {
         py: Python<'_>,
         slice: &str,
         custom_converters: &HashMap<String, Py<PyAny>>,
+        evaluation: &Evaluation,
     ) -> PyResult<Option<Py<ParseResult>>> {
         let mut merged = HashMap::new();
         if let Some(ref stored) = self.stored_extra_types {
@@ -404,7 +405,7 @@ impl FormatParser {
         for (k, v) in custom_converters {
             merged.insert(k.clone(), v.clone_ref(py));
         }
-        let opt = self.parse_internal(slice, true, Some(&merged), true)?;
+        let opt = self.parse_with_evaluation(slice, true, Some(&merged), evaluation)?;
         let Some(obj) = opt else {
             return Ok(None);
         };

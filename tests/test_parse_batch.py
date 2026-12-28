@@ -2,6 +2,7 @@
 
 import pytest
 
+import formatparse as fp
 from formatparse import parse, parse_batch, with_pattern
 
 
@@ -94,3 +95,120 @@ def test_parse_batch_smoke_many():
     assert len(out) == n
     for i, r in enumerate(out):
         assert r is not None and r.fixed[0] == i
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        ["2024-01-01", "oops", "2024-02-31", "2024-01-03"],
+        ["2024-02-31", "2024-13-01", "2024-02-31", "2024-01-03", "2024-01-03"],
+    ],
+)
+def test_collect_errors_matches_compiled_loop(rows):
+    parser = fp.compile("{day:ti}")
+    outcomes = parse_batch("{day:ti}", rows, collect_errors=True)
+    assert len(outcomes) == len(rows)
+    for index, (row, outcome) in enumerate(zip(rows, outcomes)):
+        try:
+            expected = parser.parse(row)
+        except ValueError as exc:
+            assert isinstance(outcome, fp.BatchConversionError)
+            assert outcome.index == index
+            assert type(outcome.cause) is type(exc)
+            assert outcome.cause.args == exc.args
+            assert outcome.field == "day"
+            assert outcome.specifier == "ti"
+            assert outcome.span == (0, 10)
+        else:
+            _assert_parse_result_equal(outcome, expected)
+
+
+def test_collect_errors_does_not_retry_or_skip_converters():
+    calls = []
+    failure = LookupError("invalid code")
+
+    @with_pattern(r"\d+")
+    def code(value):
+        calls.append(value)
+        if value == "0":
+            raise failure
+        return int(value)
+
+    pattern = "{prefix?}/{first:Code}/{second:Code}"
+    converters = {"Code": code}
+    rows = ["x/1/0", "no match", "0/2", "x/1/0", "3/4"]
+    with pytest.raises(LookupError) as raised:
+        parse_batch(pattern, rows, converters)
+    assert raised.value is failure
+    assert calls == ["1", "0"]
+
+    calls.clear()
+    results = parse_batch(pattern, rows, converters, collect_errors=True)
+    assert calls == ["1", "0", "0", "1", "0", "3", "4"]
+    assert [i for i, item in enumerate(results) if item is None] == [1]
+    for index, field in [(0, "second"), (2, "first"), (3, "second")]:
+        error = results[index]
+        assert isinstance(error, fp.BatchConversionError)
+        assert (error.index, error.field, error.specifier) == (index, field, "Code")
+        assert error.cause is failure
+    assert results[4].named == {"first": 3, "second": 4}
+
+
+@pytest.mark.parametrize(
+    "pattern, row, path, specifier, span",
+    [
+        ("{} {:d} {:d}", "🚀 1 " + "9" * 30, (2,), "d", (4, 34)),
+        (
+            "🚀 {outer:{name} {day:ti}}",
+            "🚀 é 2024-02-31",
+            ("outer", "day"),
+            "ti",
+            (4, 14),
+        ),
+        ("{a[b]:ti}", "2024-02-31", ("a", "b"), "ti", (0, 10)),
+        ("{dt:%Y} {dt:%m-%d}", "2024 02-31", ("dt",), "%Y %m-%d", None),
+    ],
+)
+def test_collect_errors_capture_context(pattern, row, path, specifier, span):
+    (error,) = parse_batch(pattern, [row], collect_errors=True)
+    assert isinstance(error, fp.BatchConversionError)
+    assert error.path == path
+    assert error.field == path[-1]
+    assert error.specifier == specifier
+    assert error.span == span
+
+
+def test_collect_errors_batch_failures():
+    with pytest.raises(fp.PatternParseMismatch):
+        parse_batch("{unclosed", [], collect_errors=True)
+    with pytest.raises(ValueError, match="null byte"):
+        parse_batch("{day:ti}", ["2024-02-31", "bad\x00"], collect_errors=True)
+    with pytest.raises(ValueError, match="evaluate_result"):
+        parse_batch("{}", ["x"], evaluate_result=False, collect_errors=True)
+    pattern = "|".join(["{id:d}"] + [f"{{v{i}?}}" for i in range(7)])
+    with pytest.raises(fp.OptionalFieldLimitError):
+        parse_batch(pattern, ["1|a"], collect_errors=True)
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, MemoryError, RecursionError])
+def test_collect_errors_propagates_interrupts_and_resource_errors(exc):
+    @with_pattern(".")
+    def fail(value):
+        raise exc
+
+    with pytest.raises(exc):
+        parse_batch("{:Fail}", ["x"], {"Fail": fail}, collect_errors=True)
+
+
+def test_collect_errors_propagates_comparison_failures():
+    class Broken:
+        def __eq__(self, other):
+            raise ValueError("comparison failed")
+
+    @with_pattern(".")
+    def convert(value):
+        return Broken()
+
+    with pytest.raises(ValueError, match="comparison failed"):
+        parse_batch("{x:V}/{x:V}", ["x/y"], {"V": convert}, collect_errors=True)

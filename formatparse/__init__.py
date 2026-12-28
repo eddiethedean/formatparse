@@ -109,6 +109,7 @@ from .exceptions import (
 )
 from .tz import FixedTzOffset
 from .types import (
+    BatchConversionError,
     ConverterProtocol,
     ExtraTypes,
     FieldConstraint,
@@ -137,6 +138,7 @@ __all__ = [
     "parse",
     "parse_with_validation",
     "parse_batch",
+    "BatchConversionError",
     "search",
     "findall",
     "findall_iter",

@@ -121,19 +121,17 @@ fn materialize<'a>(
             continue;
         }
         let converted = if let Some(leader) = fields.strftime_leader[i] {
-            fields.merged_datetime(py, leader, |j| capture(j).map(|(text, _)| text))?
+            fields
+                .merged_datetime(py, leader, |j| capture(j).map(|(text, _)| text))
+                .inspect_err(|_| {
+                    // The conversion uses disjoint fragments of a named field.
+                    ctx.conversion_failed(i, fixed.len(), None);
+                })?
         } else {
             if !validate_alignment_precision_for_capture(spec, text) {
                 return Ok(None);
             }
-            fields.convert_capture(
-                py,
-                i,
-                fixed.len(),
-                text,
-                ctx.custom_converters,
-                &mut children,
-            )?
+            ctx.convert_capture(i, fixed.len(), text, start, &mut children)?
         };
         let Some(value) = converted else {
             return Ok(None);

@@ -46,33 +46,41 @@ impl CompiledFields {
         }
         crate::datetime::parse_merged_strftime_datetime(py, &parts).map(Some)
     }
+}
 
+impl super::CapturedMatchContext<'_> {
     /// Record each parser-produced child before dictionary insertion. A later
     /// bracketed field can replace the value at the same dictionary root.
     pub(crate) fn convert_capture(
         &self,
-        py: Python<'_>,
         i: usize,
         position: usize,
         text: &str,
-        converters: &HashMap<String, Py<PyAny>>,
+        start: usize,
         children: &mut ChildCaptures,
     ) -> PyResult<Option<Py<PyAny>>> {
+        let py = self.py;
+        let converters = self.custom_converters;
         let span_key = || {
-            self.field_names[i]
+            self.fields.field_names[i]
                 .clone()
                 .unwrap_or_else(|| position.to_string())
         };
-        if let Some(parser) = &self.nested_parsers[i] {
-            let Some(child) = parser.parse_nested_capture(py, text, converters)? else {
+        if let Some(parser) = &self.fields.nested_parsers[i] {
+            let Some(child) = parser
+                .parse_nested_capture(py, text, converters, self.evaluation)
+                .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?
+            else {
                 return Ok(None);
             };
             children.insert(span_key(), child.clone_ref(py));
             return Ok(Some(child.into_any()));
         }
 
-        let spec = &self.field_specs[i];
-        let value = convert_value(spec, text, py, converters)?;
+        let spec = &self.fields.field_specs[i];
+        let value = convert_value(spec, text, py, converters).inspect_err(|_| {
+            self.conversion_failed(i, position, Some((start, start + text.len())));
+        })?;
         // The active converter can differ from the one that supplied the regex.
         // A plain converter can also return a result from an unrelated input.
         if !converters.is_empty() {
