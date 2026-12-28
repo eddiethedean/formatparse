@@ -6,7 +6,7 @@ import re
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
-from ._native import FormatParser, ParseResult
+from ._native import FormatParser, ParseResult, _parse
 from .api import compile
 from .types import ExtraTypes, FieldConstraint
 
@@ -36,6 +36,28 @@ class _FixedDecimal:
         spec = re.sub(
             r"^(.?)([<>=^])([+ -]?)0(?=\d)", lambda m: (m[1] or "0") + m[2] + m[3], spec
         )
+        rendered = self._render(spec)
+        # Digit and sign fills can make distinct values indistinguishable.
+        # Only check these formats, comparing against the rounded, unpadded
+        # value, so normal decimal formatting stays independent of parsing.
+        fill = re.fullmatch(r"([+\-\d.])[<>=^]([+ -]?)\d+(\.\d+)?F", spec)
+        if fill:
+            plain = self._render(fill[2] + (fill[3] or "") + "F")
+            if rendered != plain:
+                result = _parse("{:" + spec + "}", rendered)
+                expected = Decimal(plain)
+                actual = result[0] if result is not None else None
+                if (
+                    actual is None
+                    or actual.is_signed() != expected.is_signed()
+                    or not (
+                        actual == expected or (actual.is_nan() and expected.is_nan())
+                    )
+                ):
+                    raise ValueError(f"ambiguous decimal padding for {spec!r}")
+        return rendered
+
+    def _render(self, spec: str) -> str:
         if self.value.is_infinite():
             # As with Decimal NaN, pad with spaces. A zero before INF would
             # turn the spelling into an invalid numeric token.

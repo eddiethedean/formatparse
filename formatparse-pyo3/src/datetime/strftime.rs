@@ -48,7 +48,9 @@ fn unique_directives(
     value: &str,
     format_str: &str,
 ) -> PyResult<(String, String)> {
-    let mut pattern = String::from("^");
+    // The outer regex already enforced the caller's case setting. Match
+    // literals the same way as strptime when splitting accepted input.
+    let mut pattern = String::from("(?i)^");
     // Greedy digit counts alone would split 930 as hour 93, minute 0.
     let patterns = directive_patterns(format_str, "cxXHIMSmdjUW")?;
     let mut directives = Vec::new();
@@ -86,6 +88,10 @@ fn unique_directives(
         if !matches!(code, 'x' | 'X' | 'c') && seen.insert(code) {
             formats.push(format!("%{code}"));
             values.push(captures[i + 1].to_owned());
+        } else if code == 'z' {
+            // The final offset is validated by the combined strptime call.
+            // Validate every superseded one with the same offset grammar.
+            datetime.call_method1("strptime", (&captures[i + 1], "%z"))?;
         }
     }
     for (i, &code) in directives.iter().enumerate().rev() {

@@ -52,11 +52,22 @@ impl Evaluation {
     // PyPy does not reliably traverse Rust-owned references. Store the shared
     // snapshot on the Python wrapper and keep the raw captures converter-free.
     pub(crate) fn wrap(&self, py: Python<'_>, raw: Match) -> PyResult<Py<PyAny>> {
+        self.wrap_scan(py, raw, None)
+    }
+
+    pub(crate) fn wrap_scan(
+        &self,
+        py: Python<'_>,
+        raw: Match,
+        state: Option<&Py<PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let Self::Deferred(saved) = self else {
             unreachable!()
         };
         let class = py.import("_formatparse")?.getattr("Match")?;
-        Ok(class.call1((Py::new(py, raw)?, saved.as_ref()))?.unbind())
+        Ok(class
+            .call1((Py::new(py, raw)?, saved.as_ref(), state))?
+            .unbind())
     }
 }
 
@@ -87,19 +98,26 @@ pub struct Match {
     pattern: String,
     fields: Arc<CompiledFields>,
     captures: Vec<Option<String>>, // Raw captured strings
-    #[pyo3(get)]
     pub span: (usize, usize),
     pub(crate) field_spans: HashMap<String, (usize, usize)>, // Spans by original field name
 }
 
 #[pymethods]
 impl Match {
+    #[getter]
+    fn span(&self) -> (usize, usize) {
+        self.deferred_scan
+            .as_ref()
+            .map_or(self.span, |scan| scan.provisional_span(self.span))
+    }
+
     /// Evaluate the match to convert captured values to their types
-    #[pyo3(signature = (*, extra_types=None))]
+    #[pyo3(signature = (*, extra_types=None, _state=None))]
     fn evaluate_result(
         &self,
         py: Python,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
+        _state: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let converters = &extra_types.unwrap_or_default();
         if let Some(scan) = &self.deferred_scan {
@@ -110,7 +128,7 @@ impl Match {
                 custom_converters: converters,
                 evaluation: &Evaluation::Eager,
             };
-            return scan.evaluate(&ctx, self.span.0);
+            return scan.evaluate(&ctx, self.span.0, _state);
         }
         if let Some(deferred) = &self.deferred_layouts {
             let result = deferred.parser.parse_internal(

@@ -9,6 +9,7 @@ use crate::unicode_offsets::ByteCharIndexCursor;
 use fancy_regex::{Captures, Regex};
 use formatparse_core::FieldType;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,7 +21,9 @@ pub(super) struct ScanCursor {
     accepted_end: Option<usize>,
     candidate_end: usize,
     shared_text: Option<Arc<str>>,
-    previous_pair: Option<(usize, usize)>,
+    chain: Option<Py<PyDict>>,
+    chain_start: usize,
+    previous_boundary: Option<usize>,
 }
 
 struct LeadingPair {
@@ -179,51 +182,53 @@ impl ScanCursor {
                     break;
                 }
             }
-            // Lookahead must not consume the next independent result.
-            self.candidate_end = span.1;
-            self.position = span.1;
-        }
-        // A retry starting at the second field of a previous pair may
-        // consume the first field of this one. Replay that connected chain
-        // so evaluating items in reverse order gives the same spans.
-        let mut replay_start = first.start();
-        if let Some((previous, second)) = self.previous_pair {
-            if regex
-                .find_from_pos(text, second)
-                .map_err(crate::error::fancy_regex_match_error)?
-                .is_some_and(|m| m.start() < first.start() && m.end() > first.start())
-            {
-                replay_start = previous;
-            }
+            // Only the raw match owns input. Its provisional replacement
+            // may extend into a later match needed by another converter.
+            self.candidate_end = first.end();
+            self.position = first.end().max(next_char(text, first.start()));
         }
         if !search {
-            self.previous_pair = ctx
+            // A retry can start before the repeated field, including in
+            // patterns whose first capture is an unrelated prefix.
+            let connected = if let Some(boundary) = self.previous_boundary {
+                regex
+                    .find_from_pos(text, boundary)
+                    .map_err(crate::error::fancy_regex_match_error)?
+                    .is_some_and(|m| m.start() < first.start() && m.end() > first.start())
+            } else {
+                false
+            };
+            if !connected {
+                self.chain = Some(PyDict::new(ctx.py).unbind());
+                self.chain_start = first.start();
+            }
+            self.previous_boundary = ctx
                 .fields
-                .repeated_fields
-                .iter()
-                .find(|&&(i, _)| i == 0)
-                .and_then(|&(_, j)| ctx.fields.capture(&captures, j))
-                .map(|m| (replay_start, m.start()));
+                .capture(&captures, 0)
+                .map(|m| m.end())
+                .filter(|&end| end > first.start() && end < first.end());
         }
         let scan = DeferredScan {
-            replay_start,
+            chain_start: self.chain_start,
             text: self
                 .shared_text
                 .get_or_insert_with(|| Arc::from(text))
                 .clone(),
             regex: regex.clone(),
             start: first.start(),
-            selected: span.0,
+            selected: (span != (first.start(), first.end())).then_some(span),
             limit: if search {
                 text.len().saturating_add(1)
             } else {
-                span.1.max(first.start() + 1)
+                first.end().max(next_char(text, first.start()))
             },
         };
-        Ok(Some(
-            ctx.evaluation
-                .wrap(ctx.py, Match::deferred_scan(ctx, span, scan))?,
-        ))
+        let raw = Match::deferred_scan(ctx, (first.start(), first.end()), scan);
+        Ok(Some(ctx.evaluation.wrap_scan(
+            ctx.py,
+            raw,
+            self.chain.as_ref(),
+        )?))
     }
 
     pub(super) fn accept(&mut self) {
@@ -252,47 +257,142 @@ fn builtin_mismatch(captures: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>
     false
 }
 
-/// Replay against the same regex and original input, including lookbehind.
-/// The whole scan shares one input buffer and stores no Python references.
+fn next_char(text: &str, start: usize) -> usize {
+    start + text[start..].chars().next().map_or(1, char::len_utf8)
+}
+
+/// Each deferred item owns candidate starts within its original regex
+/// match. A successful retry can end in a later item's range.
 pub(crate) struct DeferredScan {
     text: Arc<str>,
     regex: Arc<Regex>,
-    replay_start: usize,
+    chain_start: usize,
     start: usize,
-    selected: usize,
+    selected: Option<(usize, usize)>,
     limit: usize,
 }
 
 impl DeferredScan {
-    pub(crate) fn evaluate(
+    // Normalize the disjoint raw spans with the streaming Unicode cursor.
+    // Only then apply the provisional displacement, which may overlap.
+    pub(crate) fn provisional_span(&self, raw: (usize, usize)) -> (usize, usize) {
+        let Some((start, end)) = self.selected else {
+            return raw;
+        };
+        let offset = raw.0 + self.text[self.start..start].chars().count();
+        (offset, offset + self.text[start..end].chars().count())
+    }
+
+    fn resolve_window(
         &self,
         ctx: &CapturedMatchContext<'_>,
-        selected_char: usize,
+        cursor: &mut ScanCursor,
+        limit: usize,
     ) -> PyResult<Py<PyAny>> {
-        let mut cursor = ScanCursor::new(ctx.fields, Some(ctx.custom_converters));
-        cursor.position = self.replay_start;
-        while let Some(caps) = cursor.next(&self.regex, &self.text)? {
-            let start = caps.get(0).expect("checked by next").start();
-            if start >= self.limit {
+        if cursor.position >= limit {
+            return Ok(ctx.py.None());
+        }
+        while cursor.position < limit {
+            let Some(caps) = cursor.next(&self.regex, &self.text)? else {
+                break;
+            };
+            if caps.get(0).expect("checked by next").start() >= limit {
                 break;
             }
             if let Some(result) = match_with_captures(&caps, ctx)? {
-                if start < self.start {
-                    cursor.accept();
-                    continue;
-                }
-                let start_char =
-                    selected_char - self.text[self.start..self.selected].chars().count();
-                let mut offsets = ByteCharIndexCursor::at(self.start, start_char);
-                result
-                    .bind(ctx.py)
-                    .cast::<ParseResult>()?
-                    .borrow_mut()
-                    .spans_as_char_indices_with_cursor(&self.text, &mut offsets);
+                cursor.accept();
                 return Ok(result);
             }
         }
+        // A failed lookahead must not skip a subsequent independent item.
+        cursor.position = limit;
         Ok(ctx.py.None())
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        ctx: &CapturedMatchContext<'_>,
+        start_char: usize,
+        state: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let result = self.evaluate_bytes(ctx, state)?;
+        if !result.is_none(ctx.py) {
+            let mut offsets = ByteCharIndexCursor::at(self.start, start_char);
+            result
+                .bind(ctx.py)
+                .cast::<ParseResult>()?
+                .borrow_mut()
+                .spans_as_char_indices_with_cursor(&self.text, &mut offsets);
+        }
+        Ok(result)
+    }
+
+    fn evaluate_bytes(
+        &self,
+        ctx: &CapturedMatchContext<'_>,
+        state: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut cursor = ScanCursor::new(ctx.fields, Some(ctx.custom_converters));
+        let Some(state) = state else {
+            cursor.position = self.start;
+            return self.resolve_window(ctx, &mut cursor, self.limit);
+        };
+        // For out-of-order access, retain the skipped results in Python
+        // until requested. Directly evaluated results are never cached.
+        if let Some(pending) = state.get_item(self.start)? {
+            state.del_item(self.start)?;
+            return Ok(pending.unbind());
+        }
+        let (mut raw, position) = state
+            .get_item("progress")?
+            .map(|x| x.extract::<(usize, usize)>())
+            .transpose()?
+            .unwrap_or((self.chain_start, self.chain_start));
+        if raw > self.start {
+            // A fresh evaluation reruns just this item's converters. Only
+            // a retry crossing a raw boundary changes the starting offset.
+            cursor.position = state
+                .get_item(("resume", self.start))?
+                .map(|x| x.extract::<usize>())
+                .transpose()?
+                .unwrap_or(self.start);
+            return self.resolve_window(ctx, &mut cursor, self.limit);
+        }
+        cursor.position = position;
+        while raw < self.start {
+            let Some(m) = self
+                .regex
+                .find_from_pos(self.text.as_ref(), raw)
+                .map_err(crate::error::fancy_regex_match_error)?
+            else {
+                break;
+            };
+            if m.start() >= self.start {
+                break;
+            }
+            raw = m.end().max(next_char(&self.text, m.start()));
+            let prior = self.advance(ctx, state, &mut cursor, m.start(), raw)?;
+            state.set_item(m.start(), prior)?;
+        }
+        self.advance(ctx, state, &mut cursor, self.start, self.limit)
+    }
+
+    fn advance(
+        &self,
+        ctx: &CapturedMatchContext<'_>,
+        state: &Bound<'_, PyDict>,
+        cursor: &mut ScanCursor,
+        start: usize,
+        limit: usize,
+    ) -> PyResult<Py<PyAny>> {
+        if cursor.position > start {
+            state.set_item(("resume", start), cursor.position)?;
+        } else {
+            cursor.position = start;
+        }
+        let result = self.resolve_window(ctx, cursor, limit)?;
+        state.set_item("progress", (limit, cursor.position))?;
+        Ok(result)
     }
 }
 

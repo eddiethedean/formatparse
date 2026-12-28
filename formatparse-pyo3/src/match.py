@@ -1,9 +1,10 @@
 class Match:
     """A deferred result. Keep the converter mapping visible to Python's GC."""
 
-    __slots__ = ("_converters", "_raw")
+    __slots__ = ("_converters", "_raw", "_scan")
 
-    def __init__(self, raw, converters):
+    def __init__(self, raw, converters, scan=None):
+        self._scan = scan
         self._raw = raw
         self._converters = converters
 
@@ -19,4 +20,20 @@ class Match:
         converters = self._converters
         if extra_types is not None:
             converters = dict(converters or {}, **extra_types)
-        return self._raw.evaluate_result(extra_types=converters)
+        state = None
+        if self._scan is not None:
+            # Share progress only for the same callable identities. Keep the
+            # default pass and one override pass, even for unhashable callables.
+            if extra_types is None:
+                state = self._scan.setdefault("default", {})
+            else:
+                previous = self._scan.get("converters")
+                if (
+                    previous is None
+                    or previous.keys() != converters.keys()
+                    or any(previous[k] is not v for k, v in converters.items())
+                ):
+                    self._scan["converters"] = converters
+                    self._scan["override"] = {}
+                state = self._scan["override"]
+        return self._raw.evaluate_result(extra_types=converters, _state=state)

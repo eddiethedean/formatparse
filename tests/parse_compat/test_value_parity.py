@@ -675,3 +675,161 @@ def test_scan_skips_only_impossible_suffixes(api, kind, text, expected):
     field = "{x:" + kind + "}"
     pattern = field + ("|" if "|" in text else "") + field
     assert match(api, pattern, text).span == expected
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "spec,text",
+    [
+        ("->8F", "-12345678.9"),
+        ("-^8F", "-0.00"),
+        ("1>8F", "12345678.9"),
+        ("1=8F", "-12345678.9"),
+        ("1<8F", "12.111"),
+        ("1^8F", "123.111"),
+    ],
+)
+def test_decimal_fill_preserves_sign_and_digits(api, spec, text):
+    result = match(api, "{:" + spec + "}", text)
+    assert result[0].as_tuple() == Decimal(text).as_tuple()
+
+
+@pytest.mark.parametrize(
+    "spec,value",
+    [
+        ("->8F", "-1.2"),
+        ("-^8F", "-1.2"),
+        ("->8F", "-inf"),
+        ("1>8F", "12345678.9"),
+        ("-=8F", "-1.0"),
+        ("I^8F", "inf"),
+        ("+=8F", "-1.2"),
+    ],
+)
+def test_decimal_fill_keeps_negative_sign(spec, value):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    rendered = pattern.format((Decimal(value),))
+    assert pattern.parse(rendered).fixed[0] == Decimal(value)
+
+
+@pytest.mark.parametrize(
+    "spec,value", [("1>8F", "2.0"), ("0<8.0F", "1"), ("->8F", "1.2")]
+)
+def test_ambiguous_decimal_fill_cannot_silently_change_value(spec, value):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    with pytest.raises(ValueError, match="ambiguous"):
+        pattern.format((Decimal(value),))
+
+
+def deferred_items(api, pattern, text, extra_types=None):
+    if api == "compiled.findall_iter":
+        parser = fp.compile(pattern, extra_types=extra_types)
+        return list(parser.findall_iter(text, evaluate_result=False))
+    return list(
+        getattr(fp, api)(pattern, text, extra_types=extra_types, evaluate_result=False)
+    )
+
+
+ALL_SCANS = ["findall", "findall_iter", "compiled.findall_iter"]
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_late_override_keeps_all_pairs(api, reverse):
+    items = deferred_items(api, "{x:w}|{x:w}", "雪a|A|A|a")
+    assert len(items) == 2
+    assert items[0].span == (3, 6)
+    for extra, expected in [
+        ({"w": str.lower}, [(1, 4), (5, 8)]),
+        (None, [(3, 6), None]),
+        ({"w": str.lower}, [(1, 4), (5, 8)]),
+    ]:
+        order = [1, 0] if reverse else [0, 1]
+        for i in order:
+            result = items[i].evaluate_result(extra_types=extra)
+            assert (result.span if result is not None else None) == expected[i]
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_repeated_field_after_prefix_does_not_reuse_capture(api, reverse):
+    pattern = "{prefix:w}|{x:w}|{x:w}"
+    text = "a|b|c|c|c|c"
+    extra = {"w": str.lower}
+    items = deferred_items(api, pattern, text, extra)
+    for _ in range(2):
+        results = [m.evaluate_result() for m in (reversed(items) if reverse else items)]
+        assert [r.span for r in results if r is not None] == [(2, 7)]
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("override", [False, True])
+def test_deferred_chain_converts_each_accepted_pair_once(api, reverse, override):
+    calls = []
+
+    def record(value):
+        calls.append(value)
+        return value
+
+    extra = {"w": record}
+    text = "|".join(["é"] * 1000)
+    items = deferred_items(api, "{x:w}|{x:w}", text, None if override else extra)
+    assert not calls
+    indices = range(499, -1, -1) if reverse else range(500)
+    for order in (indices, reversed(indices)):
+        calls.clear()
+        for i in order:
+            result = items[i].evaluate_result(extra_types=extra if override else None)
+            assert result.span == (4 * i, 4 * i + 3)
+        assert len(calls) == 1000
+
+
+@pytest.mark.parametrize("bad", ["+2460", "-2400", "+00:60", "+015960"])
+@pytest.mark.parametrize("pattern", ["{:%H:%M %z %z}", "{t:%H:%M} {t:%z} {t:%z}"])
+def test_invalid_discarded_zone_is_rejected(pattern, bad):
+    text = "12:30 " + bad + " +0200"
+    raw = fp.parse(pattern, text, evaluate_result=False)
+    with pytest.raises(ValueError):
+        raw.evaluate_result()
+    with pytest.raises(ValueError):
+        fp.parse(pattern, text)
+
+
+@pytest.mark.parametrize("api", ["parse", "search", "findall", "findall_iter"])
+def test_repeated_datetime_respects_case_insensitive_literal(api):
+    pattern = "{:%Y-%m-%dT%H:%M%z %z}"
+    text = "2024-01-01t14:15+0400 +0200"
+    result = getattr(fp, api)(pattern, text, case_sensitive=False)
+    if api.startswith("findall"):
+        (result,) = result
+    assert result[0].utcoffset() == timedelta(hours=2)
+    assert fp.parse(pattern, text, case_sensitive=True) is None
+
+
+def test_cached_locale_pattern_tracks_lc_time():
+    import locale
+
+    original = locale.setlocale(locale.LC_TIME)
+    pattern = "local {:%x}"
+    day = date(2025, 4, 25)
+    try:
+        locale.setlocale(locale.LC_TIME, "C")
+        first = day.strftime("local %x")
+        assert fp.parse(pattern, first)[0] == day
+        for name in ("de_DE.UTF-8", "en_GB.UTF-8", "German_Germany.1252", ""):
+            try:
+                locale.setlocale(locale.LC_TIME, name)
+            except locale.Error:
+                continue
+            second = day.strftime("local %x")
+            if second != first:
+                break
+        else:
+            pytest.skip("no alternative LC_TIME date format installed")
+        assert fp.parse(pattern, second)[0] == day
+        assert fp.search(pattern, second).span == (0, len(second))
+        locale.setlocale(locale.LC_TIME, "C")
+        assert fp.parse(pattern, first)[0] == day
+    finally:
+        locale.setlocale(locale.LC_TIME, original)

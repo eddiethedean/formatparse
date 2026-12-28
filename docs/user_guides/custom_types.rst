@@ -40,16 +40,18 @@ Deferred conversion
 -------------------
 
 With ``evaluate_result=False``, the match keeps the converters supplied at
-compile time and at the call site. Each ``evaluate_result()`` runs them on
-the original captures. An override applies only to the specified keys for
-that call.
+compile time and at the call site. An override applies only to the
+specified keys for that call.
 
 For repeated names in a deferred scan, the converter can change which
 captures compare equal. The match span is provisional. Evaluation may
 select an overlapping candidate or return ``None`` if none qualifies. Use
-the evaluated result's span for the final position. In a chain of
-overlapping pairs, evaluation may revisit earlier captures to avoid
-reusing a value already matched.
+the evaluated result's span for the final position.
+
+To keep evaluated results disjoint, use the same converters throughout
+a scan. Asking for a later item first can evaluate earlier items in the
+same overlapping sequence. Their results are saved until requested.
+Evaluating an item again reruns its converters.
 
 .. doctest::
 
@@ -66,6 +68,10 @@ reusing a value already matched.
    True
    >>> pair.evaluate_result(extra_types={"w": str.lower})["x"]
    'a'
+   >>> from formatparse import findall
+   >>> pairs = findall("{x:w}|{x:w}", "a|A|A|a", evaluate_result=False)
+   >>> [m.evaluate_result(extra_types={"w": str.lower}).span for m in pairs]
+   [(0, 3), (4, 7)]
 
 Regex Patterns
 --------------

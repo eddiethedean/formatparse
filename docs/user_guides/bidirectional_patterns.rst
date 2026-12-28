@@ -34,8 +34,11 @@ get a decimal point so the same pattern can parse them again. Use ``:.0F``
 to request an integer spelling.
 
 Decimal fields accept padding before or after the value, or between the
-sign and digits with ``=`` alignment. An explicit fill character is removed
-before conversion.
+sign and digits with ``=`` alignment. A valid decimal keeps all its digits
+and its sign, even if one of them is also the fill character. Formatting a
+``Decimal`` raises ``ValueError`` if padding would change the value when
+parsed again. For example, ``{:1>8F}`` would turn ``2.0`` into
+``111112.0``. Use a space or another nonnumeric fill to avoid ambiguity.
 
 .. doctest::
 
@@ -44,6 +47,8 @@ before conversion.
    '-    1.2'
    >>> amount.parse("-    1.2").fixed[0]
    Decimal('-1.2')
+   >>> BidirectionalPattern("{:->8F}").parse("-12345678.9").fixed[0]
+   Decimal('-12345678.9')
 
 Modifying Values
 ----------------

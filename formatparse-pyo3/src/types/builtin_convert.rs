@@ -88,34 +88,50 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     v.map_err(|_| format!("Could not convert '{}' to integer", value))
 }
 
-// Strip only formatting padding. Zeros inside a numeric token can be
-// significant (including trailing zeros), so keep them unless they pad
-// a sign or a special value.
+// A fill may also be a sign, digit or part of a special value. Prefer
+// an intact numeric token over stripping characters from that token.
 fn decimal_text(spec: &FieldSpec, text: &str) -> String {
     let Some((align, fill)) = spec.decimal_padding() else {
         return text.to_owned();
     };
-    let trim_left = |s: &str| {
-        let rest = s.trim_start_matches(fill);
-        if fill == '0' && !rest.starts_with(['+', '-', ' ', 'n', 'N', 'i', 'I']) {
-            0
-        } else {
-            s.len() - rest.len()
-        }
+    static TOKEN: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?i)^[-+ ]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf|nan)$").unwrap()
+    });
+    if TOKEN.is_match(text) {
+        return text.to_owned();
+    }
+
+    // Keep the sign outside the fill for '=' alignment.
+    let sign = usize::from(align == '=' && text.starts_with(['+', '-', ' ']));
+    let (prefix, body) = text.split_at(sign);
+    // At most one character from a non-numeric padding run can be
+    // part of a sign, decimal point, INF or NAN. Try both edges together
+    // for centered values, keeping the longest valid spelling first.
+    let left = if align == '<' {
+        0
+    } else {
+        body.len() - body.trim_start_matches(fill).len()
     };
-    let mut value = text;
-    if matches!(align, '>' | '^') {
-        value = &value[trim_left(value)..];
+    let right = if matches!(align, '<' | '^') {
+        body.trim_end_matches(fill).len()
+    } else {
+        body.len()
+    };
+    let width = fill.len_utf8();
+    for start in [0, left.saturating_sub(width), left] {
+        for end in [body.len(), (right + width).min(body.len()), right] {
+            let Some(token) = body.get(start..end) else {
+                continue;
+            };
+            if sign > 0 && token.starts_with(['+', '-', ' ']) {
+                continue;
+            }
+            if TOKEN.is_match(token) {
+                return format!("{prefix}{token}");
+            }
+        }
     }
-    if matches!(align, '<' | '^') && (fill != '0' || value.contains(['i', 'I', 'n', 'N'])) {
-        value = value.trim_end_matches(fill);
-    }
-    if align == '=' {
-        let sign = usize::from(value.starts_with(['+', '-', ' ']));
-        let (prefix, magnitude) = value.split_at(sign);
-        return format!("{prefix}{}", &magnitude[trim_left(magnitude)..]);
-    }
-    value.to_owned()
+    text.to_owned()
 }
 
 /// Convert captured text for builtin field types without Python callables.

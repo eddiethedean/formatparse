@@ -14,6 +14,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 struct CachedParser {
+    time_locale: Option<String>,
     parser: Arc<FormatParser>,
     group_counts: BTreeMap<String, GroupCount>,
 }
@@ -59,9 +60,10 @@ impl ConverterSnapshot {
         snapshot
     }
 
-    fn cache_key(&self, pattern: &str) -> u64 {
+    fn cache_key(&self, pattern: &str, time_locale: Option<&str>) -> u64 {
         let mut hasher = DefaultHasher::new();
         pattern.hash(&mut hasher);
+        time_locale.hash(&mut hasher);
         // The ordered map includes converters without a pattern, too.
         for (name, count) in &self.group_counts {
             name.hash(&mut hasher);
@@ -107,11 +109,26 @@ pub(crate) fn get_or_create_normalized_parser(
 ) -> PyResult<Arc<FormatParser>> {
     Python::attach(|py| -> PyResult<Arc<FormatParser>> {
         let mut snapshot = ConverterSnapshot::read(py, extra_types.as_ref());
-        let key = snapshot.cache_key(normalized);
+        // Locale composites are expanded into concrete regexes at compile
+        // time. Query LC_TIME only for formats which can depend on it.
+        let time_locale = if ["%x", "%X", "%c"]
+            .iter()
+            .any(|code| normalized.contains(code))
+        {
+            let locale = py.import("locale")?;
+            Some(
+                locale
+                    .call_method1("setlocale", (locale.getattr("LC_TIME")?,))?
+                    .extract::<String>()?,
+            )
+        } else {
+            None
+        };
+        let key = snapshot.cache_key(normalized, time_locale.as_deref());
         {
             let mut cache = lock_pattern_cache()?;
             if let Some(entry) = cache.get(&key) {
-                if snapshot.matches(normalized, entry) {
+                if entry.time_locale == time_locale && snapshot.matches(normalized, entry) {
                     return Ok(Arc::clone(&entry.parser));
                 }
             }
@@ -125,6 +142,7 @@ pub(crate) fn get_or_create_normalized_parser(
             Some(&snapshot.group_counts),
         )?);
         let entry = CachedParser {
+            time_locale,
             parser: Arc::clone(&parser),
             group_counts: snapshot.group_counts,
         };

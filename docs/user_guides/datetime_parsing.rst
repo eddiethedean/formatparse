@@ -132,11 +132,13 @@ Omitting the offset produces a naive time.
 
 When a date omits the year, parsing uses the current local year to resolve
 week numbers and day-of-year values. If a directive occurs more than once,
-its last occurrence supplies the value.
+its last occurrence supplies the value. Each ``%z`` offset must be valid,
+even when a later offset replaces it.
 
 Compact times such as ``930`` with ``%H%M`` follow Python's ``strptime``
 rules even with repeated directives. Searches for ``%c``, ``%x`` and ``%X``
-use the locale active when the pattern is compiled.
+use the locale active when the pattern is compiled. The shared pattern
+cache distinguishes different ``LC_TIME`` settings.
 
 .. doctest::
 
