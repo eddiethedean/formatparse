@@ -131,9 +131,8 @@ impl FindallIter {
                     continue;
                 }
 
-                let slices = slf.parser.fields.capture_slices();
-
-                match match_with_captures_raw(&caps, &slf.haystack, match_start, &slices) {
+                match match_with_captures_raw(&caps, &slf.haystack, match_start, &slf.parser.fields)
+                {
                     Ok(Some(mut raw_data)) => {
                         slf.last_end = match_end;
                         if match_start == match_end {
@@ -186,7 +185,7 @@ impl FindallIter {
 
             let ctx = CapturedMatchContext {
                 pattern: &slf.parser.pattern,
-                fields: slf.parser.fields.capture_slices(),
+                fields: &slf.parser.fields,
                 py,
                 custom_converters: &slf.extra_types,
                 evaluate_result: slf.evaluate_result,

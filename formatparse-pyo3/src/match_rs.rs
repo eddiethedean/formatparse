@@ -1,6 +1,6 @@
 use crate::error;
+use crate::parser::format_parser::CompiledFields;
 use crate::result::ParseResult;
-use crate::types::FieldSpec;
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
@@ -20,9 +20,7 @@ struct DeferredLayouts {
 /// Owned components for constructing a [`Match`].
 pub struct MatchInit {
     pub pattern: String,
-    pub field_specs: Vec<FieldSpec>,
-    pub field_names: Vec<Option<String>>,
-    pub normalized_names: Vec<Option<String>>,
+    pub(crate) fields: Arc<CompiledFields>,
     pub captures: Vec<Option<String>>,
     pub named_captures: HashMap<String, String>,
     pub span: (usize, usize),
@@ -36,9 +34,8 @@ pub struct Match {
     deferred_layouts: Option<Arc<DeferredLayouts>>,
     #[pyo3(get)]
     pattern: String,
-    field_specs: Vec<FieldSpec>,
-    field_names: Vec<Option<String>>,
-    normalized_names: Vec<Option<String>>,
+    fields: Arc<CompiledFields>,
+    child_converters: Option<Arc<HashMap<String, Py<PyAny>>>>,
     captures: Vec<Option<String>>,           // Raw captured strings
     named_captures: HashMap<String, String>, // Raw captured strings by normalized name
     #[pyo3(get)]
@@ -72,22 +69,30 @@ impl Match {
             return Ok(result.unwrap_or_else(|| py.None()));
         }
         let custom_converters = extra_types.unwrap_or_default();
+        let child_converters = self.child_converters.as_ref().map(|stored| {
+            stored
+                .iter()
+                .chain(&custom_converters)
+                .map(|(key, value)| (key.clone(), value.clone_ref(py)))
+                .collect::<HashMap<_, _>>()
+        });
         let mut fixed = Vec::new();
         let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
 
         // Apply type conversions using stored field specs
-        for (i, spec) in self.field_specs.iter().enumerate() {
-            let value_str =
-                if let Some(norm_name) = self.normalized_names.get(i).and_then(|n| n.as_ref()) {
-                    self.named_captures
-                        .get(norm_name.as_str())
-                        .map(|s| s.as_str())
-                } else {
-                    self.captures
-                        .get(i)
-                        .and_then(|s| s.as_ref())
-                        .map(|s| s.as_str())
-                };
+        for (i, spec) in self.fields.field_specs.iter().enumerate() {
+            let value_str = if let Some(norm_name) =
+                self.fields.normalized_names.get(i).and_then(|n| n.as_ref())
+            {
+                self.named_captures
+                    .get(norm_name.as_str())
+                    .map(|s| s.as_str())
+            } else {
+                self.captures
+                    .get(i)
+                    .and_then(|s| s.as_ref())
+                    .map(|s| s.as_str())
+            };
 
             if let Some(value_str) = value_str {
                 if !crate::types::conversion::validate_alignment_precision_for_capture(
@@ -97,14 +102,23 @@ impl Match {
                         "capture failed alignment/precision validation",
                     ));
                 }
-                let converted = crate::types::conversion::convert_value(
-                    spec,
-                    value_str,
-                    py,
-                    &custom_converters,
-                )?;
+                let converters = if self.fields.child_keys.contains_key(&i) {
+                    child_converters.as_ref().unwrap_or(&custom_converters)
+                } else {
+                    &custom_converters
+                };
+                let converted = if let Some(child) = &self.fields.nested_parsers[i] {
+                    let Some(result) = child.parse_nested_capture(py, value_str, converters)?
+                    else {
+                        return Ok(py.None());
+                    };
+                    result.into_any()
+                } else {
+                    crate::types::conversion::convert_value(spec, value_str, py, converters)?
+                };
 
-                if let Some(original_name) = self.field_names.get(i).and_then(|n| n.as_ref()) {
+                if let Some(original_name) = self.fields.field_names.get(i).and_then(|n| n.as_ref())
+                {
                     // Check if this is a dict-style field name (contains [])
                     if original_name.contains('[') {
                         // Parse the path and insert into nested dict structure
@@ -133,7 +147,8 @@ impl Match {
         }
 
         let parse_result =
-            ParseResult::new_with_spans(fixed, named, self.span, self.field_spans.clone());
+            ParseResult::new_with_spans(fixed, named, self.span, self.field_spans.clone())
+                .with_children(py, &self.fields.child_keys)?;
         // Py::new() is already optimized when GIL is held
         Py::new(py, parse_result)?.into_py_any(py)
     }
@@ -162,13 +177,27 @@ impl Match {
         }
     }
 
-    pub fn new(init: MatchInit) -> Self {
+    pub(crate) fn new(
+        init: MatchInit,
+        py: Python<'_>,
+        converters: &HashMap<String, Py<PyAny>>,
+    ) -> Self {
+        // Cached nested parsers may belong to another caller with the same
+        // regex. Keep this call's converters for child evaluation only.
+        let child_converters =
+            (!init.fields.child_keys.is_empty() && !converters.is_empty()).then(|| {
+                Arc::new(
+                    converters
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone_ref(py)))
+                        .collect(),
+                )
+            });
         Self {
+            child_converters,
             deferred_layouts: None,
             pattern: init.pattern,
-            field_specs: init.field_specs,
-            field_names: init.field_names,
-            normalized_names: init.normalized_names,
+            fields: init.fields,
             captures: init.captures,
             named_captures: init.named_captures,
             span: init.span,

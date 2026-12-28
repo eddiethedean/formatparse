@@ -187,22 +187,27 @@ impl OptionalFields {
         let mut seen = HashMap::new();
         let mut conflict = None;
         let mut offset = 0;
-        for (i, spec) in ctx.field_specs.iter().enumerate() {
+        for (i, spec) in ctx.fields.field_specs.iter().enumerate() {
             let group_offset = offset;
-            offset += ctx.custom_type_groups[i] + usize::from(spec.has_alignment_capture());
-            let checked_name = ctx.field_names[i].as_ref().filter(|name| {
+            offset += ctx.fields.custom_type_groups[i] + usize::from(spec.has_alignment_capture());
+            let checked_name = ctx.fields.field_names[i].as_ref().filter(|name| {
                 self.repeated.contains(*name) || self.dictionary_roots.contains(*name)
             });
             let check_alignment = spec.alignment.is_some() && spec.precision.is_some();
             if !check_alignment && checked_name.is_none() {
                 continue;
             }
-            let Some(cap) =
-                extract_capture(captures, i, ctx.normalized_names, spec, i + 1, group_offset)
-            else {
+            let Some(cap) = extract_capture(
+                captures,
+                i,
+                &ctx.fields.normalized_names,
+                spec,
+                i + 1,
+                group_offset,
+            ) else {
                 continue;
             };
-            let value = if ctx.capture_remainder && i + 1 == ctx.field_specs.len() {
+            let value = if ctx.capture_remainder && i + 1 == ctx.fields.field_specs.len() {
                 &ctx.string[cap.start()..]
             } else {
                 cap.as_str()

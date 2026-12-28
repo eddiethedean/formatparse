@@ -2,9 +2,10 @@ use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PySlice, PyString, PyTuple};
+use pyo3::types::{PyDict, PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[pyclass(from_py_object)]
 pub struct ParseResult {
@@ -13,6 +14,7 @@ pub struct ParseResult {
     pub named: HashMap<String, Py<PyAny>>,
     pub span: (usize, usize),
     pub field_spans: HashMap<String, (usize, usize)>, // Maps field index/name to (start, end)
+    children: Option<Arc<HashMap<String, Py<ParseResult>>>>,
 }
 
 impl Clone for ParseResult {
@@ -26,6 +28,7 @@ impl Clone for ParseResult {
                 .collect(),
             span: self.span,
             field_spans: self.field_spans.clone(),
+            children: self.children.clone(),
         })
     }
 }
@@ -54,6 +57,7 @@ impl ParseResult {
             named,
             span,
             field_spans: HashMap::new(),
+            children: None,
         }
     }
 
@@ -68,7 +72,72 @@ impl ParseResult {
             named,
             span,
             field_spans,
+            children: None,
         }
+    }
+
+    /// Keep parser-produced children independent of mutable bracket dictionaries.
+    /// Their offsets stay local even when search relocates the parent.
+    pub(crate) fn with_children(
+        mut self,
+        py: Python<'_>,
+        keys: &HashMap<usize, String>,
+    ) -> PyResult<Self> {
+        if keys.is_empty() {
+            return Ok(self);
+        }
+        let mut children = HashMap::with_capacity(keys.len());
+        for key in keys.values() {
+            let value = if let Ok(index) = key.parse::<usize>() {
+                self.fixed.get(index).map(|v| v.clone_ref(py))
+            } else {
+                let path = crate::parser::parse_field_path(key);
+                crate::parser::matching::get_nested_dict_value(&self.named, &path, py)?
+            };
+            if let Some(child) = value.and_then(|v| v.extract::<Py<ParseResult>>(py).ok()) {
+                children.insert(key.clone(), child);
+            }
+        }
+        self.children = Some(Arc::new(children));
+        Ok(self)
+    }
+
+    /// All spans have already been normalized to Python character indices.
+    fn collect_path_spans(
+        &self,
+        output: &Bound<'_, PyDict>,
+        path: &mut Vec<Py<PyAny>>,
+        offset: usize,
+    ) -> PyResult<()> {
+        let py = output.py();
+        for (key, &(start, end)) in &self.field_spans {
+            let depth = path.len();
+            if let Ok(index) = key.parse::<usize>() {
+                path.push(index.into_py_any(py)?);
+            } else {
+                for segment in crate::parser::parse_field_path(key) {
+                    path.push(segment.into_py_any(py)?);
+                }
+            }
+            output.set_item(
+                PyTuple::new(py, path.iter())?,
+                (offset + start, offset + end),
+            )?;
+            if let Some(child) = self
+                .children
+                .as_ref()
+                .and_then(|children| children.get(key))
+            {
+                // A converter override can return a result for another input.
+                // Only a full capture has the child's local coordinate system.
+                let child = child.borrow(py);
+                if child.span == (0, end - start) {
+                    child.collect_path_spans(output, path, offset + start)?;
+                }
+            }
+            path.truncate(depth);
+        }
+        Ok(())
     }
 
     pub fn with_offset(mut self, offset: usize) -> Self {
@@ -303,6 +372,14 @@ impl ParseResult {
                 Ok(false)
             }
         })
+    }
+
+    #[getter]
+    /// Map capture paths to half-open character spans in this result's input.
+    fn path_spans<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let output = PyDict::new(py);
+        self.collect_path_spans(&output, &mut Vec::new(), 0)?;
+        Ok(output)
     }
 
     #[getter]

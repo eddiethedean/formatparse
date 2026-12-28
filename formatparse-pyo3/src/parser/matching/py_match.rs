@@ -20,11 +20,11 @@ pub fn match_with_captures(
     captures: &Captures<'_, str>,
     ctx: &CapturedMatchContext<'_>,
 ) -> PyResult<Option<Py<PyAny>>> {
-    let field_specs = ctx.fields.field_specs;
-    let field_names = ctx.fields.field_names;
-    let normalized_names = ctx.fields.normalized_names;
-    let custom_type_groups = ctx.fields.custom_type_groups;
-    let has_nested_dict_fields = ctx.fields.has_nested_dict_fields;
+    let field_specs = &ctx.fields.field_specs;
+    let field_names = &ctx.fields.field_names;
+    let normalized_names = &ctx.fields.normalized_names;
+    let custom_type_groups = &ctx.fields.custom_type_groups;
+    let has_nested_dict_fields = &ctx.fields.has_nested_dict_fields;
     let pattern = ctx.pattern;
     let py = ctx.py;
     let custom_converters = ctx.custom_converters;
@@ -174,6 +174,7 @@ pub fn match_with_captures(
                         }
                         field_spans.insert(original_name.clone(), (field_start, field_end));
                     } else {
+                        field_spans.insert(fixed.len().to_string(), (field_start, field_end));
                         fixed.push(converted);
                     }
                 } else {
@@ -243,6 +244,7 @@ pub fn match_with_captures(
                         field_spans.insert(original_name.clone(), (field_start, field_end));
                     } else {
                         // Positional field
+                        field_spans.insert(fixed.len().to_string(), (field_start, field_end));
                         fixed.push(converted);
                     }
                 }
@@ -260,23 +262,26 @@ pub fn match_with_captures(
 
     // Create result object (positions are already absolute)
     if evaluate_result {
-        let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans);
+        let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans)
+            .with_children(py, &ctx.fields.child_keys)?;
         // Py::new() is already optimized when GIL is held
         Ok(Some(Py::new(py, parse_result)?.into_py_any(py)?))
     } else {
         // Create Match object with raw captures
         // Note: pattern is static, but Match needs owned String - this is acceptable
         // as Match objects are only created when evaluate_result=False (less common)
-        let match_obj = Match::new(MatchInit {
-            pattern: pattern.to_string(),
-            field_specs: field_specs.to_vec(),
-            field_names: field_names.to_vec(),
-            normalized_names: normalized_names.to_vec(),
-            captures: captures_vec,
-            named_captures,
-            span: (start, end),
-            field_spans,
-        });
+        let match_obj = Match::new(
+            MatchInit {
+                pattern: pattern.to_string(),
+                fields: ctx.fields.clone(),
+                captures: captures_vec,
+                named_captures,
+                span: (start, end),
+                field_spans,
+            },
+            py,
+            custom_converters,
+        );
         Ok(Some(Py::new(py, match_obj)?.into_py_any(py)?))
     }
 }
@@ -288,14 +293,14 @@ pub fn match_layout(
 ) -> PyResult<Option<Py<PyAny>>> {
     let string = ctx.string;
     let pattern = &ctx.original.pattern;
-    let field_specs = ctx.field_specs;
-    let field_names = ctx.field_names;
-    let normalized_names = ctx.normalized_names;
-    let custom_type_groups = ctx.custom_type_groups;
+    let field_specs = &ctx.fields.field_specs;
+    let field_names = &ctx.fields.field_names;
+    let normalized_names = &ctx.fields.normalized_names;
+    let custom_type_groups = &ctx.fields.custom_type_groups;
     let py = ctx.py;
     let custom_converters = ctx.custom_converters;
     let evaluate_result = ctx.evaluate_result;
-    let nested_parsers = ctx.nested_parsers;
+    let nested_parsers = &ctx.fields.nested_parsers;
 
     if let Some(optional) = ctx.optional {
         if let LayoutMatch::Regex(captures) = &matched {
@@ -456,6 +461,7 @@ pub fn match_layout(
                                     }
                                 }
                                 insert_nested_dict(&mut named, &path, converted, py)?;
+                                field_spans.insert(original_name.clone(), (field_start, field_end));
                             } else {
                                 match named.get(original_name) {
                                     Some(existing_value) => {
@@ -528,10 +534,7 @@ pub fn match_layout(
                                     }
                                 }
                                 insert_nested_dict(&mut named, &path, converted, py)?;
-                                if ctx.optional.is_some() {
-                                    field_spans
-                                        .insert(original_name.clone(), (field_start, field_end));
-                                }
+                                field_spans.insert(original_name.clone(), (field_start, field_end));
                             } else {
                                 // Regular flat field name
                                 // Fast path: most fields are not repeated, so check first
@@ -594,21 +597,24 @@ pub fn match_layout(
         }
 
         if evaluate_result {
-            let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans);
+            let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans)
+                .with_children(py, &ctx.fields.child_keys)?;
             // Py::new() is already optimized when GIL is held
             Ok(Some(Py::new(py, parse_result)?.into_py_any(py)?))
         } else {
             // Create Match object with raw captures
-            let match_obj = Match::new(MatchInit {
-                pattern: pattern.to_string(),
-                field_specs: field_specs.to_vec(),
-                field_names: field_names.to_vec(),
-                normalized_names: normalized_names.to_vec(),
-                captures: captures_vec,
-                named_captures,
-                span: (start, end),
-                field_spans,
-            });
+            let match_obj = Match::new(
+                MatchInit {
+                    pattern: pattern.to_string(),
+                    fields: ctx.fields.clone(),
+                    captures: captures_vec,
+                    named_captures,
+                    span: (start, end),
+                    field_spans,
+                },
+                py,
+                custom_converters,
+            );
             // Use Py::new_bound for better performance
             // Py::new() is already optimized when GIL is held
             Ok(Some(Py::new(py, match_obj)?.into_py_any(py)?))
@@ -621,9 +627,9 @@ pub fn match_layout(
 /// Full parse of an empty input when all fields are unconstrained strings.
 fn match_empty_default_string_parse(ctx: &RegexMatchContext<'_>) -> PyResult<Option<Py<PyAny>>> {
     let pattern = &ctx.original.pattern;
-    let field_specs = ctx.field_specs;
-    let field_names = ctx.field_names;
-    let normalized_names = ctx.normalized_names;
+    let field_specs = &ctx.fields.field_specs;
+    let field_names = &ctx.fields.field_names;
+    let normalized_names = &ctx.fields.normalized_names;
     let py = ctx.py;
     let custom_converters = ctx.custom_converters;
     let evaluate_result = ctx.evaluate_result;
@@ -677,9 +683,7 @@ fn match_empty_default_string_parse(ctx: &RegexMatchContext<'_>) -> PyResult<Opt
                         }
                     }
                     insert_nested_dict(&mut named, &path, converted, py)?;
-                    if ctx.optional.is_some() {
-                        field_spans.insert(original_name.clone(), (field_start, field_end));
-                    }
+                    field_spans.insert(original_name.clone(), (field_start, field_end));
                 } else {
                     match named.get(original_name) {
                         Some(existing_value) => {
@@ -711,19 +715,22 @@ fn match_empty_default_string_parse(ctx: &RegexMatchContext<'_>) -> PyResult<Opt
     }
 
     if evaluate_result {
-        let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans);
+        let parse_result = ParseResult::new_with_spans(fixed, named, (start, end), field_spans)
+            .with_children(py, &ctx.fields.child_keys)?;
         Ok(Some(Py::new(py, parse_result)?.into_py_any(py)?))
     } else {
-        let match_obj = Match::new(MatchInit {
-            pattern: pattern.to_string(),
-            field_specs: field_specs.to_vec(),
-            field_names: field_names.to_vec(),
-            normalized_names: normalized_names.to_vec(),
-            captures: captures_vec,
-            named_captures,
-            span: (start, end),
-            field_spans,
-        });
+        let match_obj = Match::new(
+            MatchInit {
+                pattern: pattern.to_string(),
+                fields: ctx.fields.clone(),
+                captures: captures_vec,
+                named_captures,
+                span: (start, end),
+                field_spans,
+            },
+            py,
+            custom_converters,
+        );
         Ok(Some(Py::new(py, match_obj)?.into_py_any(py)?))
     }
 }

@@ -1,4 +1,4 @@
-use crate::parser::matching::{match_layout, FieldCaptureSlices, LayoutMatch, RegexMatchContext};
+use crate::parser::matching::{match_layout, LayoutMatch, RegexMatchContext};
 use crate::pattern_cache::{extract_extra_types_identity, ExtraTypeIdentity};
 use crate::result::ParseResult;
 use fancy_regex::Regex;
@@ -11,7 +11,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Field layout produced at pattern-compile time (narrow interface for matchers).
+#[derive(Default)]
 pub(crate) struct CompiledFields {
+    /// Field index to span key for nested patterns and composed parsers.
+    pub child_keys: HashMap<usize, String>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -19,19 +22,6 @@ pub(crate) struct CompiledFields {
     pub has_nested_dict_fields: Vec<bool>,
     pub nested_parsers: Vec<Option<Arc<FormatParser>>>,
     pub field_count: usize,
-}
-
-impl CompiledFields {
-    pub fn capture_slices(&self) -> FieldCaptureSlices<'_> {
-        FieldCaptureSlices {
-            field_specs: &self.field_specs,
-            field_names: &self.field_names,
-            normalized_names: &self.normalized_names,
-            custom_type_groups: &self.custom_type_groups,
-            has_nested_dict_fields: &self.has_nested_dict_fields,
-            nested_parsers: &self.nested_parsers,
-        }
-    }
 }
 
 #[pyclass(module = "_formatparse", from_py_object)]
@@ -273,6 +263,18 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
+        // Only parser-backed captures can supply child spans. Other custom
+        // converters may return arbitrary results unrelated to this input.
+        let mut child_keys = HashMap::new();
+        let mut position = 0usize;
+        for (i, (spec, name)) in field_specs.iter().zip(&field_names).enumerate() {
+            if matches!(spec.field_type, FieldType::Nested)
+                || matches!(&spec.field_type, FieldType::Custom(t) if source.composed_types.contains_key(t))
+            {
+                child_keys.insert(i, name.clone().unwrap_or_else(|| position.to_string()));
+            }
+            position += usize::from(name.is_none());
+        }
         let field_count = field_specs.len();
         Ok(Self {
             optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
@@ -285,6 +287,7 @@ impl FormatParser {
             search_regex: Arc::new(search_regex),
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
+                child_keys,
                 field_specs,
                 field_names,
                 normalized_names,
@@ -325,7 +328,6 @@ impl FormatParser {
                 } else {
                     &HashMap::new()
                 };
-                let f = &self.fields;
                 return match_layout(
                     LayoutMatch::Regex(captures),
                     &RegexMatchContext {
@@ -334,11 +336,7 @@ impl FormatParser {
                         string,
                         capture_remainder: false,
                         original: self,
-                        field_specs: &f.field_specs,
-                        field_names: &f.field_names,
-                        normalized_names: &f.normalized_names,
-                        custom_type_groups: &f.custom_type_groups,
-                        nested_parsers: &f.nested_parsers,
+                        fields: &self.fields,
                         py,
                         custom_converters: extra_types_ref,
                         evaluate_result,
@@ -412,7 +410,6 @@ impl FormatParser {
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         Python::attach(|py| {
-            let f = &self.fields;
             match_layout(
                 matched,
                 &RegexMatchContext {
@@ -421,11 +418,7 @@ impl FormatParser {
                     case_sensitive,
                     original,
                     optional: original.optional.as_deref(),
-                    field_specs: &f.field_specs,
-                    field_names: &f.field_names,
-                    normalized_names: &f.normalized_names,
-                    custom_type_groups: &f.custom_type_groups,
-                    nested_parsers: &f.nested_parsers,
+                    fields: &self.fields,
                     py,
                     custom_converters: extra_types.unwrap_or(&HashMap::new()),
                     evaluate_result,

@@ -25,6 +25,45 @@ objects under ``ParseResult.named``. Maximum nesting depth when compiling is **1
 Brace-balanced scanning applies in the spec after ``:``. Literal braces in the **pattern**
 string still use ``{{`` and ``}}`` for a single literal brace in pattern text.
 
+.. _capture-paths:
+
+Finding a capture in the original input
+---------------------------------------
+
+Use ``result.path_spans`` to look up a tuple path or iterate over all
+captures. Each ``(start, end)`` pair uses Python character indices, so
+``text[start:end]`` gives the captured text before conversion. A search
+with ``pos`` still counts from the beginning of ``text``.
+
+.. doctest::
+
+   >>> from formatparse import parse
+   >>> text = "👤 Ada|32"
+   >>> nested = parse("👤 {person:{name}|{age:d}}", text)
+   >>> bracketed = parse("👤 {person[name]}|{person[age]:d}", text)
+   >>> path = ("person", "age")
+   >>> nested.path_spans[path] == bracketed.path_spans[path] == (6, 8)
+   True
+   >>> start, end = nested.path_spans[path]
+   >>> text[start:end]
+   '32'
+   >>> nested.named["person"].path_spans[("age",)]
+   (4, 6)
+
+Nested patterns and ``composed_type`` capture the parent too. In this
+example ``nested.path_spans[("person",)]`` is ``(2, 8)``. The bracketed
+pattern captures only the two fields inside ``person``. Its
+``field_spans`` and ``spans`` use the original names such as ``"person[age]"``.
+Child results keep their own offsets relative to the captured substring.
+
+Brackets add string segments, including numeric keys like ``"0"``.
+Dots stay literal, so ``{person.age}`` has the path ``("person.age",)``.
+Positional fields use zero-based integers. Omitted fields have no entry.
+Repeated names follow ``spans`` and keep the last capture, with merged
+datetime fields spanning their fragments. Each lookup of ``path_spans``
+returns a fresh dictionary from saved captures without rerunning the
+parser or converters.
+
 Composition with ``composed_type``
 ----------------------------------
 

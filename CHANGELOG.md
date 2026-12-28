@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ParseResult.path_spans` maps tuple paths to character spans in the original input, including captures inside nested patterns, composed parsers and bracketed fields (#241).
 - Whole-string parsing supports optional named strings such as `{name}, {city?}` (#240). Use `{city}` to retain the previous required-field behavior of `{city?}`. Searches that need more than 64 layouts raise `OptionalFieldLimitError`.
+
+### Fixed
+
+- Eager parsing and searching retain bracketed field spans (#194). Scans retain positional spans, and deferred matches can evaluate nested patterns.
 
 ### Planned
 

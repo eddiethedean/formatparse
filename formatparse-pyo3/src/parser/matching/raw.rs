@@ -3,19 +3,19 @@ use fancy_regex::Captures;
 use formatparse_core::FieldType;
 
 use super::capture::extract_capture;
-use super::FieldCaptureSlices;
+use crate::parser::format_parser::CompiledFields;
 
 pub fn match_with_captures_raw(
     captures: &Captures<'_, str>,
     _string: &str,
     _match_start: usize,
-    fields: &FieldCaptureSlices<'_>,
+    fields: &CompiledFields,
 ) -> Result<Option<RawMatchData>, String> {
-    let field_specs = fields.field_specs;
-    let field_names = fields.field_names;
-    let normalized_names = fields.normalized_names;
-    let custom_type_groups = fields.custom_type_groups;
-    let has_nested_dict_fields = fields.has_nested_dict_fields;
+    let field_specs = &fields.field_specs;
+    let field_names = &fields.field_names;
+    let normalized_names = &fields.normalized_names;
+    let custom_type_groups = &fields.custom_type_groups;
+    let has_nested_dict_fields = &fields.has_nested_dict_fields;
 
     let full_match = captures
         .get(0)
@@ -72,6 +72,9 @@ pub fn match_with_captures_raw(
                             .field_spans
                             .insert(original_name.clone(), (field_start, field_end));
                     } else {
+                        raw_data
+                            .field_spans
+                            .insert(raw_data.fixed.len().to_string(), (field_start, field_end));
                         raw_data.fixed.push(raw_value);
                     }
                 }
