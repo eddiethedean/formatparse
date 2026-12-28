@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Reduced the cost of matching with custom converters, including rows that do not match. Compiled parsers still read live converter metadata on each call (#235).
+
 ### Fixed
 
 - `ParseResult.spans` and `field_spans` now report the first occurrence of a repeated field name, matching `parse` (#234). `spans_for` still returns all occurrences.

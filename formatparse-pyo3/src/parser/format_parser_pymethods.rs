@@ -29,9 +29,7 @@ pub(crate) fn merge_call_extra_types(
         HashMap::new()
     };
     if let Some(provided) = provided {
-        for (k, v) in provided {
-            merged.insert(k.clone(), v.clone_ref(py));
-        }
+        merged.extend(provided);
     }
     Ok(Some(merged))
 }
@@ -49,14 +47,7 @@ impl FormatParser {
         let cached;
         let parser =
             if converters.is_some() || crate::pattern_cache::uses_time_locale(&self.pattern) {
-                let cache_types = Python::attach(|py| {
-                    converters.map(|m| {
-                        m.iter()
-                            .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                            .collect()
-                    })
-                });
-                cached = get_or_create_normalized_parser(&self.pattern, cache_types)?;
+                cached = get_or_create_normalized_parser(&self.pattern, converters)?;
                 cached.as_ref()
             } else {
                 self
@@ -295,14 +286,7 @@ impl FormatParser {
 
         let merged_extra_types =
             Python::attach(|py| merge_call_extra_types(py, &self.stored_extra_types, extra_types))?;
-        let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {
-            let cache_et = merged_extra_types.as_ref().map(|m| {
-                m.iter()
-                    .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                    .collect()
-            });
-            get_or_create_normalized_parser(&self.pattern, cache_et)
-        })?;
+        let parser = get_or_create_normalized_parser(&self.pattern, merged_extra_types.as_ref())?;
         let result =
             parser.search_pattern(string, case_sensitive, merged_extra_types, evaluate_result)?;
         crate::result::normalize_optional_python_result_spans(result, string)
@@ -332,26 +316,13 @@ impl FormatParser {
 
         let merged_extra_types =
             Python::attach(|py| merge_call_extra_types(py, &self.stored_extra_types, extra_types))?;
-        let merged_map = merged_extra_types.unwrap_or_default();
-        let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {
-            let cache_et = if merged_map.is_empty() {
-                None
-            } else {
-                Some(
-                    merged_map
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                        .collect(),
-                )
-            };
-            get_or_create_normalized_parser(&self.pattern, cache_et)
-        })?;
+        let parser = get_or_create_normalized_parser(&self.pattern, merged_extra_types.as_ref())?;
         FindallIter::new(
             parser,
             string.to_string(),
             case_sensitive,
             evaluate_result,
-            merged_map,
+            merged_extra_types.unwrap_or_default(),
             max_matches,
         )?
         .into_iterator(py)

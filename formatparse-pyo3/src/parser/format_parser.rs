@@ -65,22 +65,6 @@ pub struct FormatParser {
 }
 
 impl FormatParser {
-    pub(crate) fn converter_pattern(
-        converter: &Bound<'_, PyAny>,
-    ) -> Option<(String, Option<Arc<ComposedPattern>>)> {
-        let pattern = converter.getattr("pattern").ok()?;
-        let regex = pattern.extract::<String>().ok()?;
-        let source = converter
-            .getattr("_formatparse_composed_parser")
-            .or_else(|_| pattern.getattr("_formatparse_composed_parser"))
-            .ok()
-            .and_then(|parser| {
-                let child = parser.extract::<PyRef<'_, Self>>().ok()?;
-                (child.regex_str == regex).then(|| Arc::clone(&child.source))
-            });
-        Some((regex, source))
-    }
-
     pub fn new(pattern: &str) -> PyResult<Self> {
         Self::new_with_extra_types(pattern, None)
     }

@@ -12,10 +12,10 @@ pub(crate) enum GroupCount {
 }
 
 impl GroupCount {
-    pub(crate) fn read(converter: &Bound<'_, PyAny>) -> Self {
-        match converter.getattr("regex_group_count") {
-            Ok(value) => value.extract::<i64>().map_or(Self::Invalid, Self::Declared),
-            Err(_) => Self::Missing,
+    pub(crate) fn from_value(value: Option<Bound<'_, PyAny>>) -> Self {
+        match value {
+            Some(value) => value.extract::<i64>().map_or(Self::Invalid, Self::Declared),
+            None => Self::Missing,
         }
     }
 
