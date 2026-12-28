@@ -65,9 +65,17 @@ and the complete-layout behavior of ``search`` and ``findall`` are unchanged.
 
 Layout ranking uses the captured text before conversion, so a blank required
 field has the same effect with immediate and deferred evaluation. A converter
-on a lower-ranked layout does not run when a better match succeeds. Empty
-optional fields are skipped before building the result, so parsing
-``/123`` with ``{person?}/{person[id]:d}`` preserves ``person[id]``.
+on a lower-ranked layout does not run when a better match succeeds. Repeated
+built-in scalar fields are checked for equality before calling custom
+converters. For example, two ``:d`` fields can agree even when one captures
+``01`` and the other captures ``1``. Fields with a custom converter still
+need that converter to determine equality.
+
+Empty optional fields are skipped before building the result, so parsing
+``/123`` with ``{person?}/{person[id]:d}`` preserves ``person[id]``. A populated
+field cannot share its key with a dictionary. For example, ``John/123``
+raises ``ValueError`` because ``person`` would have to hold both ``John`` and
+the dictionary. This rule applies in either field order.
 
 Optional layouts apply at the top level. A :doc:`nested or composed parser
 <nesting_and_composition>` embeds the child's complete layout in the parent
@@ -79,7 +87,9 @@ A mismatch returns ``None``. Conversion errors propagate. If deciding the
 result would require more than 64 layouts for one input (including the full
 layout), the parser raises ``formatparse.OptionalFieldLimitError``, a subclass
 of ``RuntimeError``. Up to six optional fields fit within this budget even
-when every layout must be tried.
+when every layout must be tried. Shorter layouts are compiled on demand
+and share a separate cache of 256 entries across all parsers. Evicting a
+layout only means it must be compiled again when needed.
 
 Type Specifiers
 ---------------

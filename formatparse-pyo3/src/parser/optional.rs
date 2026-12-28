@@ -1,15 +1,29 @@
 //! Whole-string optional layouts. Only compile shorter patterns on demand, with
 //! the same compiler as explicit alternatives.
-use super::matching::{capture::extract_capture, LayoutMatch};
+use super::matching::{capture::extract_capture, LayoutMatch, RegexMatchContext};
 use super::FormatParser;
-use formatparse_core::parser::pattern::parse_field;
+use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome};
+use crate::types::conversion::converter_key;
+use formatparse_core::parser::pattern::{parse_field, parse_field_path};
+use lru::LruCache;
+use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MAX_LAYOUTS: usize = 64;
+
+// Bound retained layouts across all parents, independently of the ordinary
+// pattern LRU. Clones share the parent ID and its deterministic layout order.
+const LAYOUT_CACHE_SIZE: usize = 256;
+type LayoutCache = LruCache<(u64, usize), Arc<FormatParser>>;
+static LAYOUTS: Lazy<Mutex<LayoutCache>> =
+    Lazy::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(LAYOUT_CACHE_SIZE).unwrap())));
+static NEXT_PARENT_ID: AtomicU64 = AtomicU64::new(0);
 
 pyo3::create_exception!(
     _formatparse,
@@ -26,10 +40,9 @@ struct Field {
 pub(crate) struct OptionalFields {
     fields: Vec<Field>,
     names: HashSet<String>,
-    // Layout order is input-independent. The parser owns its shorter layouts (at
-    // most MAX_LAYOUTS - 1) so they live as long as it does. Going through the
-    // shared LRU would evict layouts in active use and other callers' patterns.
-    layouts: Mutex<Vec<Option<Arc<FormatParser>>>>,
+    repeated: HashSet<String>,
+    dictionary_roots: HashSet<String>,
+    parent_id: u64,
 }
 
 impl OptionalFields {
@@ -40,6 +53,8 @@ impl OptionalFields {
         let mut fields = Vec::new();
         let mut names = HashSet::new();
         let mut required = HashSet::new();
+        let mut repeated = HashSet::new();
+        let mut dictionary_roots = HashSet::new();
         let mut rest = pattern;
         while let Some(index) = rest.find('{') {
             rest = &rest[index + 1..];
@@ -66,7 +81,14 @@ impl OptionalFields {
                         return Err(PyValueError::new_err("Optional field names must be unique"));
                     }
                 } else {
-                    required.insert(name);
+                    if name.contains('[') {
+                        if let Some(root) = parse_field_path(&name).into_iter().next() {
+                            dictionary_roots.insert(root);
+                        }
+                    }
+                    if !required.insert(name.clone()) {
+                        repeated.insert(name);
+                    }
                 }
             }
             fields.push(Field {
@@ -79,10 +101,13 @@ impl OptionalFields {
                 "A field cannot be both required and optional",
             ));
         }
-        Ok((!names.is_empty()).then_some(Self {
+        dictionary_roots.retain(|root| names.contains(root));
+        Ok((!names.is_empty()).then(|| Self {
             fields,
             names,
-            layouts: Mutex::default(),
+            repeated,
+            dictionary_roots,
+            parent_id: NEXT_PARENT_ID.fetch_add(1, Ordering::Relaxed),
         }))
     }
 
@@ -123,8 +148,9 @@ impl OptionalFields {
         keep: &[usize],
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Arc<FormatParser>> {
-        let lock = || self.layouts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(parser) = lock().get(index).cloned().flatten() {
+        let key = (self.parent_id, index);
+        let lock = || LAYOUTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parser) = lock().get(&key).cloned() {
             return Ok(parser);
         }
         let converters = extra_types.map(|m| {
@@ -137,15 +163,72 @@ impl OptionalFields {
             self.layout(pattern, keep),
             converters,
         )?);
-        let mut layouts = lock();
-        if index >= layouts.len() {
-            layouts.resize_with(index + 1, || None);
-        }
-        Ok(Arc::clone(layouts[index].get_or_insert(parser)))
+        // Release the mutex before dropping evicted parsers. A converter's
+        // Python finalizer can re-enter parsing.
+        let evicted = lock().push(key, Arc::clone(&parser));
+        drop(evicted);
+        Ok(parser)
     }
 
     pub(super) fn contains(&self, name: &Option<String>) -> bool {
         name.as_ref().is_some_and(|n| self.names.contains(n))
+    }
+
+    /// Check constraints that can rule out a layout before calling user code
+    /// or returning a deferred Match. Only named captures participate.
+    pub(super) fn accepts(
+        &self,
+        captures: &fancy_regex::Captures<'_, str>,
+        ctx: &RegexMatchContext<'_>,
+    ) -> PyResult<bool> {
+        if self.repeated.is_empty() && self.dictionary_roots.is_empty() {
+            return Ok(true);
+        }
+        let mut seen = HashMap::new();
+        let mut conflict = None;
+        for (i, name) in ctx.field_names.iter().enumerate() {
+            let Some(name) = name else { continue };
+            if !self.repeated.contains(name) && !self.dictionary_roots.contains(name) {
+                continue;
+            }
+            let Some(cap) = ctx.normalized_names[i]
+                .as_deref()
+                .and_then(|n| captures.name(n))
+            else {
+                continue;
+            };
+            let value = if ctx.capture_remainder && i + 1 == ctx.field_specs.len() {
+                &ctx.string[cap.start()..]
+            } else {
+                cap.as_str()
+            };
+            if self.dictionary_roots.contains(name) {
+                if !value.is_empty() {
+                    conflict = Some(name);
+                }
+                continue;
+            }
+            let spec = &ctx.field_specs[i];
+            // A custom converter can make different strings equal. Leave it,
+            // merged dates and conversion errors to the normal evaluation path.
+            if ctx.custom_converters.contains_key(converter_key(spec)) {
+                continue;
+            }
+            if let ConvertOutcome::Ok(scalar) = convert_builtin_scalar(spec, value) {
+                let converted = scalar.to_py_object(ctx.py)?;
+                if let Some(previous) = seen.insert(name, converted.clone_ref(ctx.py)) {
+                    if !previous.bind(ctx.py).eq(converted.bind(ctx.py))? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        if let Some(name) = conflict {
+            return Err(PyValueError::new_err(format!(
+                "Populated optional field '{name}' conflicts with a required dictionary"
+            )));
+        }
+        Ok(true)
     }
 
     // Score raw captures before invoking converters. Python result spans can
@@ -251,7 +334,7 @@ mod tests {
     use crate::pattern_cache::get_or_create_parser;
 
     #[test]
-    fn shorter_layouts_survive_shared_cache_eviction() {
+    fn shorter_layouts_survive_pattern_eviction_but_share_a_bounded_cache() {
         Python::initialize();
         Python::attach(|py| {
             let parser = FormatParser::new("{name}, {city?}").unwrap();
@@ -265,8 +348,29 @@ mod tests {
             for i in 0..1001 {
                 get_or_create_parser(&format!("eviction {i}"), None).unwrap();
             }
-            let first = first.upgrade().expect("layout was evicted");
-            assert!(Arc::ptr_eq(&first, &layout()));
+            assert!(Arc::ptr_eq(
+                &first.upgrade().expect("layout was evicted"),
+                &layout()
+            ));
+
+            // Keep all parents alive so dropping them cannot mask unbounded
+            // retention. Each miss visits all 63 shorter layouts.
+            let mut parents = Vec::new();
+            for i in 0..=LAYOUT_CACHE_SIZE / (MAX_LAYOUTS - 1) {
+                let pattern = format!("{i}:") + "{id:d}|{a?}|{b?}|{c?}|{d?}|{e?}|{f?}";
+                let parent = FormatParser::new(&pattern).unwrap();
+                assert!(parent
+                    .parse_internal("miss", true, None, true)
+                    .unwrap()
+                    .is_none());
+                parents.push(parent);
+            }
+            assert!(first.upgrade().is_none(), "cold layout remained pinned");
+            assert_eq!(layout().pattern, "{name}");
+            assert!(parser
+                .parse_internal("Ada", true, None, true)
+                .unwrap()
+                .is_some());
         });
     }
 }

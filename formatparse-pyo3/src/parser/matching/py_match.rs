@@ -299,6 +299,11 @@ pub fn match_layout(
     let nested_parsers = ctx.nested_parsers;
 
     if let LayoutMatch::Regex(captures) = matched {
+        if let Some(optional) = ctx.optional {
+            if !optional.accepts(&captures, ctx)? {
+                return Ok(None);
+            }
+        }
         // Pre-allocate with capacity based on expected field count
         let field_count = field_specs.len();
         let mut fixed = Vec::with_capacity(field_count);

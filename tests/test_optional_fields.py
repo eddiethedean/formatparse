@@ -186,3 +186,58 @@ def test_empty_default_strings_skip_optional_before_dict_insertion():
     assert eager.named == deferred.named == {"person": {"name": ""}}
     assert eager.fixed == deferred.fixed == ("",)
     assert eager.spans == deferred.spans == {"person[name]": (0, 0), 0: (0, 0)}
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("tail", ["", "/{suffix?}"])
+def test_repeated_mismatch_skips_converter_before_fallback(deferred, tail):
+    calls = []
+
+    @fp.with_pattern("[A-Za-z]+")
+    def word(value):
+        calls.append(value)
+        if value == "a":
+            raise ValueError("converted a discarded layout")
+        return value
+
+    types = {"Word": word}
+    parser = fp.compile("{prefix?}:{word:Word}:{x}|{x}" + tail, types)
+    result = parser.parse("Hello:a:b|a:b", evaluate_result=not deferred)
+    if deferred:
+        assert calls == []
+        result = result.evaluate_result(extra_types=types)
+    assert result.named == {"word": "Hello", "x": "a:b"}
+    assert result.spans["x"] == (10, 13)
+    assert calls == ["Hello"]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_repeated_builtin_values_use_converted_equality(deferred):
+    parser = fp.compile("{prefix?}:{x:d}|{x:d}")
+    assert parser.parse("a:1|2", evaluate_result=not deferred) is None
+    result = parser.parse("a:01|1", evaluate_result=not deferred)
+    if deferred:
+        result = result.evaluate_result()
+    assert result.named == {"prefix": "a", "x": 1}
+
+
+def test_repeated_builtin_override_preserves_converter_equality():
+    parser = fp.compile("{prefix?}:{x}|{x}", {"s": str.lower})
+    assert parser.parse("a:ONE|one").named == {"prefix": "a", "x": "one"}
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    ("pattern", "text"),
+    [
+        ("{person?}/{person[id]:d}", "John/123"),
+        ("{person[id]:d}/{person?}", "123/John"),
+        ("{person?}/{person[info][id]:d}/{suffix?}", "John/123"),
+    ],
+)
+def test_populated_optional_cannot_overwrite_dictionary(pattern, text, deferred):
+    parser = fp.compile(pattern)
+    with pytest.raises(ValueError, match="person.*dictionary"):
+        parser.parse(text, evaluate_result=not deferred)
+    result = parser.parse("123")
+    assert isinstance(result.named["person"], dict)
