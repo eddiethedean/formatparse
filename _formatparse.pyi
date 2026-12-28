@@ -1,6 +1,6 @@
 """Type stubs for the native ``_formatparse`` extension (PyO3)."""
 
-from collections.abc import Hashable, Iterator, Mapping
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from typing import Any, SupportsIndex
 
 from formatparse.types import BatchConversionError
@@ -102,7 +102,7 @@ def parse(
 ) -> ParseResult | None: ...
 def parse_batch(
     pattern: str,
-    strings: list[str],
+    strings: Sequence[str],
     extra_types: Mapping[str, Any] | None = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,

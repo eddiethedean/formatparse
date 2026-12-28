@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `parse_batch` skips an intermediate copy of list and tuple inputs, reducing overhead for small batches and peak Python memory for large batches (#237).
 - Reduced the cost of matching with custom converters, including rows that do not match. Compiled parsers still read live converter metadata on each call (#235).
 
 ### Fixed

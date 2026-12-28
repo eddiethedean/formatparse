@@ -366,11 +366,15 @@ def parse_batch(
         >>> out[2] is None
         True
     """
-    if isinstance(strings, (str, bytes)):
-        raise TypeError("expected a sequence of strings, not a single str")
+    # The binding snapshots the rows before it calls any converters. Only
+    # exact built-ins can skip list(): subclasses may override iteration.
+    if type(strings) is not list and type(strings) is not tuple:
+        if isinstance(strings, (str, bytes)):
+            raise TypeError("expected a sequence of strings, not a single str")
+        strings = list(strings)
     return _parse_batch(
         pattern,
-        list(strings),
+        strings,
         extra_types,
         case_sensitive,
         evaluate_result,

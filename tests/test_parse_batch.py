@@ -31,6 +31,29 @@ def test_parse_batch_tuple_input():
     assert [r.fixed[0] if r else None for r in out] == [10, 20]
 
 
+@pytest.mark.parametrize("container", [list, tuple])
+def test_parse_batch_respects_custom_iteration(container):
+    class Rows(container):
+        def __iter__(self):
+            return iter(["1", "bad", "3"])
+
+    out = parse_batch("{:d}", Rows(["0"]))
+    assert [r.fixed[0] if r is not None else None for r in out] == [1, None, 3]
+
+
+def test_parse_batch_snapshots_rows_before_calling_converters():
+    rows = ["東京", "Zürich", "☀"]
+
+    @with_pattern(".+")
+    def city(text):
+        rows.clear()
+        return text
+
+    out = parse_batch("{:City}", rows, extra_types={"City": city})
+    assert rows == []
+    assert [r.fixed[0] for r in out] == ["東京", "Zürich", "☀"]
+
+
 def _assert_parse_result_equal(a, b):
     assert (a is None) == (b is None)
     if a is None:
