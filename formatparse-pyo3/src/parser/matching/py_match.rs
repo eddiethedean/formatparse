@@ -151,7 +151,7 @@ fn materialize<'a>(
                 return Ok(None);
             }
         } else if let Some(existing) = named.get(name) {
-            if !super::repeated_equal(
+            if !ParseResult::capture_values_equal(
                 py,
                 existing,
                 &value,
