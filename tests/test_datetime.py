@@ -136,6 +136,28 @@ def test_rfc2822_invalid_offset(weekday, offset):
         match.evaluate_result()
 
 
+@pytest.mark.parametrize("prefix", ["Mon, ", ""])
+def test_rfc2822_weekday_uses_local_date(prefix):
+    # The same instant falls on Sunday in UTC.
+    result = parse("{dt:te}", f"{prefix}15 Jan 2024 00:30:00 +14:00")
+    assert result is not None
+    assert result["dt"].date() == date(2024, 1, 15)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Tue, 15 Jan 2024 10:30:00 +0000", "Sun, 15 Jan 2024 00:30:00 +14:00"],
+)
+def test_rfc2822_rejects_mismatched_weekday(value):
+    with pytest.raises(ValueError, match="weekday"):
+        parse("{dt:te}", value)
+
+    match = parse("{dt:te}", value, evaluate_result=False)
+    assert match is not None
+    with pytest.raises(ValueError, match="weekday"):
+        match.evaluate_result()
+
+
 def test_rfc2822_no_timezone():
     """Test RFC 2822 without timezone"""
     # RFC2822 format requires timezone, so this should return None
@@ -956,11 +978,10 @@ def test_datetime_year_2100():
 def test_rfc2822_various_days():
     """Test RFC 2822 with various day names"""
     days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    for day in days:
-        result = parse("{dt:te}", f"{day}, 25 Dec 2023 10:30:00 +0000")
+    for day, weekday in enumerate(days, start=25):
+        result = parse("{dt:te}", f"{weekday}, {day} Dec 2023 10:30:00 +0000")
         assert result is not None
-        dt = result.named["dt"]
-        assert dt.year == 2023
+        assert result.named["dt"].date() == date(2023, 12, day)
 
 
 def test_http_date_various_formats():

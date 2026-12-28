@@ -556,7 +556,7 @@ def test_mixed_types():
         octal: 0o1000
         hex: 0x1000
         ISO 8601 e.g. 1972-01-20T10:21:36Z
-        RFC2822 e.g. Mon, 20 Jan 1972 10:21:36 +1000
+        RFC2822 e.g. Thu, 20 Jan 1972 10:21:36 +1000
         Global e.g. 20/1/1972 10:21:36 AM +1:00
         US e.g. 1/20/1972 10:21:36 PM +10:30
         ctime() e.g. Sun Sep 16 01:03:52 1973
@@ -609,7 +609,7 @@ def test_mixed_type_variant():
         octal: 0O1000
         hex: 0X1000
         ISO 8601 e.g. 1972-01-20T10:21:36Z
-        RFC2822 e.g. Mon, 20 Jan 1972 10:21:36 +1000
+        RFC2822 e.g. Thu, 20 Jan 1972 10:21:36 +1000
         Global e.g. 20/1/1972 10:21:36 AM +1:00
         US e.g. 1/20/1972 10:21:36 PM +10:30
         ctime() e.g. Sun Sep 16 01:03:52 1973

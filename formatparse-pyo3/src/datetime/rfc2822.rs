@@ -6,7 +6,7 @@ use regex::Regex;
 
 // Cached regex for RFC2822 datetime parsing
 static RE_RFC2822: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+([+-]\d{2}:?\d{2})$").unwrap()
+    Regex::new(r"^(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+([+-]\d{2}:?\d{2})$").unwrap()
 });
 
 /// Parse RFC2822 datetime string and return Python datetime object
@@ -29,13 +29,13 @@ pub fn parse_rfc2822_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
             Some(second_match),
             Some(offset),
         ) = (
-            caps.get(1),
             caps.get(2),
             caps.get(3),
             caps.get(4),
             caps.get(5),
             caps.get(6),
             caps.get(7),
+            caps.get(8),
         ) {
             let day: u8 = day_match
                 .as_str()
@@ -68,6 +68,16 @@ pub fn parse_rfc2822_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
             let tzinfo = parse_timezone(py, offset.as_str())?;
 
             let dt = datetime_class.call1((year, month, day, hour, minute, second, 0, tzinfo))?;
+            if let Some(weekday) = caps.get(1) {
+                // RFC 2822 §3.3 uses the local date. weekday() is Monday-based and locale independent.
+                const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+                let index: usize = dt.call_method0("weekday")?.extract()?;
+                if WEEKDAYS.get(index).copied() != Some(weekday.as_str()) {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "RFC 2822 weekday does not match the date",
+                    ));
+                }
+            }
             return dt.into_py_any(py);
         }
     }
