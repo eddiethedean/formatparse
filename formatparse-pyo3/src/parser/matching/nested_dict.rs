@@ -3,7 +3,7 @@ use pyo3::types::PyDict;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
-pub fn get_nested_dict_value(
+fn get_nested_dict_value(
     named: &HashMap<String, Py<PyAny>>,
     path: &[String],
     py: Python,
@@ -42,8 +42,25 @@ pub fn get_nested_dict_value(
     Ok(Some(current_obj))
 }
 
-/// Insert a value into a nested dict structure in the named HashMap
-pub fn insert_nested_dict(
+/// Bracket aliases share a dictionary path. Compare converted values before
+/// writing so a repeated capture cannot silently replace a conflicting value.
+pub(crate) fn insert_bracketed_capture(
+    named: &mut HashMap<String, Py<PyAny>>,
+    name: &str,
+    value: Py<PyAny>,
+    py: Python<'_>,
+) -> PyResult<bool> {
+    let path = crate::parser::parse_field_path(name);
+    if let Some(existing) = get_nested_dict_value(named, &path, py)? {
+        if !crate::result::ParseResult::capture_values_equal(py, &existing, &value)? {
+            return Ok(false);
+        }
+    }
+    insert_nested_dict(named, &path, value, py)?;
+    Ok(true)
+}
+
+fn insert_nested_dict(
     named: &mut HashMap<String, Py<PyAny>>,
     path: &[String],
     value: Py<PyAny>,

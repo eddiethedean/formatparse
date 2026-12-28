@@ -1,6 +1,6 @@
 use crate::error;
 use crate::parser::findall_iter::FindallIter;
-use crate::parser::format_parser::{CompiledFields, FormatParser};
+use crate::parser::format_parser::FormatParser;
 use crate::pattern_cache::get_or_create_normalized_parser;
 use fancy_regex::Regex;
 use formatparse_core::count_capturing_groups;
@@ -118,15 +118,7 @@ impl FormatParser {
                     regex_case_insensitive: None,
                     search_regex: Arc::clone(&EMPTY_REGEX),
                     search_regex_case_insensitive: None,
-                    fields: Arc::new(CompiledFields {
-                        field_specs: Vec::new(),
-                        field_names: Vec::new(),
-                        normalized_names: Vec::new(),
-                        custom_type_groups: Vec::new(),
-                        has_nested_dict_fields: Vec::new(),
-                        nested_parsers: Vec::new(),
-                        field_count: 0,
-                    }),
+                    fields: Default::default(),
                     name_mapping: HashMap::new(),
                     stored_extra_types: None,
                     allows_empty_default_string_match: false,

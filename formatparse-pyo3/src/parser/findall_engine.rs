@@ -1,9 +1,7 @@
 //! Non-overlapping findall scan (raw fast path and Python fallback).
 
 use crate::parser::format_parser::FormatParser;
-use crate::parser::matching::{
-    match_with_captures, match_with_captures_raw, CapturedMatchContext, FieldCaptureSlices,
-};
+use crate::parser::matching::{match_with_captures, match_with_captures_raw, CapturedMatchContext};
 use crate::parser::raw_match::RawMatchData;
 use crate::results::Results;
 use formatparse_core::FieldType;
@@ -39,7 +37,6 @@ pub(crate) fn findall_matches(
         let search_regex = parser.get_search_regex(case_sensitive);
         let mut last_end = 0;
         let mut raw_path_failed = false;
-        let fields = FieldCaptureSlices::from_parser(&parser);
 
         for cap_result in search_regex.captures_iter(string) {
             if at_limit(raw_results.len()) {
@@ -58,7 +55,7 @@ pub(crate) fn findall_matches(
                 continue;
             }
 
-            match match_with_captures_raw(&captures, string, match_start, &fields) {
+            match match_with_captures_raw(&captures, string, match_start, &parser.fields) {
                 Ok(Some(raw_data)) => {
                     raw_results.push(raw_data);
                     last_end = match_end;
@@ -111,7 +108,7 @@ pub(crate) fn findall_matches(
                 &captures,
                 &CapturedMatchContext {
                     pattern: &parser.pattern,
-                    fields: FieldCaptureSlices::from_parser(&parser),
+                    fields: &parser.fields,
                     py,
                     custom_converters: extra_types_for_matching,
                     evaluate_result,

@@ -1,5 +1,6 @@
 //! LRU cache for compiled [`FormatParser`](crate::parser::FormatParser) instances.
 
+use crate::parser::matching::GroupCount;
 use crate::parser::FormatParser;
 use crate::pattern_normalize;
 use formatparse_core::parser::pattern::ComposedPattern;
@@ -7,99 +8,87 @@ use lru::LruCache;
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-static PATTERN_CACHE: Lazy<Mutex<LruCache<u64, Arc<FormatParser>>>> =
+struct CachedParser {
+    parser: Arc<FormatParser>,
+    group_counts: BTreeMap<String, GroupCount>,
+}
+
+static PATTERN_CACHE: Lazy<Mutex<LruCache<u64, CachedParser>>> =
     Lazy::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(1000).unwrap())));
 
-fn lock_pattern_cache(
-) -> Result<std::sync::MutexGuard<'static, LruCache<u64, Arc<FormatParser>>>, PyErr> {
+fn lock_pattern_cache() -> Result<std::sync::MutexGuard<'static, LruCache<u64, CachedParser>>, PyErr>
+{
     PATTERN_CACHE.lock().map_err(|_| {
         pyo3::exceptions::PyRuntimeError::new_err("formatparse pattern cache mutex was poisoned")
     })
 }
 
-#[derive(PartialEq, Eq, Hash)]
-pub(crate) struct ExtraTypeIdentity {
-    name: String,
-    pattern: String,
-    group_count: i64,
-    composed_source_id: Option<usize>,
+/// Read Python metadata once per lookup. Cache identity, validation and
+/// compilation must all describe the same regex, even for property getters.
+#[derive(Default)]
+pub(crate) struct ConverterSnapshot {
+    pub source: ComposedPattern,
+    pub group_counts: BTreeMap<String, GroupCount>,
 }
 
-/// Sorted metadata that determines the compiled form of each converter.
-/// On cache hits, read composition metadata from the source used at compilation.
-pub(crate) fn extract_extra_types_identity(
-    py: Python<'_>,
-    extra_types: &Option<HashMap<String, Py<PyAny>>>,
-    compiled_source: Option<&ComposedPattern>,
-) -> Vec<ExtraTypeIdentity> {
-    let mut out = Vec::new();
-    if let Some(extra_types) = extra_types {
-        for (name, converter_obj) in extra_types {
-            let converter_ref = converter_obj.bind(py);
-            let (pattern, composed_source_id) = match compiled_source {
-                Some(source) => (
-                    source
+impl ConverterSnapshot {
+    pub fn read(py: Python<'_>, converters: Option<&HashMap<String, Py<PyAny>>>) -> Self {
+        let mut snapshot = Self::default();
+        if let Some(converters) = converters {
+            for (name, converter) in converters {
+                let converter = converter.bind(py);
+                if let Some((pattern, child)) = FormatParser::converter_pattern(converter) {
+                    snapshot
+                        .source
                         .custom_patterns
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_default(),
-                    source
-                        .composed_types
-                        .get(name)
-                        .map(|child| Arc::as_ptr(child) as usize),
-                ),
-                None => FormatParser::converter_pattern(converter_ref)
-                    .map(|(pattern, child)| {
-                        (
-                            pattern,
-                            child.as_ref().map(|child| Arc::as_ptr(child) as usize),
-                        )
-                    })
-                    .unwrap_or_default(),
-            };
-            const GC_MISSING: i64 = -1;
-            const GC_NONE: i64 = -2;
-            let gc_tag = match converter_ref.getattr("regex_group_count") {
-                Ok(v) => {
-                    if v.is_none() {
-                        GC_NONE
-                    } else if let Ok(n) = v.extract::<i64>() {
-                        n
-                    } else {
-                        GC_MISSING
+                        .insert(name.clone(), pattern);
+                    if let Some(child) = child {
+                        snapshot.source.composed_types.insert(name.clone(), child);
                     }
                 }
-                Err(_) => GC_MISSING,
-            };
-            out.push(ExtraTypeIdentity {
-                name: name.clone(),
-                pattern,
-                group_count: gc_tag,
-                composed_source_id,
-            });
+                snapshot
+                    .group_counts
+                    .insert(name.clone(), GroupCount::read(converter));
+            }
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        snapshot
     }
-    out
-}
 
-/// Create a cache key hash from pattern and `extra_types`.
-///
-/// Composition depends on a child's format and converters even when its standalone
-/// regex matches a plain converter's regex. Cached parsers retain the child source.
-///
-/// Callers must verify cache hits (see `FormatParser::matches_pattern_cache_request`)
-/// because hash keys can theoretically collide.
-fn create_cache_key_hash(pattern: &str, extra_types: &[ExtraTypeIdentity]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    pattern.hash(&mut hasher);
-    extra_types.hash(&mut hasher);
-    hasher.finish()
+    fn cache_key(&self, pattern: &str) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        pattern.hash(&mut hasher);
+        // The ordered map includes converters without a pattern, too.
+        for (name, count) in &self.group_counts {
+            name.hash(&mut hasher);
+            count.hash(&mut hasher);
+            self.source.custom_patterns.get(name).hash(&mut hasher);
+            self.source
+                .composed_types
+                .get(name)
+                .map(Arc::as_ptr)
+                .hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn matches(&self, pattern: &str, cached: &CachedParser) -> bool {
+        let source = &cached.parser.source;
+        source.format == pattern
+            && cached.group_counts == self.group_counts
+            && source.custom_patterns == self.source.custom_patterns
+            && source.composed_types.len() == self.source.composed_types.len()
+            && self.source.composed_types.iter().all(|(name, child)| {
+                source
+                    .composed_types
+                    .get(name)
+                    .is_some_and(|other| Arc::ptr_eq(child, other))
+            })
+    }
 }
 
 /// Get or create a FormatParser from cache
@@ -117,34 +106,28 @@ pub(crate) fn get_or_create_normalized_parser(
     extra_types: Option<HashMap<String, Py<PyAny>>>,
 ) -> PyResult<Arc<FormatParser>> {
     Python::attach(|py| -> PyResult<Arc<FormatParser>> {
-        let identity = extract_extra_types_identity(py, &extra_types, None);
-        let cache_key = create_cache_key_hash(normalized, &identity);
-
-        let cached = {
-            let mut cache = lock_pattern_cache()?;
-            cache.get(&cache_key).cloned()
-        };
-
-        if let Some(cached_parser) = cached {
-            if cached_parser.matches_pattern_cache_request(py, normalized, &identity) {
-                return Ok(cached_parser);
-            }
-            let warnings = py.import("warnings")?;
-            let msg = "formatparse pattern cache: hash collision or stale entry (e.g. \
-                       mutated converter.pattern on a cached extra_types dict); recompiling";
-            warnings.call_method1("warn", (msg,))?;
-        }
-
-        let parser = Arc::new(FormatParser::from_normalized_pattern(
-            normalized.to_owned(),
-            extra_types,
-        )?);
-
+        let mut snapshot = ConverterSnapshot::read(py, extra_types.as_ref());
+        let key = snapshot.cache_key(normalized);
         {
             let mut cache = lock_pattern_cache()?;
-            cache.put(cache_key, parser.clone());
+            if let Some(entry) = cache.get(&key) {
+                if snapshot.matches(normalized, entry) {
+                    return Ok(Arc::clone(&entry.parser));
+                }
+            }
         }
 
+        snapshot.source.format = normalized.to_owned();
+        let parser = Arc::new(FormatParser::from_source(
+            Arc::new(snapshot.source),
+            extra_types,
+            Some(&snapshot.group_counts),
+        )?);
+        let entry = CachedParser {
+            parser: Arc::clone(&parser),
+            group_counts: snapshot.group_counts,
+        };
+        lock_pattern_cache()?.put(key, entry);
         Ok(parser)
     })
 }

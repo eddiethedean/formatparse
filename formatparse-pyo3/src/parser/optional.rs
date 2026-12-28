@@ -1,6 +1,6 @@
 //! Whole-string optional layouts. Only compile shorter patterns on demand, with
 //! the same compiler as explicit alternatives.
-use super::matching::{capture::extract_capture, LayoutMatch, RegexMatchContext};
+use super::matching::{LayoutMatch, RegexMatchContext};
 use super::FormatParser;
 use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome};
 use crate::types::conversion::{converter_key, validate_alignment_precision_for_capture};
@@ -186,23 +186,18 @@ impl OptionalFields {
         }
         let mut seen = HashMap::new();
         let mut conflict = None;
-        let mut offset = 0;
-        for (i, spec) in ctx.field_specs.iter().enumerate() {
-            let group_offset = offset;
-            offset += ctx.custom_type_groups[i] + usize::from(spec.has_alignment_capture());
-            let checked_name = ctx.field_names[i].as_ref().filter(|name| {
+        for (i, spec) in ctx.fields.field_specs.iter().enumerate() {
+            let checked_name = ctx.fields.field_names[i].as_ref().filter(|name| {
                 self.repeated.contains(*name) || self.dictionary_roots.contains(*name)
             });
             let check_alignment = spec.alignment.is_some() && spec.precision.is_some();
             if !check_alignment && checked_name.is_none() {
                 continue;
             }
-            let Some(cap) =
-                extract_capture(captures, i, ctx.normalized_names, spec, i + 1, group_offset)
-            else {
+            let Some(cap) = ctx.fields.capture(captures, i) else {
                 continue;
             };
-            let value = if ctx.capture_remainder && i + 1 == ctx.field_specs.len() {
+            let value = if ctx.capture_remainder && i + 1 == ctx.fields.field_specs.len() {
                 &ctx.string[cap.start()..]
             } else {
                 cap.as_str()
@@ -249,25 +244,22 @@ impl OptionalFields {
     ) -> usize {
         let fields = &parser.fields;
         let mut blanks = 0;
-        let mut offset = 0;
-        for (i, spec) in fields.field_specs.iter().enumerate() {
-            if !self.contains(&fields.field_names[i]) {
+        for (i, name) in fields.field_names.iter().enumerate() {
+            if !self.contains(name) {
                 let empty = match matched {
                     LayoutMatch::EmptyDefaultStrings => true,
                     LayoutMatch::Regex(captures) => {
-                        extract_capture(captures, i, &fields.normalized_names, spec, i + 1, offset)
-                            .is_some_and(|cap| {
-                                if parser.capture_remainder && i + 1 == fields.field_count {
-                                    cap.start() == input_len
-                                } else {
-                                    cap.start() == cap.end()
-                                }
-                            })
+                        fields.capture(captures, i).is_some_and(|cap| {
+                            if parser.capture_remainder && i + 1 == fields.field_count {
+                                cap.start() == input_len
+                            } else {
+                                cap.start() == cap.end()
+                            }
+                        })
                     }
                 };
                 blanks += usize::from(empty);
             }
-            offset += fields.custom_type_groups[i] + usize::from(spec.has_alignment_capture());
         }
         blanks
     }
