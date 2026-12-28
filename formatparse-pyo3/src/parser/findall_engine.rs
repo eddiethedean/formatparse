@@ -77,11 +77,15 @@ pub(crate) fn findall_matches(
             custom_converters: extra_types.unwrap_or(&empty),
             evaluation: &evaluation,
         };
+        let stream = (!evaluate_result && !parser.fields.repeated_fields.is_empty())
+            .then(|| pyo3::types::PyDict::new(py));
         while !at_limit(results.len()) {
             let Some(captures) = cursor.next(search_regex, string)? else {
                 break;
             };
-            if let Some(result) = cursor.resolve(captures, search_regex, string, &ctx, false)? {
+            if let Some(result) =
+                cursor.resolve(captures, search_regex, string, &ctx, stream.as_ref())?
+            {
                 cursor.accept();
                 results.push(result);
             }

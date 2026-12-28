@@ -71,6 +71,8 @@ def test_parse_no_match(benchmark):
         ("{x:F}|{x:F}", "1", ".0|2.0"),
         ("{x:F}{x:F}", "1", ".02.0"),
         ("{x:d}|{x:d}", "0", "1|2"),
+        ("{x:d}{x:d}", "0", "12"),
+        ("{x:w}{x:w}", "a", "b"),
         ("{x:d}|{x:d}", "0", "1|0x2"),
         ("{x:8d}|{x:8d}", "0", "1|2"),
         ("{x:>8F}|{x:>8F}", "0", "1.0|2.0"),
@@ -82,6 +84,17 @@ def test_search_rejected_pair(benchmark, pattern, digit, tail):
     parser = compile(pattern)
     text = digit * 4000 + tail
     assert benchmark(parser.search, text) is None
+
+
+@pytest.mark.benchmark
+def test_deferred_case_insensitive_padding(benchmark):
+    parser = compile("{x:X>8F}|{x:X>8F}")
+    text = "x" * 4000 + "1.0|2.0"
+
+    def scan():
+        return next(parser.findall_iter(text, evaluate_result=False)).evaluate_result()
+
+    assert benchmark(scan) is None
 
 
 @pytest.mark.benchmark

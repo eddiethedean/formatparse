@@ -321,7 +321,7 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
         max_matches: Option<usize>,
-    ) -> PyResult<Py<FindallIter>> {
+    ) -> PyResult<Py<PyAny>> {
         validate_input_length(string).map_err(PyValueError::new_err)?;
 
         if string.contains('\0') {
@@ -344,17 +344,15 @@ impl FormatParser {
             };
             get_or_create_normalized_parser(&self.pattern, cache_et)
         })?;
-        Py::new(
-            py,
-            FindallIter::new(
-                parser,
-                string.to_string(),
-                case_sensitive,
-                evaluate_result,
-                merged_map,
-                max_matches,
-            )?,
-        )
+        FindallIter::new(
+            parser,
+            string.to_string(),
+            case_sensitive,
+            evaluate_result,
+            merged_map,
+            max_matches,
+        )?
+        .into_iterator(py)
     }
 
     /// Restore normalized pattern state without treating it as raw source again.

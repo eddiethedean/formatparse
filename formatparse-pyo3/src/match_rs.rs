@@ -38,7 +38,7 @@ impl Evaluation {
     }
 
     pub(crate) fn result_list(&self, py: Python<'_>, items: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
-        if matches!(self, Self::Deferred(Some(_))) {
+        if matches!(self, Self::Deferred(_)) {
             // A list populated via PyList_SetItem can keep its elements in
             // opaque C storage on PyPy. Append so the GC sees the entire cycle.
             let list = PyList::empty(py);

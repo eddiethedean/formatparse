@@ -284,7 +284,7 @@ impl FormatParser {
             };
             let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref());
             while let Some(captures) = cursor.next(regex, string)? {
-                if let Some(result) = cursor.resolve(captures, regex, string, &ctx, true)? {
+                if let Some(result) = cursor.resolve(captures, regex, string, &ctx, None)? {
                     return Ok(Some(result));
                 }
             }

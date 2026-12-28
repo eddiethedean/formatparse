@@ -35,13 +35,15 @@ class _FixedDecimal:
         # Decimal requires an explicit fill with an alignment and zero flag.
         # Normalize >08F to 0>8F, respecting an existing fill character.
         spec = re.sub(
-            r"^(.?)([<>=^])([+ -]?)0(?=\d)", lambda m: (m[1] or "0") + m[2] + m[3], spec
+            r"^(.?)([<>=^])([+ -]?#?)0(?=\d)",
+            lambda m: (m[1] or "0") + m[2] + m[3],
+            spec,
         )
         rendered = self._render(spec)
         # Digit and sign fills can make distinct values indistinguishable.
         # Only check these formats, comparing against the rounded, unpadded
         # value, so normal decimal formatting stays independent of parsing.
-        fill = re.fullmatch(r"([+\-\d.])[<>=^]([+ -]?)\d+(\.\d+)?F", spec)
+        fill = re.fullmatch(r"([+\-\d.])[<>=^]([+ -]?)#?\d+,?(\.\d+)?F", spec)
         if fill:
             plain = self._render(fill[2] + (fill[3] or "") + "F")
             if rendered != plain:
@@ -59,17 +61,18 @@ class _FixedDecimal:
         return rendered
 
     def _render(self, spec: str) -> str:
-        if isinstance(self.value, float) and not math.isfinite(self.value):
+        if (isinstance(self.value, float) and not math.isfinite(self.value)) or (
+            isinstance(self.value, Decimal) and self.value.is_infinite()
+        ):
             # Implicit zero padding would place digits before INF or NAN.
-            return format(self.value, re.sub(r"^([+ -]?)0(?=\d)", r"\1", spec))
+            return format(float(self.value), re.sub(r"^([+ -]?#?)0(?=\d)", r"\1", spec))
         if not isinstance(self.value, Decimal):
             # Preserve Python's default precision and binary float rounding.
             return format(self.value, spec)
-        if self.value.is_infinite():
-            # As with Decimal NaN, pad with spaces. A zero before INF would
-            # turn the spelling into an invalid numeric token.
-            spec = re.sub(r"^([+ -]?)0(?=\d)", r"\1", spec)
-            return format(float(self.value), spec)
+        # Older Decimal implementations reject the redundant alternate
+        # form flag when the result already includes a decimal point.
+        if "#" in spec and not spec.endswith(".0F"):
+            spec = re.sub(r"^((?:.?[<>=^])?[+ -]?)#(?=[\d,.F])", r"\1", spec)
         if self.value.is_nan():
             return format(self.value, spec).replace("NaN", "NAN")
         # Decimal.__format__ may omit the point for integral values. A bare

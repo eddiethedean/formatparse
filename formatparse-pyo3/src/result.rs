@@ -4,7 +4,7 @@ use crate::unicode_offsets::{
 };
 use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PySlice, PyString, PyTuple};
+use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -72,6 +72,24 @@ fn repr_trunc(s: &str, max_chars: usize) -> String {
 }
 
 impl ParseResult {
+    // A deferred scan may need to save a result until an earlier match
+    // is requested. Keep converter outputs in Python containers during
+    // that interval so the GC can see cycles through the owning match.
+    pub(crate) fn park_values(&mut self, window: &Bound<'_, PyDict>) -> PyResult<()> {
+        let fixed = PyList::empty(window.py());
+        for value in self.fixed.drain(..) {
+            fixed.append(value)?;
+        }
+        window.set_item("fixed", fixed)?;
+        window.set_item("named", std::mem::take(&mut self.named))
+    }
+
+    pub(crate) fn restore_values(&mut self, window: &Bound<'_, PyDict>) -> PyResult<()> {
+        self.fixed = window.call_method1("pop", ("fixed",))?.extract()?;
+        self.named = window.call_method1("pop", ("named",))?.extract()?;
+        Ok(())
+    }
+
     pub fn new(
         fixed: Vec<Py<PyAny>>,
         named: HashMap<String, Py<PyAny>>,

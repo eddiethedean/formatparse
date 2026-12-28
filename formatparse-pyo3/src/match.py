@@ -80,3 +80,32 @@ class Match:
                     self._scan["override"] = _ScanPass(self._scan["live"])
                 state = self._scan["override"]
         return self._raw.evaluate_result(extra_types=converters, _state=state)
+
+
+class FindallIter:
+    """Yield non-overlapping matches one at a time from a single input string.
+
+    Use findall_iter() to avoid building the full list of matches. Each call
+    scans one string, so matches cannot span separate chunks of input.
+    """
+
+    # A converter can own this iterator. Keep both mappings visible to the GC.
+    __slots__ = ("_converters", "_raw", "_stream")
+
+    def __init__(self, raw, converters):
+        self._raw = raw
+        self._stream = {}
+        self._converters = converters
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        item = self._raw._next(self._stream, self._converters)
+        if item is None:
+            self._stream.clear()
+            raise StopIteration
+        return item
+
+    def __repr__(self):
+        return "<FindallIter>"

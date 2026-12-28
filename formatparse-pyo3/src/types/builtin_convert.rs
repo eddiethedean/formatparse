@@ -88,6 +88,17 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     v.map_err(|_| format!("Could not convert '{}' to integer", value))
 }
 
+// The outer regex already enforced case sensitivity. Use the captured
+// character's actual width when stripping case variants such as K and K.
+pub(crate) fn decimal_fill(fill: char) -> impl Fn(char) -> bool + Copy {
+    move |c: char| {
+        c.eq_ignore_ascii_case(&fill)
+            || ((!c.is_ascii() || !fill.is_ascii())
+                && (c.to_lowercase().eq(fill.to_lowercase())
+                    || c.to_uppercase().eq(fill.to_uppercase())))
+    }
+}
+
 // A fill may also be a sign, digit or part of a special value. Prefer
 // an intact numeric token over stripping characters from that token.
 pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String {
@@ -107,15 +118,7 @@ pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String 
     // At most one character from a non-numeric padding run can be
     // part of a sign, decimal point, INF or NAN. Try both edges together
     // for centered values, keeping the longest valid spelling first.
-    // The regex already enforced the caller's case policy. In an
-    // insensitive match the captured padding can use another case, even
-    // one with a different UTF-8 width (e.g. K and the Kelvin sign).
-    let is_fill = |c: char| {
-        c.eq_ignore_ascii_case(&fill)
-            || ((!c.is_ascii() || !fill.is_ascii())
-                && (c.to_lowercase().eq(fill.to_lowercase())
-                    || c.to_uppercase().eq(fill.to_uppercase())))
-    };
+    let is_fill = decimal_fill(fill);
     let left = if align == '<' {
         0
     } else {

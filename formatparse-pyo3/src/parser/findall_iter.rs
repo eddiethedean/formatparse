@@ -1,9 +1,11 @@
 use super::scan::ScanCursor;
+use crate::match_rs::Evaluation;
 use crate::parser::format_parser::FormatParser;
 use crate::parser::matching::{match_with_captures_raw, CapturedMatchContext};
 use crate::unicode_offsets::ByteCharIndexCursor;
 use formatparse_core::FieldType;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,12 +17,12 @@ use std::sync::Arc;
 /// you only consume matches sequentially. It does **not** implement arbitrary chunked
 /// file I/O or cross-chunk backtracking; use line-by-line reads only when your pattern
 /// cannot span physical line breaks.
-#[pyclass(module = "_formatparse", name = "FindallIter")]
+#[pyclass(module = "_formatparse", name = "_FindallIter")]
 pub struct FindallIter {
     parser: Arc<FormatParser>,
     haystack: String,
     case_sensitive: bool,
-    evaluation: crate::match_rs::Evaluation,
+    evaluate_result: bool,
     fast_path: bool,
     extra_types: HashMap<String, Py<PyAny>>,
     max_matches: Option<usize>,
@@ -56,7 +58,7 @@ impl FindallIter {
             parser,
             haystack,
             case_sensitive,
-            evaluation: crate::match_rs::Evaluation::new(evaluate_result, Some(&extra_types))?,
+            evaluate_result,
             fast_path,
             extra_types,
             max_matches,
@@ -64,6 +66,15 @@ impl FindallIter {
             span_cursor: ByteCharIndexCursor::default(),
             ascii_haystack,
         })
+    }
+
+    pub(crate) fn into_iterator(mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        // The iterator can itself be owned by a converter. Keep the
+        // snapshot alongside the scan state, outside the native cursor.
+        let converters =
+            (!self.extra_types.is_empty()).then(|| std::mem::take(&mut self.extra_types));
+        let class = py.import("_formatparse")?.getattr("FindallIter")?;
+        Ok(class.call1((Py::new(py, self)?, converters))?.unbind())
     }
 
     fn at_match_limit(&self) -> bool {
@@ -97,14 +108,21 @@ impl FindallIter {
 
 #[pymethods]
 impl FindallIter {
-    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
-        slf
-    }
-
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+    fn _next(
+        &mut self,
+        py: Python<'_>,
+        stream: &Bound<'_, PyDict>,
+        converters: Option<Py<PyDict>>,
+    ) -> PyResult<Option<Py<PyAny>>> {
         if self.at_match_limit() {
             return Ok(None);
         }
+        let extra_types = converters.as_ref().map(|map| map.extract(py)).transpose()?;
+        let evaluation = if self.evaluate_result {
+            Evaluation::Eager
+        } else {
+            Evaluation::Deferred(converters)
+        };
         let regex = self.parser.get_search_regex(self.case_sensitive);
         while let Some(caps) = self.cursor.next(regex, &self.haystack)? {
             if self.fast_path {
@@ -123,12 +141,12 @@ impl FindallIter {
                 pattern: &self.parser.pattern,
                 fields: &self.parser.fields,
                 py,
-                custom_converters: &self.extra_types,
-                evaluation: &self.evaluation,
+                custom_converters: extra_types.as_ref().unwrap_or(&self.extra_types),
+                evaluation: &evaluation,
             };
-            if let Some(result) = self
-                .cursor
-                .resolve(caps, regex, &self.haystack, &ctx, false)?
+            if let Some(result) =
+                self.cursor
+                    .resolve(caps, regex, &self.haystack, &ctx, Some(stream))?
             {
                 self.cursor.accept();
                 self.matches_emitted += 1;
@@ -137,9 +155,5 @@ impl FindallIter {
             }
         }
         Ok(None)
-    }
-
-    fn __repr__(&self) -> String {
-        "<FindallIter>".to_string()
     }
 }

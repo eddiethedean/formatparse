@@ -4,7 +4,7 @@ use super::matching::{match_with_captures, values_equal, CapturedMatchContext};
 use super::raw_match::convert_value_raw;
 use crate::match_rs::{Evaluation, Match};
 use crate::result::ParseResult;
-use crate::types::builtin_convert::{decimal_text, parse_integer_text};
+use crate::types::builtin_convert::{decimal_fill, decimal_text, parse_integer_text};
 use crate::types::conversion::converter_key;
 use crate::unicode_offsets::ByteCharIndexCursor;
 use fancy_regex::{Captures, Regex};
@@ -22,7 +22,6 @@ pub(super) struct ScanCursor {
     accepted_end: Option<usize>,
     candidate_end: usize,
     shared_text: Option<Arc<str>>,
-    chain: Option<Py<PyDict>>,
     chain_start: usize,
     overlap_end: usize,
 }
@@ -35,7 +34,9 @@ struct LeadingPair {
 
 enum PairKind {
     Word,
-    Integer,
+    Integer {
+        right_fill: Option<char>,
+    },
     Number {
         exact: bool,
         left_pad: Option<(char, char)>,
@@ -66,7 +67,12 @@ impl ScanCursor {
             }
             let kind = match spec.field_type {
                 FieldType::Word | FieldType::Letters => PairKind::Word,
-                FieldType::Integer if unbounded_decimal_integer(spec) => PairKind::Integer,
+                FieldType::Integer if unbounded_decimal_integer(spec) => {
+                    let right = &fields.field_specs[next];
+                    PairKind::Integer {
+                        right_fill: right.fill.filter(|_| right.alignment == Some('=')),
+                    }
+                }
                 FieldType::Float | FieldType::GeneralNumber | FieldType::Scientific => {
                     PairKind::Number {
                         exact: spec.original_type_char == Some('F'),
@@ -120,7 +126,9 @@ impl ScanCursor {
                     }
                     let (a, b) = (left.as_str(), right.as_str());
                     match pair.kind {
-                        PairKind::Word if prefix.is_empty() && left.end() < right.start() => {
+                        // A greedy unbounded first capture keeps its end on
+                        // shorter suffixes, even when the fields are adjacent.
+                        PairKind::Word if prefix.is_empty() => {
                             // The only equal suffix has the same byte length.
                             Some(if a.len() > b.len() && a.ends_with(b) {
                                 a.len() - b.len()
@@ -128,8 +136,8 @@ impl ScanCursor {
                                 a.len()
                             })
                         }
-                        PairKind::Integer if left.end() < right.start() => {
-                            integer_suffix_start(a, b, &text[left.end()..])
+                        PairKind::Integer { right_fill } => {
+                            integer_suffix_start(a, b, &text[left.end()..], right_fill)
                         }
                         PairKind::Number {
                             exact,
@@ -180,23 +188,34 @@ impl ScanCursor {
         regex: &Arc<Regex>,
         text: &str,
         ctx: &CapturedMatchContext<'_>,
-        search: bool,
+        stream: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Option<Py<PyAny>>> {
         if !self.retry_overlaps || matches!(ctx.evaluation, Evaluation::Eager) {
             return match_with_captures(&captures, ctx);
         }
         let first = captures.get(0).expect("checked by next");
         let mut span = (first.start(), first.end());
-        let limit = if search {
-            text.len().saturating_add(1)
-        } else {
+        let mut chain = None;
+        let limit = if let Some(stream) = stream {
             let (limit, farthest) = window_bounds(regex, text, &captures, ctx)?;
-            if self.chain.is_none() || self.overlap_end <= first.start() {
-                self.chain = Some(PyDict::new(ctx.py).unbind());
-                self.chain_start = first.start();
-            }
+            // Keep the chain on the Python stream so an override can safely
+            // refer back to its iterator even on runtimes without tp_traverse.
+            let current = match stream.get_item("chain")? {
+                Some(previous) if self.overlap_end > first.start() => {
+                    previous.cast_into::<PyDict>()?
+                }
+                _ => {
+                    let new = PyDict::new(ctx.py);
+                    stream.set_item("chain", &new)?;
+                    self.chain_start = first.start();
+                    new
+                }
+            };
+            chain = Some(current.unbind());
             self.overlap_end = self.overlap_end.max(farthest);
             limit
+        } else {
+            text.len().saturating_add(1)
         };
         if builtin_mismatch(&captures, ctx) {
             while let Some(other) = self.next(regex, text)? {
@@ -230,7 +249,7 @@ impl ScanCursor {
         Ok(Some(ctx.evaluation.wrap_scan(
             ctx.py,
             raw,
-            self.chain.as_ref().map(|chain| (chain, first.start())),
+            chain.as_ref().map(|chain| (chain, first.start())),
         )?))
     }
 
@@ -291,8 +310,8 @@ fn probe_start(caps: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>) -> usiz
             // introduce a radix prefix or double as the numeric sign.
             let token = first.as_str();
             let rest = match spec.decimal_padding() {
-                Some(('>' | '^' | '=', fill)) if token.starts_with(fill) => {
-                    token.trim_start_matches(fill)
+                Some(('>' | '^' | '=', fill)) if token.starts_with(decimal_fill(fill)) => {
+                    token.trim_start_matches(decimal_fill(fill))
                 }
                 None if token.starts_with([' ', '\t']) => token.trim_start_matches([' ', '\t']),
                 _ => token.trim_start_matches(char::is_numeric),
@@ -422,6 +441,12 @@ impl DeferredScan {
                 .cast_into::<PyDict>()?;
             if let Some(pending) = window.get_item("pending")? {
                 window.del_item("pending")?;
+                if !pending.is_none() {
+                    pending
+                        .cast::<ParseResult>()?
+                        .borrow_mut()
+                        .restore_values(&window)?;
+                }
                 return Ok(pending.unbind());
             }
             cursor.position = window
@@ -463,11 +488,18 @@ impl DeferredScan {
         let result = self.resolve_window(ctx, cursor, limit)?;
         if position > start || start != self.start {
             let window = state.call_method1("window", (start,))?;
-            if !window.is_none() {
+            if let Ok(window) = window.cast::<PyDict>() {
                 if position > start {
                     window.set_item("resume", position)?;
                 }
                 if start != self.start {
+                    if !result.is_none(ctx.py) {
+                        result
+                            .bind(ctx.py)
+                            .cast::<ParseResult>()?
+                            .borrow_mut()
+                            .park_values(window)?;
+                    }
                     window.set_item("pending", &result)?;
                 }
             }
@@ -477,13 +509,23 @@ impl DeferredScan {
     }
 }
 
-fn integer_suffix_start(left: &str, right: &str, rest: &str) -> Option<usize> {
-    // Compare decimal suffix widths even when the target uses another base.
+fn integer_suffix_start(
+    left: &str,
+    right: &str,
+    rest: &str,
+    right_fill: Option<char>,
+) -> Option<usize> {
+    // Compare the actual target width after removing sign-aware padding
+    // and converting radix prefixes, just as for the final capture.
     let decimal;
-    let target = if right.contains(['x', 'X', 'o', 'O', 'b', 'B']) {
-        decimal = parse_integer_text(&FieldSpec::default(), right)
-            .ok()?
-            .to_string();
+    let target = if right_fill.is_some() || right.contains(['x', 'X', 'o', 'O', 'b', 'B']) {
+        let spec = FieldSpec {
+            alignment: Some('='),
+            fill: right_fill,
+            original_type_char: Some('d'),
+            ..FieldSpec::default()
+        };
+        decimal = parse_integer_text(&spec, right).ok()?.to_string();
         decimal.as_str()
     } else {
         right
@@ -589,25 +631,33 @@ mod tests {
     use crate::parser::FormatParser;
 
     #[test]
-    fn deferred_probe_skips_stable_digits_after_literal_prefix() {
+    fn deferred_probe_skips_stable_runs() {
         Python::initialize();
         Python::attach(|py| {
-            let pattern = "1{x:F}|{x:F}";
-            let parser = FormatParser::new(pattern).unwrap();
-            let text = "1".repeat(4000) + ".0|2.0";
-            let ctx = CapturedMatchContext {
-                pattern,
-                fields: &parser.fields,
-                py,
-                custom_converters: &HashMap::new(),
-                evaluation: &Evaluation::Eager,
-            };
-            let caps = parser
-                .get_search_regex(true)
-                .captures(text.as_str())
-                .unwrap()
-                .unwrap();
-            assert_eq!(probe_start(&caps, &ctx), 3998);
+            for (pattern, text, expected) in [
+                ("1{x:F}|{x:F}", "1".repeat(4000) + ".0|2.0", 3998),
+                ("{x:X>8F}|{x:X>8F}", "x".repeat(4000) + "1.0|2.0", 3999),
+                (
+                    "{x:K>8F}|{x:K>8F}",
+                    "K".repeat(4000) + "1.0|2.0",
+                    3999 * "K".len(),
+                ),
+            ] {
+                let parser = FormatParser::new(pattern).unwrap();
+                let ctx = CapturedMatchContext {
+                    pattern,
+                    fields: &parser.fields,
+                    py,
+                    custom_converters: &HashMap::new(),
+                    evaluation: &Evaluation::Eager,
+                };
+                let caps = parser
+                    .get_search_regex(false)
+                    .captures(text.as_str())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(probe_start(&caps, &ctx), expected, "{pattern}");
+            }
         });
     }
 
@@ -617,6 +667,10 @@ mod tests {
         Python::attach(|_| {
             for (pattern, digit, tail) in [
                 ("{x:d}|{x:d}", "0", "1|2"),
+                ("{x:d}{x:d}", "0", "12"),
+                ("{x:w}{x:w}", "a", "b"),
+                ("{x:l}{x:l}", "a", "b"),
+                ("{x:d}|{x:*=8d}", "0", "1|****2"),
                 ("{x:d}|{x:d}", "0", "1|0x2"),
                 ("{x:d}|{x:d}", "0", "1|0o2"),
                 ("{x:d}|{x:d}", "0", "1|0b10"),

@@ -38,7 +38,8 @@ sign and digits with ``=`` alignment. A valid decimal keeps all its digits
 and its sign, even if one of them is also the fill character. Formatting an
 ``int``, ``float`` or ``Decimal`` raises ``ValueError`` if padding would change
 the rounded value or sign when parsed again. For example, ``{:1>8F}`` would turn ``2.0`` into
-``111112.0``. Use a space or another nonnumeric fill to avoid ambiguity.
+``111112.0``. This check also applies with the alternate form flag (``#``) or
+comma grouping. Use a space or another nonnumeric fill to avoid ambiguity.
 Alphabetic fill follows the pattern's case sensitivity. For ``{:08F}``,
 infinity and NaN use spaces so their spellings remain parseable.
 

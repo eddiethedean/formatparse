@@ -148,6 +148,15 @@ cache distinguishes different ``LC_TIME`` settings.
    >>> parse("{:%H:%M%z}", "12:30+0530")[0].isoformat()
    '12:30:00+05:30'
 
+With ``:tt``, ``:ta``, ``:te`` and ``:th``, a numeric offset ends after two minute
+digits. A numeric field can follow it without a separator.
+
+.. doctest::
+
+   >>> record = parse("{t:tt}{id:02d}", "12:34 +010042")
+   >>> record["t"].isoformat(), record["id"]
+   ('12:34:00+01:00', 42)
+
 Numeric offsets require hours from 0 through 23 and minutes from 0 through 59.
 An invalid component raises ``ValueError`` during conversion. Some patterns,
 including ``:tg``, can reject malformed offsets during matching.

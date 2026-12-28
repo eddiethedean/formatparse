@@ -1191,3 +1191,171 @@ def test_implicit_zero_padding_special_float_roundtrip(spec, value):
     assert len(rendered) == len(format(value, spec))
     parsed = pattern.parse(rendered, case_sensitive=True).fixed[0]
     assert parsed.is_nan() if math.isnan(value) else parsed == Decimal(value)
+
+
+@pytest.mark.parametrize("value", [2, 2.0, Decimal("2.0")])
+@pytest.mark.parametrize("spec", ["->#10.2F", "1>10,.2F", "1=+#10.2F", "->#10,.2F"])
+def test_decimal_flags_cannot_hide_ambiguous_padding(value, spec):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    with pytest.raises(ValueError, match="ambiguous"):
+        pattern.format((value,))
+
+
+@pytest.mark.parametrize("spec", ["+#08F", "#08.0F"])
+@pytest.mark.parametrize("value", [math.inf, -math.inf, math.nan, Decimal("-Infinity")])
+def test_alternate_form_specials_preserve_width_and_sign(spec, value):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    text = pattern.format((value,))
+    assert len(text) == 8
+    parsed = pattern.parse(text).fixed[0]
+    assert parsed.is_nan() if math.isnan(value) else parsed == value
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    "kind,token,tail,expected",
+    [
+        ("w", "猫", "éé", "é"),
+        ("l", "a", "bb", "b"),
+        ("d", "0", "122", 2),
+        ("d", "0", "11", 1),
+    ],
+)
+def test_adjacent_retries_keep_first_matching_suffix(
+    api, deferred, kind, token, tail, expected
+):
+    pattern = ("{x:" + kind + "}") * 2
+    text = token * 1000 + tail
+    raw = match(api, pattern, text, deferred=deferred)
+    result = raw.evaluate_result() if deferred else raw
+    start = 0 if kind == "d" and tail == "11" else len(text) - 2
+    assert result.span == (start, len(text))
+    assert result["x"] == expected
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("fill,pad", [("X", "x"), ("K", "K"), ("É", "é")])
+def test_deferred_case_folded_padding_keeps_retry_spans(api, fill, pad):
+    field = "{x:" + fill + ">8F}"
+    text = pad * 1000 + "12.0|2.0"
+    (item,) = deferred_items(api, field + "|" + field, text)
+    assert item.evaluate_result().span == (1001, len(text))
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "kind,stamp",
+    [
+        ("tt", "12:34"),
+        ("ta", "1/1/2025 12:34"),
+        ("te", "21 Nov 2011 10:21:36"),
+        ("th", "21/Nov/2011:10:21:36"),
+    ],
+)
+@pytest.mark.parametrize("zone,minutes", [("+0100", 60), ("-01:30", -90)])
+def test_timezone_leaves_digits_for_next_field(api, kind, stamp, zone, minutes):
+    prefix = stamp + " " + zone
+    pattern = "{t:" + kind + "}{id:02d}"
+    for deferred in (False, True):
+        raw = match(api, pattern, prefix + "42", deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result["t"].utcoffset() == timedelta(minutes=minutes)
+        assert result["id"] == 42
+        assert result.spans["id"] == (len(prefix), len(prefix) + 2)
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize(
+    "spec,target",
+    [("*=8d", "****2"), ("*=8d", "+****2"), ("1=8d", "11112"), ("*=8d", "****0x2")],
+)
+def test_integer_retry_uses_second_fields_fill(api, spec, target):
+    pattern = "{x:d}|{x:" + spec + "}"
+    text = "12|" + target
+    for deferred in (False, True):
+        raw = match(api, pattern, text, deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result.span == (1, len(text))
+        assert result["x"] == 2
+
+
+def assert_collected(ref):
+    for _ in range(5):
+        gc.collect()
+        if ref() is None:
+            return
+    assert ref() is None
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("override", [False, True])
+def test_unread_pending_result_releases_converter(api, override):
+    class Owner:
+        def __call__(self, text):
+            return self
+
+    def create_cycle():
+        owner = Owner()
+        extra = {"w": owner}
+        owner.items = deferred_items(
+            api, "{x:w}|{x:w}", "a|a|a|a", None if override else extra
+        )
+        result = owner.items[-1].evaluate_result(
+            extra_types=extra if override else None
+        )
+        assert result["x"] is owner
+        return weakref.ref(owner)
+
+    assert_collected(create_cycle())
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+@pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize("supplied", [True, False])
+def test_stream_override_releases_iterator(compiled, bound, supplied):
+    class Owner:
+        def __call__(self, text):
+            return text
+
+    def create_cycle():
+        owner = Owner()
+        pattern = "{x:w}|{x:w}"
+        text = "a|a|a|a"
+        convert = owner.__call__ if bound else owner
+        extra = {"w": convert} if supplied else None
+        owner.items = (
+            fp.compile(pattern, extra_types=extra).findall_iter(
+                text, evaluate_result=False
+            )
+            if compiled
+            else fp.findall_iter(
+                pattern, text, extra_types=extra, evaluate_result=False
+            )
+        )
+        assert isinstance(owner.items, fp.FindallIter)
+        assert iter(owner.items) is owner.items
+        assert next(owner.items).evaluate_result(extra_types={"w": convert})["x"] == "a"
+        return weakref.ref(owner)
+
+    assert_collected(create_cycle())
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+def test_pending_values_keep_identity_and_spans(api):
+    sentinel = object()
+    calls = []
+
+    def convert(text):
+        calls.append(text)
+        return sentinel
+
+    first, second = deferred_items(
+        api, "{:w}|{x:w}|{x:w}", "猫|a|a|b|c|c", {"w": convert}
+    )
+    assert second.evaluate_result()[0] is sentinel
+    saved = first.evaluate_result()
+    assert saved[0] is saved["x"] is sentinel
+    assert saved.spans[0] == (0, 1)
+    assert saved.spans_for("x") == [(2, 3), (4, 5)]
+    assert calls == ["猫", "a", "a", "b", "c", "c"]

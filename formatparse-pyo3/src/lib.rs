@@ -274,7 +274,7 @@ fn findall_iter(
     case_sensitive: bool,
     evaluate_result: bool,
     max_matches: Option<usize>,
-) -> PyResult<Py<FindallIter>> {
+) -> PyResult<Py<PyAny>> {
     formatparse_core::validate_input_length(string)
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
 
@@ -304,17 +304,15 @@ fn findall_iter(
             .unwrap_or_default()
     });
 
-    Py::new(
-        py,
-        FindallIter::new(
-            parser,
-            string.to_string(),
-            case_sensitive,
-            evaluate_result,
-            et_map,
-            max_matches,
-        )?,
-    )
+    FindallIter::new(
+        parser,
+        string.to_string(),
+        case_sensitive,
+        evaluate_result,
+        et_map,
+        max_matches,
+    )?
+    .into_iterator(py)
 }
 
 /// Compile a pattern into a FormatParser for reuse.
@@ -486,6 +484,6 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("Match", m.getattr("Match")?)?;
     m.add_class::<Results>()?;
-    m.add_class::<FindallIter>()?;
+    m.add("FindallIter", m.getattr("FindallIter")?)?;
     Ok(())
 }
