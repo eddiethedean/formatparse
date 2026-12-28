@@ -46,6 +46,10 @@ class FixedTzOffset(tzinfo):
         self._offset_minutes: int = offset_minutes
         self._name: str = name
 
+    def __reduce__(self) -> tuple[type[FixedTzOffset], tuple[int, str]]:
+        """Rebuild the native timezone from its constructor arguments."""
+        return type(self), (self._offset_minutes, self._name)
+
     def __repr__(self) -> str:
         return repr(self._rust_tz)
 
