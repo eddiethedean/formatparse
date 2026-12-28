@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- RFC 2822 fields (`:te`) now raise `ValueError` when a supplied weekday disagrees with the local calendar date (#219).
 - `ParseResult.spans` and `field_spans` now report the first occurrence of a repeated field name, matching `parse` (#234). `spans_for` still returns all occurrences.
 - Reject malformed dictionary field names such as `{a[]}` and `{a[b]c}` at compile time to prevent silent changes to result keys (#223).
 - Uppercase `:F` now returns `decimal.Decimal` directly from the input, preserving significant digits and trailing zeros. Use `:f` for a Python `float`. Both types accept signed `nan` and `inf`.

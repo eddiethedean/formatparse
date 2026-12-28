@@ -47,7 +47,10 @@ custom ``@with_pattern`` converter (see :doc:`custom_types`).
 RFC 2822 Format (``:te``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Parse RFC 2822 email date format:
+The weekday is optional. If supplied, it must match the local calendar date
+in the email header, even when the UTC date differs
+(`RFC 2822 section 3.3 <https://www.rfc-editor.org/rfc/rfc2822.html#section-3.3>`_).
+A mismatch raises ``ValueError`` when the field is converted.
 
 .. doctest::
 
@@ -56,6 +59,8 @@ Parse RFC 2822 email date format:
    True
    >>> result.named['date'].year
    2024
+   >>> parse("{date:te}", "15 Jan 2024 10:30:00 +0000")["date"] == result["date"]
+   True
 
 Global Date Format (``:tg``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
