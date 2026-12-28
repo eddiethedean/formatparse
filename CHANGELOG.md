@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compiled parsers now offer `is_match`, `count_matches` and `match_mask` for filtering and counting without calling converters or building a Python match per hit (#251).
 - Conversion exceptions now expose `formatparse_context` with the failing capture's path, type specifier and character span in the original input (#244).
 - `parse_batch(..., collect_errors=True)` returns indexed `BatchConversionError` objects for failed conversions and continues parsing later rows. Mismatches still return `None` (#245).
 - `ParseResult.spans_for(name)` returns all character spans of a repeated named field in capture order (#242).

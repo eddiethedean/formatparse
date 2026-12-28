@@ -13,6 +13,7 @@ pub mod findall_engine;
 pub mod findall_iter;
 pub mod format_parser;
 pub mod format_parser_pymethods;
+mod match_only;
 pub mod matching;
 pub mod raw_match;
 pub(crate) mod scan;

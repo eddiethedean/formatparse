@@ -117,6 +117,34 @@ impl ScanCursor {
         }
     }
 
+    /// Use the same start positions for find_from_pos and captures_from_pos.
+    /// In particular, a custom \G assertion sees the position after an empty hit.
+    fn advance_empty(&mut self, text: &str, start: usize) -> bool {
+        self.position = next_char(text, start);
+        // Omit an empty match immediately following a nonempty match.
+        self.accepted_end != Some(start)
+    }
+
+    pub(super) fn count_without_captures(regex: &Regex, text: &str) -> PyResult<usize> {
+        let mut cursor = Self::default();
+        let mut count = 0;
+        while cursor.position <= text.len() {
+            let Some(hit) = regex
+                .find_from_pos(text, cursor.position)
+                .map_err(crate::error::fancy_regex_match_error)?
+            else {
+                break;
+            };
+            if hit.start() == hit.end() && !cursor.advance_empty(text, hit.start()) {
+                continue;
+            }
+            cursor.candidate_end = hit.end();
+            cursor.accept();
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// Retry a failed repeated field inside the rejected match. Ordinary
     /// fields (especially padded text) retain their boundaries.
     pub(super) fn next<'t>(
@@ -134,7 +162,11 @@ impl ScanCursor {
             let full = captures.get(0).ok_or_else(|| {
                 pyo3::exceptions::PyRuntimeError::new_err("regex match missing capture group 0")
             })?;
-            self.position = if self.retry_overlaps || full.start() == full.end() {
+            if full.start() == full.end() {
+                if !self.advance_empty(text, full.start()) {
+                    continue;
+                }
+            } else if self.retry_overlaps {
                 let skip = self.leading_pair.as_ref().and_then(|pair| {
                     let left = captures.get(pair.first)?;
                     let right = captures.get(pair.next)?;
@@ -184,20 +216,12 @@ impl ScanCursor {
                         _ => None,
                     }
                 });
-                full.start()
-                    + skip.unwrap_or_else(|| {
-                        text[full.start()..]
-                            .chars()
-                            .next()
-                            .map_or(1, char::len_utf8)
-                    })
+                self.position = match skip {
+                    Some(n) if n > 0 => full.start() + n,
+                    _ => next_char(text, full.start()),
+                };
             } else {
-                full.end()
-            };
-            // As in captures_iter, omit an empty match immediately following
-            // a nonempty match. At end of input the cursor moves past len().
-            if full.start() == full.end() && self.accepted_end == Some(full.end()) {
-                continue;
+                self.position = full.end();
             }
             self.candidate_end = full.end();
             return Ok(Some(captures));
@@ -612,6 +636,61 @@ fn decimal_width(number: &str, exact: bool) -> Option<i64> {
     Some(if exact { width } else { width.clamp(-324, 310) })
 }
 
+pub(super) fn normalize_decimal_digits<const N: usize>(inputs: [&str; N]) -> Option<[String; N]> {
+    Python::attach(|py| {
+        let decimal = py.import("unicodedata").ok()?.getattr("decimal").ok()?;
+        let mut cache = HashMap::new();
+        let mut normalize = |s: &str| -> Option<String> {
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii() {
+                        return Some(c);
+                    }
+                    if c.is_whitespace() {
+                        return Some(' ');
+                    }
+                    if let Some(&digit) = cache.get(&c) {
+                        return Some(digit);
+                    }
+                    let n: u32 = decimal.call1((c,)).ok()?.extract().ok()?;
+                    let digit = char::from_digit(n, 10)?;
+                    cache.insert(c, digit);
+                    Some(digit)
+                })
+                .collect()
+        };
+        let mut normalized = inputs.map(|_| String::new());
+        for (input, output) in inputs.into_iter().zip(&mut normalized) {
+            *output = normalize(input)?;
+        }
+        Some(normalized)
+    })
+}
+
+/// Compare exact numeric spellings without constructing Python Decimals or
+/// rounding through a binary float. The regex already validated both tokens.
+pub(super) fn decimal_equal(left: &str, right: &str) -> bool {
+    if !left.is_ascii() || !right.is_ascii() {
+        return normalize_decimal_digits([left, right]).is_some_and(|[a, b]| decimal_equal(&a, &b));
+    }
+    fn parts(s: &str) -> Option<(bool, i64, String)> {
+        let s = s.trim();
+        let unsigned = s.trim_start_matches(['+', '-']);
+        let (mantissa, _) = split_exponent(unsigned)?;
+        let digits = mantissa.replace('.', "");
+        let significant = digits.trim_matches('0');
+        if significant.is_empty() {
+            return Some((false, 0, String::new()));
+        }
+        Some((
+            s.starts_with('-'),
+            decimal_width(unsigned, true)?,
+            significant.to_ascii_lowercase(),
+        ))
+    }
+    matches!((parts(left), parts(right)), (Some(a), Some(b)) if a == b)
+}
+
 /// Dropping a significant integer digit reduces the magnitude by at least
 /// one power of ten. Skip impossible suffixes instead of reconverting a long
 /// number at every digit. Leave a digit either way for float rounding.
@@ -619,31 +698,9 @@ fn decimal_suffix_start(left: &str, right: &str, exact: bool) -> Option<usize> {
     if !left.is_ascii() || !right.is_ascii() {
         // Match Decimal's Unicode digit semantics. Perform the arithmetic
         // in characters and translate the chosen position back to bytes.
-        return Python::attach(|py| {
-            let decimal = py.import("unicodedata").ok()?.getattr("decimal").ok()?;
-            let mut cache = HashMap::new();
-            let mut normalize = |s: &str| -> Option<String> {
-                s.chars()
-                    .map(|c| {
-                        if c.is_ascii() {
-                            return Some(c);
-                        }
-                        if c.is_whitespace() {
-                            return Some(' ');
-                        }
-                        if let Some(&digit) = cache.get(&c) {
-                            return Some(digit);
-                        }
-                        let n: u32 = decimal.call1((c,)).ok()?.extract().ok()?;
-                        let digit = char::from_digit(n, 10)?;
-                        cache.insert(c, digit);
-                        Some(digit)
-                    })
-                    .collect()
-            };
-            let skip = decimal_suffix_start(&normalize(left)?, &normalize(right)?, exact)?;
-            Some(left.char_indices().nth(skip).map_or(left.len(), |(i, _)| i))
-        });
+        let [a, b] = normalize_decimal_digits([left, right])?;
+        let skip = decimal_suffix_start(&a, &b, exact)?;
+        return Some(left.char_indices().nth(skip).map_or(left.len(), |(i, _)| i));
     }
     let spaces = left.len() - left.trim_start().len();
     if spaces > 0 {
