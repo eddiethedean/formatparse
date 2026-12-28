@@ -16,7 +16,17 @@ impl CompiledFields {
         captures: &'a Captures<'a, str>,
         i: usize,
     ) -> Option<fancy_regex::Match<'a>> {
-        let group = self.capture_indices[i];
+        self.capture_at(captures, i, 0)
+    }
+
+    /// An embedded layout numbers its groups relative to the enclosing field.
+    pub(in crate::parser) fn capture_at<'a>(
+        &self,
+        captures: &'a Captures<'a, str>,
+        i: usize,
+        base: usize,
+    ) -> Option<fancy_regex::Match<'a>> {
+        let group = base + self.capture_indices[i];
         // Only positional alignment uses the unpadded inner group. Named
         // fields have always included their padding in the outer capture.
         if self.field_names[i].is_none() && self.field_specs[i].has_alignment_capture() {

@@ -180,3 +180,75 @@ def test_zero_width_with_repeated_captures():
     parser = fp.compile("{x:Token}{x:Token}", {"Token": never})
     assert parser.count_matches("猫🙂") == 3
     assert parser.count_matches("") == 1
+
+
+@pytest.mark.parametrize(
+    "pattern, valid, invalid",
+    [
+        ("{row[item]:d}|{[row][item]:d}", "01|1", "1|2"),
+        ("{[row][item]:d}|{row[item]:d}", "1|01", "2|1"),
+        ("{id:d}|{[id]:d}", "1|01", "1|2"),
+        ("{r[i]:x}|{[r][i]:d}", "a|10", "10|10"),
+        ("{r[i]:d}|{[r][i]:d}|{r[i]:d}", "01|1|1", "1|2|1"),
+        ("{child:{r[i]:d}/{[r][i]:d}}", "01/1", "1/2"),
+        ("{r[i]:{a[b]:d}}|{[r][i]:{[a][b]:d}}", "01|1", "1|2"),
+        ("{r[i]:{a:d}/{b:d}}|{[r][i]:{b:d}/{a:d}}", "01/2|02/1", "1/2|1/2"),
+    ],
+)
+def test_dictionary_aliases_share_repeated_constraints(pattern, valid, invalid):
+    parser = fp.compile("ID=" + pattern)
+    good, bad = "ID=" + valid, "ID=" + invalid
+    assert parser.parse(good) is not None
+    assert parser.parse(bad) is None
+    assert parser.is_match(good)
+    assert not parser.is_match(bad)
+    assert parser.match_mask([good, bad]) == [True, False]
+    assert parser.count_matches(f"{bad} {good} {bad}") == 1
+
+
+@pytest.mark.parametrize(
+    "child, valid, invalid",
+    [
+        ("{n:d}", "01|1", "01|2"),
+        ("{:d}", "1|01", "1|02"),
+        ("{inner:{n:d}}", "01|1", "02|1"),
+        ("{row[value]:{n:d}}", "01|1", "01|2"),
+        ("{n:d}:{label}", "01:猫|1:猫", "01:猫|1:犬"),
+        ("{n:F}", "1.20|1.2", "1.20|1.3"),
+    ],
+)
+def test_repeated_nested_values(child, valid, invalid):
+    field = "{r[i]:" + child + "}"
+    parser = fp.compile("ID=" + field + "|" + field + "!")
+    good, bad = f"ID={valid}!", f"ID={invalid}!"
+    assert parser.parse(good, evaluate_result=False).evaluate_result() is not None
+    assert parser.parse(bad) is None
+    assert parser.is_match(good)
+    assert not parser.is_match(bad)
+    assert parser.match_mask([bad, good]) == [False, True]
+    assert parser.count_matches(f"{good} {bad} {good}") == 2
+
+
+def test_nested_constraints_inherit_case_sensitivity():
+    parser = fp.compile("{x:{a:d}ID{a:d}}")
+    rows = ["1id1", "1ID1", "1id2"]
+    assert parser.is_match(rows[0])
+    assert not parser.is_match(rows[0], case_sensitive=True)
+    assert parser.match_mask(rows) == [True, True, False]
+    assert parser.match_mask(rows, case_sensitive=True) == [False, True, False]
+    assert parser.count_matches(", ".join(rows)) == 2
+    assert parser.count_matches(", ".join(rows), case_sensitive=True) == 1
+
+
+def test_nested_equality_respects_custom_patterns_without_conversion():
+    @fp.with_pattern(r"([A-Z]+)", regex_group_count=1)
+    def token(text):
+        pytest.fail("converter ran")
+
+    field = "{r[i]:{tag:Token}-{n:d}}"
+    parser = fp.compile("ID=" + field + "|" + field, {"Token": token})
+    rows = ["ID=A-01|A-1", "ID=A-01|a-1", "ID=A-01|A-2"]
+    assert parser.match_mask(rows) == [True, False, False]
+    assert parser.count_matches(" ".join(rows)) == 1
+    assert parser.is_match(rows[0])
+    assert not parser.is_match(rows[0], extra_types={"d": token})

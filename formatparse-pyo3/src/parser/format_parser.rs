@@ -12,9 +12,15 @@ use formatparse_core::{FieldSpec, FieldType};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(super) type Converters = HashMap<String, Py<PyAny>>;
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FieldKey {
+    Positional(usize),
+    Named(Vec<String>),
+}
 
 /// Field layout produced at pattern-compile time (narrow interface for matchers).
 #[derive(Default)]
@@ -24,6 +30,11 @@ pub(crate) struct CompiledFields {
     /// Fields whose alignment or nested pattern needs checking after a regex hit.
     pub checked_fields: Vec<usize>,
     pub repeated_fields: Vec<(usize, usize)>,
+    /// Different spellings of the same dictionary path, e.g. a[b] and [a][b].
+    /// Keep these separate from the name pairs used for scan retries.
+    pub aliases: Vec<(usize, usize)>,
+    /// Only needed if two aliased children use different field names or order.
+    pub(super) value_indices: OnceLock<BTreeMap<FieldKey, usize>>,
     pub field_specs: Vec<FieldSpec>,
     pub field_names: Vec<Option<String>>,
     pub normalized_names: Vec<Option<String>>,
@@ -216,11 +227,20 @@ impl FormatParser {
 
         let mut first_by_name = HashMap::new();
         let mut repeated_fields = Vec::new();
+        let mut aliases = Vec::new();
+        let mut first_by_path = HashMap::new();
+        let has_brackets = has_nested_dict_fields.iter().any(|&v| v);
         for (i, name) in field_names.iter().enumerate() {
             if let Some(name) = name {
                 let first = *first_by_name.entry(name).or_insert(i);
                 if first != i {
                     repeated_fields.push((first, i));
+                } else if has_brackets {
+                    let path = super::parse_field_path(name);
+                    let original = *first_by_path.entry(path).or_insert(i);
+                    if original != i {
+                        aliases.push((original, i));
+                    }
                 }
             }
         }
@@ -253,6 +273,8 @@ impl FormatParser {
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
                 repeated_fields,
+                aliases,
+                value_indices: OnceLock::new(),
                 checked_fields,
                 strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
                 field_specs,
