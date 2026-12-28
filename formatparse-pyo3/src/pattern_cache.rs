@@ -134,7 +134,7 @@ impl ConverterSnapshot {
 
 pub(crate) fn uses_time_locale(pattern: &str) -> bool {
     pattern.contains('%')
-        && ["%x", "%X", "%c", "%b", "%B"]
+        && ["%x", "%X", "%c", "%b", "%B", "%a", "%A"]
             .iter()
             .any(|code| pattern.contains(code))
 }
@@ -155,7 +155,7 @@ pub(crate) fn get_or_create_normalized_parser(
 ) -> PyResult<Arc<FormatParser>> {
     Python::attach(|py| -> PyResult<Arc<FormatParser>> {
         let mut snapshot = ConverterSnapshot::read(py, extra_types);
-        // Locale composites and month names are cached at pattern or match
+        // Locale composites and calendar names are cached at pattern or match
         // time. Query LC_TIME only for formats which can depend on it.
         let time_locale = if uses_time_locale(normalized) {
             let locale = py.import("locale")?;

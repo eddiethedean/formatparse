@@ -45,15 +45,20 @@ pub(crate) fn locale_patterns(format: &str) -> PyResult<HashMap<char, String>> {
     Ok(patterns)
 }
 
-/// Use the same one-based month tables as strptime for split aliases.
-pub(crate) fn month_names() -> PyResult<HashMap<(char, String), usize>> {
+/// Use one-based months and ISO weekday numbers (Monday = 1).
+pub(crate) fn calendar_names() -> PyResult<HashMap<(char, String), usize>> {
     Python::attach(|py| {
         let locale = py.import("_strptime")?.getattr("LocaleTime")?.call0()?;
         let mut names = HashMap::new();
-        for (code, attr) in [('b', "a_month"), ('B', "f_month")] {
-            let months: Vec<String> = locale.getattr(attr)?.extract()?;
-            for (number, name) in months.into_iter().enumerate().skip(1) {
-                names.insert((code, name), number);
+        for (code, attr, start) in [
+            ('b', "a_month", 1),
+            ('B', "f_month", 1),
+            ('a', "a_weekday", 0),
+            ('A', "f_weekday", 0),
+        ] {
+            let table: Vec<String> = locale.getattr(attr)?.extract()?;
+            for (number, name) in table.into_iter().skip(start).enumerate() {
+                names.insert((code, name), number + 1);
             }
         }
         Ok(names)

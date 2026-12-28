@@ -374,7 +374,7 @@ pub(super) struct DateParts {
     regex: regex::Regex,
     compact: Option<regex::Regex>,
     codes: Vec<char>,
-    months: std::collections::HashMap<(char, String), usize>,
+    names: std::collections::HashMap<(char, String), usize>,
 }
 
 impl DateParts {
@@ -390,8 +390,8 @@ impl DateParts {
         } else {
             None
         };
-        let months = if codes.contains(&'b') || codes.contains(&'B') {
-            crate::datetime::strftime::month_names().unwrap_or_default()
+        let names = if codes.iter().any(|&code| "aAbB".contains(code)) {
+            crate::datetime::strftime::calendar_names().unwrap_or_default()
         } else {
             Default::default()
         };
@@ -399,7 +399,7 @@ impl DateParts {
             regex,
             compact,
             codes,
-            months,
+            names,
         })
     }
 }
@@ -424,6 +424,23 @@ fn offset_key(text: &str) -> String {
         offset.replace_range(..1, "+");
     }
     offset
+}
+
+// Keep ASCII captures borrowed. Strip padding after converting Unicode
+// digits so e.g. a non-ASCII zero behaves like an ASCII zero.
+fn numeric_component(code: char, text: &str) -> Option<Cow<'_, str>> {
+    fn trim(code: char, text: &str) -> &str {
+        match code {
+            'm' | 'd' | 'M' | 'S' | 'j' | 'V' => text.trim_start().trim_start_matches('0'),
+            'f' => text.trim_end_matches('0'),
+            _ => text,
+        }
+    }
+    if text.is_ascii() {
+        return Some(Cow::Borrowed(trim(code, text)));
+    }
+    let [digits] = super::scan::normalize_decimal_digits([text])?;
+    Some(Cow::Owned(trim(code, &digits).to_owned()))
 }
 
 fn dates_equal<'a, 'b>(
@@ -463,13 +480,7 @@ fn dates_equal<'a, 'b>(
                 // of the same component overwrite one another, as in strptime.
                 match code {
                     'y' | 'Y' => {
-                        // Both year directives accept Unicode decimal digits.
-                        let mut year = if text.is_ascii() {
-                            Cow::Borrowed(text)
-                        } else {
-                            let [digits] = super::scan::normalize_decimal_digits([text])?;
-                            Cow::Owned(digits)
-                        };
+                        let mut year = numeric_component(code, text)?;
                         if code == 'y' {
                             let short = year.parse::<u16>().ok()?;
                             let century = if short <= 68 { 2000 } else { 1900 };
@@ -477,25 +488,43 @@ fn dates_equal<'a, 'b>(
                         }
                         result.insert('Y', year);
                     }
-                    'H' | 'I' => hour = Some((code, text)),
+                    'H' | 'I' => hour = Some((code, numeric_component(code, text)?)),
                     'p' => pm = text.eq_ignore_ascii_case("pm"),
                     'z' => {
-                        result.insert(code, Cow::Owned(offset_key(text)));
+                        result.insert(
+                            code,
+                            Cow::Owned(offset_key(&numeric_component(code, text)?)),
+                        );
                     }
-                    'b' | 'B' => {
-                        let key = (code, text.to_ascii_lowercase());
-                        let value = part.months.get(&key).map(usize::to_string).unwrap_or(key.1);
-                        result.insert('m', Cow::Owned(value));
+                    'a' | 'A' | 'b' | 'B' => {
+                        let key = (code, text.to_lowercase());
+                        let value = part.names.get(&key).map(usize::to_string).unwrap_or(key.1);
+                        let component = if matches!(code, 'a' | 'A') { 'u' } else { 'm' };
+                        result.insert(component, Cow::Owned(value));
+                    }
+                    'w' | 'u' => {
+                        let day = numeric_component(code, text)?;
+                        // Sunday is 0 in %w and 7 in %u.
+                        result.insert(
+                            'u',
+                            if code == 'w' && day == "0" {
+                                Cow::Borrowed("7")
+                            } else {
+                                day
+                            },
+                        );
+                    }
+                    'W' | 'U' => {
+                        // The last week directive chooses both the week
+                        // number and whether weeks start on Monday or Sunday.
+                        result.remove(&if code == 'W' { 'U' } else { 'W' });
+                        result.insert(code, numeric_component(code, text)?);
+                    }
+                    'm' | 'd' | 'M' | 'S' | 'j' | 'V' | 'G' | 'f' => {
+                        result.insert(code, numeric_component(code, text)?);
                     }
                     _ => {
-                        let value = match code {
-                            'm' | 'd' | 'M' | 'S' | 'j' | 'V' => {
-                                text.trim_start().trim_start_matches('0')
-                            }
-                            'f' => text.trim_end_matches('0'),
-                            _ => text,
-                        };
-                        result.insert(code, Cow::Borrowed(value));
+                        result.insert(code, Cow::Borrowed(text));
                     }
                 }
             }
@@ -508,10 +537,10 @@ fn dates_equal<'a, 'b>(
                     // Out-of-range hours still match structurally. Keep the
                     // meridiem because the hour cannot be converted to %H.
                     result.insert('p', Cow::Borrowed(if pm { "pm" } else { "am" }));
-                    Cow::Borrowed(text)
+                    text
                 }
                 ('H', Ok(h)) => Cow::Owned(h.to_string()),
-                _ => Cow::Borrowed(text),
+                _ => text,
             };
             result.insert('H', value);
         }

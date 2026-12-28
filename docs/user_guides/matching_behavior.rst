@@ -56,8 +56,11 @@ while required empty strings count as values.
 
 Split dates compare the captured components without validating the calendar
 date. When directives such as ``%Y`` and ``%y`` specify the same component,
-the last one takes precedence. Matching treats ``PM`` and ``pm`` alike and
-recognizes equivalent UTC offsets such as ``Z``, ``+0000``, and ``+00:00``.
+the last one takes precedence. This also applies to weekday names and numbers
+and to week numbers. The last of ``%U`` and ``%W`` determines both the number
+and whether weeks start on Sunday or Monday. Matching recognizes Unicode
+decimal digits, treats ``PM`` and ``pm`` alike, and recognizes equivalent UTC
+offsets such as ``Z``, ``+0000``, and ``+00:00``.
 
 As in ``parse``, field order matters when paths overlap. A field such as
 ``a[b]`` can replace a scalar ``a`` with a dictionary. A later scalar
