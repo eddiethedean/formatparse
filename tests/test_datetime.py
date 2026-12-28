@@ -99,6 +99,24 @@ def test_rfc2822_with_colon_timezone():
     assert dt.tzinfo is not None
 
 
+@pytest.mark.parametrize(
+    ("value", "offset"),
+    [
+        ("25 Dec 2023 10:30:00 +00:00", timedelta(0)),
+        ("25 Dec 2023 10:30:00 +05:30", timedelta(hours=5, minutes=30)),
+        ("25 Dec 2023 10:30:00 -05:00", timedelta(hours=-5)),
+        ("Mon, 25 Dec 2023 10:30:00 +00:00", timedelta(0)),
+        ("25 Dec 2023 10:30:00 +0000", timedelta(0)),
+    ],
+)
+def test_rfc2822_colon_offset_without_weekday(value, offset):
+    """RFC 2822 colon offsets parse with or without a weekday (#220)."""
+    result = parse("{dt:te}", value)
+    assert result is not None
+    dt = result.named["dt"]
+    assert dt == datetime(2023, 12, 25, 10, 30, tzinfo=timezone(offset))
+
+
 def test_rfc2822_no_timezone():
     """Test RFC 2822 without timezone"""
     # RFC2822 format requires timezone, so this should return None
