@@ -100,9 +100,11 @@ in pattern order, without matching input or running converters.
   padding, precision and nested syntax. It excludes the colon and is empty
   for an unspecified format.
 - ``children`` lists inline nested captures. A built-in leaf has an empty list.
-  A custom type or compile-time converter (including a composed type) has
-  ``None`` because the returned shape depends on the callable. Per-call
-  converter overrides do not change this compiled description.
+  Custom types and fields handled by compile-time converters (including
+  composed types) have ``None`` because the output depends on the callable.
+  Inline children inherit those converters. Merged date fragments such as
+  ``{day:%Y}-{day:%m}-{day:%d}`` stay built-in even with a ``strftime`` converter.
+  Per-call overrides do not change this compiled description.
 
 FindallIter
 -----------

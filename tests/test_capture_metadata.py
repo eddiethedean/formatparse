@@ -1,5 +1,7 @@
 """Inspect the compiled layout before parsing a sample (#243)."""
 
+from datetime import date
+
 import formatparse as fp
 
 
@@ -77,3 +79,33 @@ def test_metadata_never_calls_or_reinspects_a_converter():
     assert custom["children"] is None
     assert overridden["children"] is None
     assert converter.reads == before
+
+
+def test_inline_captures_inherit_compile_time_overrides():
+    pattern = "{person:{age:d}}"
+    parser = fp.compile(pattern, {"d": lambda text: {"number": int(text)}})
+    age = parser.capture_metadata[0]["children"][0]
+    assert parser.parse("42")["person"]["age"] == {"number": 42}
+    assert age["children"] is None
+
+    # The same layout without the override still has a built-in leaf.
+    plain = fp.compile(pattern)
+    assert plain.capture_metadata[0]["children"][0]["children"] == []
+
+
+def test_only_standalone_strftime_uses_the_converter():
+    calls = []
+
+    def year(text):
+        calls.append(text)
+        return {"year": int(text)}
+
+    parser = fp.compile("{day:%Y}-{day:%m}-{day:%d}|{other:%Y}", {"strftime": year})
+    fields = parser.capture_metadata
+    assert calls == []
+    assert parser.parse("2024-02-29|2025").named == {
+        "day": date(2024, 2, 29),
+        "other": {"year": 2025},
+    }
+    assert calls == ["2025"]
+    assert [field["children"] for field in fields] == [[], [], [], None]

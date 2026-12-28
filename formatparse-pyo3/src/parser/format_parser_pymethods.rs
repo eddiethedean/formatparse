@@ -39,6 +39,7 @@ impl FormatParser {
         &self,
         py: Python<'py>,
         path: &mut Vec<Py<PyAny>>,
+        converters: Option<&HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Bound<'py, PyList>> {
         let specs = formatparse_core::parser::pattern::field_format_specs(&self.pattern)
             .map_err(super::pattern::pattern_compile_error_to_py)?;
@@ -71,11 +72,12 @@ impl FormatParser {
 
             let spec = &self.fields.field_specs[i];
             if let Some(child) = &self.fields.nested_parsers[i] {
-                field.set_item("children", child.capture_descriptors(py, path)?)?;
+                field.set_item("children", child.capture_descriptors(py, path, converters)?)?;
             } else if matches!(spec.field_type, FieldType::Custom(_))
-                || self.stored_extra_types.as_ref().is_some_and(|types| {
-                    types.contains_key(crate::types::conversion::converter_key(spec))
-                })
+                || (self.fields.strftime_leader[i].is_none()
+                    && converters.is_some_and(|types| {
+                        types.contains_key(crate::types::conversion::converter_key(spec))
+                    }))
             {
                 // A converter can return any shape. Do not inspect Python
                 // attributes or invoke it to guess which keys it will produce.
@@ -224,7 +226,8 @@ impl FormatParser {
     /// Capture keys, paths and nested fields in pattern order, without matching.
     #[getter]
     fn capture_metadata<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        self.capture_descriptors(py, &mut Vec::new())
+        // compile() binds the caller's converters only on the root of a cached layout.
+        self.capture_descriptors(py, &mut Vec::new(), self.stored_extra_types.as_ref())
     }
 
     /// Per-field layout for bidirectional validation (name, type tag, width, precision).
