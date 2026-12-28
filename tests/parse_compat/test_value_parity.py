@@ -505,6 +505,14 @@ def test_long_rejected_number_keeps_valid_suffix_and_next_pair(api, kind):
         assert result["x"] == 2
 
 
+@pytest.mark.parametrize("api", SCAN_APIS)
+def test_decimal_suffix_with_unicode_digits(api):
+    text = "12.0|٠٠٠٢.٠"
+    result = match(api, "{x:F}|{x:F}", text)
+    assert result.span == (1, len(text))
+    assert result["x"] == Decimal("2.0")
+
+
 @pytest.mark.parametrize("spec", ["8F", ">8F", "+8F", "<8F", "^8F", "08F", "08.2F"])
 @pytest.mark.parametrize("value", ["1.2", "1.0e+2", "-0.", "inf", "-inf", "nan"])
 def test_padded_decimal_roundtrip(spec, value):

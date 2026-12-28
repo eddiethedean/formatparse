@@ -130,6 +130,11 @@ fn decimal_width(number: &str, exact: bool) -> Option<i64> {
 /// one power of ten. Skip impossible suffixes instead of reconverting a long
 /// number at every digit. Leave a digit either way for float rounding.
 fn decimal_suffix_start(left: &str, right: &str, exact: bool) -> Option<usize> {
+    // Decimal also accepts Unicode digits. Byte counts and ASCII zero
+    // trimming are only valid for the ASCII forms.
+    if !left.is_ascii() || !right.is_ascii() {
+        return None;
+    }
     let spaces = left.len() - left.trim_start().len();
     if spaces > 0 {
         return Some(spaces);
