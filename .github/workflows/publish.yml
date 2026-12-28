@@ -1,4 +1,4 @@
-name: Release (PyPI and crates.io)
+name: Release (crates.io, PyPI and GitHub)
 
 on:
   release:
@@ -343,3 +343,53 @@ jobs:
           password: ${{ secrets.PYPI_API_TOKEN }}
           skip-existing: true
 
+  publish-github:
+    name: Publish GitHub Release
+    needs: publish
+    # A skipped optional macOS build must not skip this job after PyPI succeeds.
+    if: >-
+      ${{ !cancelled() && needs.publish.result == 'success'
+        && github.event_name != 'release'
+        && (github.ref_type == 'tag' || inputs.release_tag)
+        && startsWith(inputs.release_tag || github.ref_name, 'v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.release_tag || github.ref_name }}
+    steps:
+      - name: Check out the tagged changelog
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Create release from the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" > /dev/null; then
+            echo "GitHub Release for $TAG already exists, skipping."
+            exit 0
+          fi
+
+          version=${TAG#v}
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v heading="[$version]" '
+            /^## / {
+              if (found) exit
+              found = ($2 == heading)
+              next
+            }
+            /^\[[0-9].*\]: / { exit }
+            found { print }
+          ' CHANGELOG.md > "$notes"
+
+          args=(--generate-notes)
+          if grep -q '[^[:space:]]' "$notes"; then
+            args=(--notes-file "$notes")
+          fi
+          if [[ "$version" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" --verify-tag --title "$version" "${args[@]}"

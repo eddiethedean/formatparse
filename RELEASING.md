@@ -1,6 +1,6 @@
-# Releasing to PyPI
+# Releasing formatparse
 
-This document explains how to release a new version of `formatparse` to PyPI.
+A version tag starts the release workflow for crates.io, PyPI and GitHub.
 
 ## Current version
 
@@ -35,21 +35,23 @@ This will:
 3. Create and push a git tag `vX.Y.Z`.
 4. Push `main` to `origin`.
 
-The [Release (PyPI and crates.io)](.github/workflows/publish.yml) workflow runs on tag push and will:
+The [Release (crates.io, PyPI and GitHub)](.github/workflows/publish.yml) workflow runs on tag push and will:
 
 - Run security checks, then publish **`formatparse-core`** and **`formatparse-pyo3`** to [crates.io](https://crates.io/) using the repository secret **`CARGO_REGISTRY_TOKEN`** (crates.io API token with `publish-new` / `publish-update` scopes). `formatparse-core` is published first so the path dependency in `formatparse-pyo3` resolves on the registry.
 - Build one `cp38-abi3` wheel for each Linux x86-64 (manylinux2014), Windows x86-64, and Windows ARM64 target. Each wheel supports standard CPython **3.8 through 3.14** on that target.
 - Build an sdist, then publish to PyPI using the `PYPI_API_TOKEN` repository secret.
+- After PyPI succeeds, publish a [GitHub Release](https://github.com/eddiethedean/formatparse/releases) for the existing tag using the built-in `GITHUB_TOKEN`. The release uses the matching `## [X.Y.Z]` section from the tagged `CHANGELOG.md`, or GitHub-generated notes if the section is missing or empty. Tags such as `v1.0.0-rc1` produce prereleases.
 
-To publish macOS wheels for a version, manually run **Release (PyPI and crates.io)**
+To publish macOS wheels for a version, manually run **Release (crates.io, PyPI and GitHub)**
 from that version's tag with **Build and publish macOS wheels** enabled.
 The run adds one universal2 wheel for Apple Silicon and Intel Macs and skips files already published.
 Source installs use the interpreter-specific ABI, including on PyPy.
 
 If the publish workflow needs a fix after a release tag already exists, run **Release
-(PyPI and crates.io)** from `main` and set **Existing release tag to build from this
+(crates.io, PyPI and GitHub)** from `main` and set **Existing release tag to build from this
 workflow revision** to that tag. The workflow builds the tagged sources using the
-workflow on `main`.
+workflow on `main`. GitHub publishing requires a `v*` tag, either selected as the
+run ref or supplied in the tag input. Reruns leave existing GitHub Releases unchanged.
 
 To run the macOS test matrix, manually run **CI** with **Run the macOS test matrix**
 enabled.
@@ -57,8 +59,6 @@ enabled.
 **Wheel metadata:** `[tool.maturin] compatibility = "linux"` in `pyproject.toml` sets the manylinux / auditwheel policy for **Linux** wheels built during publish. It does not restrict wheels for other platforms or local `maturin develop`.
 
 Publish workflows install **`maturin>=1.13.3,<2.0`** (see `pyproject.toml` `[build-system].requires`). Do not set `[tool.maturin] python-source` to the repo root for this layout: `maturin sdist` then expects a Python tree named `_formatparse` at the workspace root, which this PyO3-only crate never ships in git.
-
-**Note:** Creating a GitHub **Release** (with notes) is optional but recommended; copy highlights from `CHANGELOG.md`.
 
 ## Tag without a version bump
 
@@ -82,7 +82,7 @@ The publish workflow runs on the tag push.
    git push origin main
    git push origin vX.Y.Z
    ```
-5. **Optional:** Draft a GitHub Release from the tag and attach release notes.
+5. Check the release workflow in Actions and verify the published GitHub Release for `vX.Y.Z`.
 
 ## Version numbering
 
