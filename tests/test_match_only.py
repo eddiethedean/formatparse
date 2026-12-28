@@ -502,3 +502,84 @@ def test_compact_date_aliases_remain_structural(text):
         parser.parse(text)
     assert parser.is_match(text)
     assert parser.count_matches(text) == 1
+
+
+@pytest.mark.parametrize(
+    "pattern, text, expected",
+    [
+        ("{r[i]:{p?}:{x}|{x}}!{[r][i]:{x}}#", "a:b|a:b!a:b#", True),
+        ("{r[i]:{p?}:{x}|{x}}!{[r][i]:{p}:{x}}#", "a:b|a:b!a:a:b#", False),
+        ("{r[i]:{x}}!{[r][i]:{p?}:{x}|{x}}#", "a:b!a:b|a:b#", True),
+        ("{r[i]:{a}:{b}}|{[r][i]:{a}/{b}}!", ":a:b|:a/b!", False),
+        ("{a:%Y}/{a[b]:d}/{a:%m}", "2024/1/11", True),
+        ("{a[b]:d}/{a:%Y}/{a:%m}", "1/2024/11", False),
+        ("{x:d}|{[x]:d}|{child:{a?}/{a[b]:d}}", "1|2|z/1", False),
+        ("{x:d}|{x:d}|{child:{a?}/{a[b]:d}}", "1|2|z/1", False),
+    ],
+)
+def test_selected_layout_and_assignment_order(pattern, text, expected):
+    parser = fp.compile(pattern)
+    assert (parser.parse(text) is not None) is expected
+    assert parser.is_match(text) is expected
+    assert parser.match_mask([text]) == [expected]
+    assert (
+        parser.count_matches(text)
+        == len(list(parser.findall_iter(text)))
+        == int(expected)
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern, text",
+    [
+        ("{child:{a?}/{a[b]:d}}|{x:d}|{[x]:d}", "z/1|1|2"),
+        ("{x:d}|{[x]:d}|{child:{a?}/{a[b]:d}}", "1|1|z/1"),
+    ],
+)
+def test_reachable_child_conflicts_raise(pattern, text):
+    parser = fp.compile(pattern)
+    for method in (parser.parse, parser.is_match, parser.count_matches):
+        with pytest.raises(ValueError, match="conflicts"):
+            method(text)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "split, compact, text, digits, expected",
+    [
+        ("{t:%H}:{t:%M}", "%H%M", "09:30", "930", True),
+        ("{t:%H}:{t:%M}", "%H%M", "09:30", "931", False),
+        ("{t:%H}:{t:%M}", "%H%M", "01:23", "123", False),
+        ("{t:%H}:{t:%M}:{t:%S}", "%H%M%S", "09:30:10", "93010", True),
+        ("{t:%M}:{t:%S}", "%M%S", "07:40", "740", True),
+        ("{t:%I}:{t:%M} {t:%p}", "%I%M%p", "09:30 PM", "930PM", True),
+    ],
+)
+def test_compact_time_aliases(reverse, split, compact, text, digits, expected):
+    def pair(a, b):
+        return f"ID={b}|{a}!" if reverse else f"ID={a}|{b}!"
+
+    parser = fp.compile(pair(split, "{[t]:" + compact + "}"))
+    row = pair(text, digits)
+    assert (parser.parse(row) is not None) is expected
+    assert parser.is_match(row) is expected
+    assert parser.match_mask([row]) == [expected]
+    assert parser.count_matches(row) == int(expected)
+
+
+def test_nested_aliases_compare_isolated_child_captures():
+    @fp.with_pattern(r"ab(?=px)|a")
+    def token(value):
+        pytest.fail("converter ran")
+
+    @fp.with_pattern(r"b?")
+    def tail(value):
+        pytest.fail("converter ran")
+
+    parser = fp.compile(
+        "{r[i]:{v:Token}{w:Tail}}px|{[r][i]:{v:Token}{w:Tail}}!",
+        {"Token": token, "Tail": tail},
+    )
+    rows = ["abpx|ab!", "abpx|a!"]
+    assert parser.match_mask(rows) == [True, False]
+    assert parser.count_matches(" ".join(rows)) == 1

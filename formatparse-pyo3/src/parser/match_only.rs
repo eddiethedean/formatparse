@@ -1,6 +1,6 @@
 //! Structural matching. Only inspect captures that can rule out a regex hit.
 
-use super::format_parser::{CompiledFields, Converters, FieldKey};
+use super::format_parser::{CompiledFields, Converters, FieldCheck, FieldKey};
 use super::matching::LayoutMatch;
 use super::optional::OptionalFields;
 use super::scan::ScanCursor;
@@ -13,13 +13,11 @@ use formatparse_core::parser::pattern::field_specs_match_for_repeat;
 use formatparse_core::{FieldSpec, FieldType};
 use pyo3::PyResult;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 impl FormatParser {
     fn needs_field_checks(&self) -> bool {
-        !self.fields.repeated_fields.is_empty()
-            || !self.fields.aliases.is_empty()
-            || !self.fields.dictionary_conflicts.is_empty()
-            || !self.fields.checked_fields.is_empty()
+        !self.fields.checks.is_empty()
     }
 
     pub(super) fn needs_capture_checks(&self) -> bool {
@@ -36,44 +34,52 @@ impl FormatParser {
         case_sensitive: bool,
         converters: Option<&Converters>,
     ) -> PyResult<bool> {
+        if !self.needs_capture_checks() && self.optional.is_none() {
+            return Ok(self.matches_empty_defaults(string)
+                || self
+                    .full_regex(case_sensitive)
+                    .is_match(string)
+                    .map_err(fancy_regex_match_error)?);
+        }
+        Ok(self
+            .select_layout(string, case_sensitive, converters, |_, _| ())?
+            .is_some())
+    }
+
+    // Equality needs the winning layout, not the parent regex's provisional
+    // groups. Ordinary full matches discard it without building a result.
+    fn select_layout<'t, T>(
+        &self,
+        string: &'t str,
+        case_sensitive: bool,
+        converters: Option<&Converters>,
+        selected: impl Fn(&FormatParser, LayoutMatch<'t>) -> T,
+    ) -> PyResult<Option<T>> {
         let optional = self.optional.as_deref();
-        let regex = self.full_regex(case_sensitive);
-        let matched = if self.matches_empty_defaults(string) {
-            self.fields.paths_compatible(optional)
-        } else if self.needs_capture_checks() {
-            match regex.captures(string).map_err(fancy_regex_match_error)? {
-                Some(caps) => self.accepts_structure(
-                    &caps,
-                    string,
-                    self.capture_remainder,
-                    optional,
-                    case_sensitive,
-                    converters,
-                )?,
-                None => false,
-            }
-        } else {
-            regex.is_match(string).map_err(fancy_regex_match_error)?
-        };
-        let Some(layouts) = optional.filter(|_| !matched) else {
-            return Ok(matched);
-        };
-        // Preserve layout ordering, dictionary conflicts and the search limit.
-        let found = layouts.try_shorter(self, string, case_sensitive, |candidate, matched| {
-            let valid = match matched {
-                LayoutMatch::EmptyDefaultStrings => candidate.fields.paths_compatible(optional),
-                LayoutMatch::Regex(caps) => candidate.accepts_structure(
-                    &caps,
-                    string,
-                    candidate.capture_remainder,
-                    optional,
-                    case_sensitive,
-                    converters,
-                )?,
+        let evaluate =
+            |candidate: &FormatParser, matched: LayoutMatch<'t>| -> PyResult<Option<T>> {
+                let valid = match &matched {
+                    LayoutMatch::EmptyDefaultStrings => candidate.fields.paths_compatible(optional),
+                    LayoutMatch::Regex(caps) => candidate.accepts_structure(
+                        caps,
+                        string,
+                        candidate.capture_remainder,
+                        optional,
+                        case_sensitive,
+                        converters,
+                    )?,
+                };
+                Ok(valid.then(|| selected(candidate, matched)))
             };
-            Ok(valid.then_some(()))
-        })?;
-        Ok(found.is_some())
+        if let Some(matched) = self.capture_layout(string, case_sensitive)? {
+            if let Some(result) = evaluate(self, matched)? {
+                return Ok(Some(result));
+            }
+        }
+        match optional {
+            Some(layouts) => layouts.try_shorter(self, string, case_sensitive, evaluate),
+            None => Ok(None),
+        }
     }
 
     pub(super) fn count_structural(
@@ -117,23 +123,28 @@ impl FormatParser {
                 return Err(conflict);
             }
         }
-        for &i in &fields.checked_fields {
-            let Some(text) = capture(i) else { continue };
-            if !validate_alignment_precision_for_capture(&fields.field_specs[i], text) {
-                return Ok(false);
-            }
-            if let Some(child) = &fields.nested_parsers[i] {
-                if !child.matches_full(text, case_sensitive, converters)? {
-                    return Ok(false);
+        for &check in &fields.checks {
+            let (first, next) = match check {
+                FieldCheck::Validate(i) => {
+                    let Some(text) = capture(i) else { continue };
+                    if !validate_alignment_precision_for_capture(&fields.field_specs[i], text) {
+                        return Ok(false);
+                    }
+                    if let Some(child) = &fields.nested_parsers[i] {
+                        if !child.matches_full(text, case_sensitive, converters)? {
+                            return Ok(false);
+                        }
+                    }
+                    continue;
                 }
-            }
-        }
-        // Optional roots are omitted or diagnosed by check_dictionary_roots
-        // during full matching. Search treats them as regular captures.
-        if !fields.paths_compatible(optional) {
-            return Ok(false);
-        }
-        for &(first, next) in fields.repeated_fields.iter().chain(&fields.aliases) {
+                FieldCheck::Conflict(i) => {
+                    if !optional.is_some_and(|o| o.contains(&fields.field_names[i])) {
+                        return Ok(false);
+                    }
+                    continue;
+                }
+                FieldCheck::Equal(first, next) => (first, next),
+            };
             // Optional roots are either omitted or reported as conflicts by
             // check_dictionary_roots. They never supply a value for equality.
             if optional.is_some_and(|o| {
@@ -145,7 +156,7 @@ impl FormatParser {
             // still has to agree with the complete group in either order.
             if fields.strftime_leader[first].is_some() || fields.strftime_leader[next].is_some() {
                 if fields.strftime_leader[first] != fields.strftime_leader[next]
-                    && !dates_equal(captures, (fields, 0, first), (fields, 0, next))
+                    && !dates_equal((fields, first, capture), (fields, next, capture))
                 {
                     return Ok(false);
                 }
@@ -158,12 +169,9 @@ impl FormatParser {
                 // Only bracket insertion compares child results by their
                 // contents. Flat insertion compares distinct result objects.
                 (Some(_), Some(_)) if !fields.has_nested_dict_fields[next] => false,
-                (Some(left), Some(right)) => nested_equal(
-                    captures,
-                    (left, fields.capture_indices[first]),
-                    (right, fields.capture_indices[next]),
-                    converters,
-                ),
+                (Some(left), Some(right)) => {
+                    nested_equal((left, a), (right, b), case_sensitive, converters)?
+                }
                 (None, None) => scalar_equal(
                     &fields.field_specs[first],
                     a,
@@ -201,7 +209,8 @@ impl CompiledFields {
                 _ => None,
             }
         };
-        self.checked_fields.iter().any(|&i| {
+        self.checks.iter().any(|&check| {
+            let FieldCheck::Validate(i) = check else { return false };
             capture(i).is_some_and(|text| {
                 !validate_alignment_precision_for_capture(&self.field_specs[i], text)
             })
@@ -213,13 +222,38 @@ impl CompiledFields {
     // Empty default layouts have no regex captures, but required paths
     // still create dictionaries. Empty optional roots are omitted.
     fn paths_compatible(&self, optional: Option<&OptionalFields>) -> bool {
-        self.dictionary_conflicts
-            .iter()
-            .all(|&i| optional.is_some_and(|o| o.contains(&self.field_names[i])))
+        self.checks.iter().all(|&check| match check {
+            FieldCheck::Conflict(i) => optional.is_some_and(|o| o.contains(&self.field_names[i])),
+            _ => true,
+        })
     }
 }
 
-impl FormatParser {
+struct SelectedChild<'t> {
+    fields: Arc<CompiledFields>,
+    optional: Option<Arc<OptionalFields>>,
+    matched: LayoutMatch<'t>,
+    text: &'t str,
+    remainder: bool,
+}
+
+impl SelectedChild<'_> {
+    fn capture(&self, i: usize) -> Option<&str> {
+        match &self.matched {
+            LayoutMatch::EmptyDefaultStrings => Some(""),
+            LayoutMatch::Regex(caps) => {
+                self.fields.capture_text(caps, i, self.text, self.remainder)
+            }
+        }
+    }
+
+    fn present(&self, i: usize) -> bool {
+        !self
+            .optional
+            .as_ref()
+            .is_some_and(|o| o.contains(&self.fields.field_names[i]) && self.capture(i) == Some(""))
+    }
+
     fn value_indices(&self) -> &[(FieldKey, usize)] {
         self.fields.value_indices.get_or_init(|| {
             let mut position = 0;
@@ -260,81 +294,78 @@ impl FormatParser {
     }
 }
 
-// Compare the embedded captures directly. Their literal separators, padding
-// and source offsets are not part of a child's named or positional values.
+// Child evaluation uses a full match even during a search. Its optional
+// layout, delimiter boundaries and assertions can all differ from the parent.
 fn nested_equal(
-    captures: &Captures<'_, str>,
-    (left_parser, lbase): (&FormatParser, usize),
-    (right_parser, rbase): (&FormatParser, usize),
+    (left, a): (&FormatParser, &str),
+    (right, b): (&FormatParser, &str),
+    case_sensitive: bool,
     converters: Option<&Converters>,
-) -> bool {
-    let (left, right) = (&left_parser.fields, &right_parser.fields);
-    let equal = |i: usize, j: usize| {
-        if left.strftime_leader[i].is_some() || right.strftime_leader[j].is_some() {
-            return dates_equal(captures, (left, lbase, i), (right, rbase, j));
+) -> PyResult<bool> {
+    fn select<'t>(
+        parser: &FormatParser,
+        text: &'t str,
+        case_sensitive: bool,
+        converters: Option<&Converters>,
+    ) -> PyResult<Option<SelectedChild<'t>>> {
+        let selected = |p: &FormatParser, matched| SelectedChild {
+            fields: p.fields.clone(),
+            optional: parser.optional.clone(),
+            matched,
+            text,
+            remainder: p.capture_remainder,
+        };
+        // Non-optional children have already passed their structural checks.
+        if parser.optional.is_none() {
+            return Ok(parser
+                .capture_layout(text, case_sensitive)?
+                .map(|m| selected(parser, m)));
         }
-        match (&left.nested_parsers[i], &right.nested_parsers[j]) {
-            (Some(a), Some(b)) => nested_equal(
-                captures,
-                (a, lbase + left.capture_indices[i]),
-                (b, rbase + right.capture_indices[j]),
-                converters,
-            ),
-            (None, None) => match (
-                left.capture_at(captures, i, lbase),
-                right.capture_at(captures, j, rbase),
-            ) {
-                (Some(a), Some(b)) => scalar_equal(
-                    &left.field_specs[i],
-                    a.as_str(),
-                    &right.field_specs[j],
-                    b.as_str(),
-                    converters,
-                    false,
-                ),
-                (None, None) => true,
-                _ => false,
-            },
-            _ => false,
-        }
-    };
-    if left_parser.optional.is_none()
-        && right_parser.optional.is_none()
-        && !left
-            .has_nested_dict_fields
-            .iter()
-            .any(|&bracketed| bracketed)
-        && left.field_names == right.field_names
-    {
-        return (0..left.field_count).all(|i| equal(i, i));
+        parser.select_layout(text, case_sensitive, converters, selected)
     }
-    // Filter per match, keeping required empty strings as actual values.
-    let present = |parser: &FormatParser, base: usize, i: usize| {
-        !parser.optional.as_ref().is_some_and(|o| {
-            o.contains(&parser.fields.field_names[i])
-                && parser
-                    .fields
-                    .capture_at(captures, i, base)
-                    .is_some_and(|m| m.as_str().is_empty())
-        })
+    let Some(l) = select(left, a, case_sensitive, converters)? else {
+        return Ok(false);
     };
-    let a = left_parser
-        .value_indices()
-        .iter()
-        .filter(|(_, i)| present(left_parser, lbase, *i));
-    let mut b = right_parser
-        .value_indices()
-        .iter()
-        .filter(|(_, j)| present(right_parser, rbase, *j));
-    for (key, i) in a {
-        if !b
-            .next()
-            .is_some_and(|(other, j)| key == other && equal(*i, *j))
-        {
-            return false;
+    let Some(r) = select(right, b, case_sensitive, converters)? else {
+        return Ok(false);
+    };
+    let mut right_values = r.value_indices().iter().filter(|(_, j)| r.present(*j));
+    for (key, i) in l.value_indices().iter().filter(|(_, i)| l.present(*i)) {
+        let Some((other, j)) = right_values.next() else {
+            return Ok(false);
+        };
+        if key != other {
+            return Ok(false);
+        }
+        let (i, j) = (*i, *j);
+        let (Some(a), Some(b)) = (l.capture(i), r.capture(j)) else {
+            return Ok(false);
+        };
+        let equal =
+            if l.fields.strftime_leader[i].is_some() || r.fields.strftime_leader[j].is_some() {
+                dates_equal(
+                    (&l.fields, i, |k| l.capture(k)),
+                    (&r.fields, j, |k| r.capture(k)),
+                )
+            } else {
+                match (&l.fields.nested_parsers[i], &r.fields.nested_parsers[j]) {
+                    (Some(x), Some(y)) => nested_equal((x, a), (y, b), case_sensitive, converters)?,
+                    (None, None) => scalar_equal(
+                        &l.fields.field_specs[i],
+                        a,
+                        &r.fields.field_specs[j],
+                        b,
+                        converters,
+                        false,
+                    ),
+                    _ => false,
+                }
+            };
+        if !equal {
+            return Ok(false);
         }
     }
-    b.next().is_none()
+    Ok(right_values.next().is_none())
 }
 
 // Compare directive text without constructing or validating calendar values.
@@ -366,12 +397,16 @@ impl DateParts {
             }
             codes.push(code);
             let fragment = formatparse_core::strftime_to_regex(&format!("%{code}"));
-            // Prefer strptime's month/day boundaries for adjacent digits
+            // Prefer strptime's component boundaries for adjacent digits
             // (229 = February 29). Fall back to the structural regex when
             // the input is out of range: matching never validates a date.
             let bounded = match code {
                 'm' => r"1[0-2]|0?[1-9]",
                 'd' => r"3[01]|[12][0-9]|0?[1-9]",
+                'H' => r"2[0-3]|[01]?[0-9]",
+                'I' => r"1[0-2]|0?[1-9]",
+                'M' => r"[0-5]?[0-9]",
+                'S' => r"6[01]|[0-5]?[0-9]",
                 _ => &fragment,
             };
             pattern.push_str(&format!("({fragment})"));
@@ -379,7 +414,7 @@ impl DateParts {
         }
         pattern.push_str(r"\z");
         preferred.push_str(r"\z");
-        let compact = if format.contains("%m%d") || format.contains("%d%m") {
+        let compact = if preferred != pattern {
             regex::Regex::new(&preferred).ok()
         } else {
             None
@@ -392,12 +427,13 @@ impl DateParts {
     }
 }
 
-fn dates_equal(
-    captures: &Captures<'_, str>,
-    left: (&CompiledFields, usize, usize),
-    right: (&CompiledFields, usize, usize),
+fn dates_equal<'a, 'b>(
+    left: (&CompiledFields, usize, impl Fn(usize) -> Option<&'a str>),
+    right: (&CompiledFields, usize, impl Fn(usize) -> Option<&'b str>),
 ) -> bool {
-    let components = |(fields, base, index): (&CompiledFields, usize, usize)| {
+    fn components<'t>(
+        (fields, index, capture): (&CompiledFields, usize, impl Fn(usize) -> Option<&'t str>),
+    ) -> Option<BTreeMap<char, &'t str>> {
         let parts = fields.date_parts.get_or_init(|| {
             fields
                 .field_specs
@@ -412,7 +448,7 @@ fn dates_equal(
                 continue;
             }
             let part = part.as_ref()?;
-            let text = fields.capture_at(captures, i, base)?.as_str();
+            let text = capture(i)?;
             let groups = part
                 .compact
                 .as_ref()
@@ -429,7 +465,7 @@ fn dates_equal(
             }
         }
         Some(result)
-    };
+    }
     matches!((components(left), components(right)), (Some(a), Some(b)) if a == b)
 }
 

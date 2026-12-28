@@ -22,6 +22,13 @@ pub(super) enum FieldKey {
     Named(Vec<String>),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FieldCheck {
+    Validate(usize),
+    Conflict(usize),
+    Equal(usize, usize),
+}
+
 /// Field layout produced at pattern-compile time (narrow interface for matchers).
 #[derive(Default)]
 pub(crate) struct CompiledFields {
@@ -29,14 +36,9 @@ pub(crate) struct CompiledFields {
     pub strftime_leader: Vec<Option<usize>>,
     /// Only split dates into directives when comparing merged fields to aliases.
     pub(super) date_parts: OnceLock<Vec<Option<super::match_only::DateParts>>>,
-    /// Fields whose alignment or nested pattern needs checking after a regex hit.
-    pub checked_fields: Vec<usize>,
     pub repeated_fields: Vec<(usize, usize)>,
-    /// Different spellings of the same dictionary path, e.g. a[b] and [a][b].
-    /// Keep these separate from the name pairs used for scan retries.
-    pub aliases: Vec<(usize, usize)>,
-    /// Captures targeting a path already populated as a dictionary.
-    pub dictionary_conflicts: Vec<usize>,
+    /// Checks in capture order, so rejected candidates stop before later errors.
+    pub(super) checks: Vec<FieldCheck>,
     /// Final output keys for comparing nested results by value.
     pub(super) value_indices: OnceLock<Vec<(FieldKey, usize)>>,
     pub field_specs: Vec<FieldSpec>,
@@ -231,15 +233,44 @@ impl FormatParser {
 
         let mut first_by_name = HashMap::new();
         let mut repeated_fields = Vec::new();
-        let mut aliases = Vec::new();
+        let mut checks = Vec::new();
+        let strftime_leader = strftime_merge_leader_per_field(&field_specs, &field_names);
         let mut first_by_path = BTreeMap::<Vec<String>, usize>::new();
-        let mut dictionary_conflicts = Vec::new();
+
         let has_brackets = has_nested_dict_fields.iter().any(|&v| v);
         for (i, name) in field_names.iter().enumerate() {
+            let spec = &field_specs[i];
+            let alignment = spec.alignment.is_some()
+                && spec.precision.is_some()
+                && matches!(
+                    spec.field_type,
+                    FieldType::String | FieldType::Multiline | FieldType::IndentBlock
+                );
+            let nested = nested_parsers[i].as_ref().is_some_and(|child| {
+                // Assertions in a child must not see the parent's
+                // prefix or suffix. Custom regexes may contain either.
+                child.needs_capture_checks()
+                    || child.fields.field_specs.iter().any(|field| {
+                        matches!(field.field_type, FieldType::Custom(_))
+                            || field.regex_lookahead.is_some()
+                            || field.regex_lookbehind.is_some()
+                    })
+            });
+            if alignment || nested {
+                checks.push(FieldCheck::Validate(i));
+            }
             if let Some(name) = name {
                 let first = *first_by_name.entry(name).or_insert(i);
                 if first != i {
                     repeated_fields.push((first, i));
+                }
+                // Later fragments contribute to the leader, not a new
+                // assignment. Retain the pair above for the scan cursor.
+                if strftime_leader[i].is_some_and(|leader| leader != i) {
+                    continue;
+                }
+                if first != i {
+                    checks.push(FieldCheck::Equal(first, i));
                 }
                 if has_brackets {
                     use std::ops::Bound::{Excluded, Unbounded};
@@ -252,38 +283,15 @@ impl FormatParser {
                         .next()
                         .is_some_and(|(key, _)| key.starts_with(&path))
                     {
-                        dictionary_conflicts.push(i);
+                        checks.push(FieldCheck::Conflict(i));
                     }
                     let original = *first_by_path.entry(path).or_insert(i);
                     if first == i && original != i {
-                        aliases.push((original, i));
+                        checks.push(FieldCheck::Equal(original, i));
                     }
                 }
             }
         }
-        let checked_fields = field_specs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, spec)| {
-                let alignment = spec.alignment.is_some()
-                    && spec.precision.is_some()
-                    && matches!(
-                        spec.field_type,
-                        FieldType::String | FieldType::Multiline | FieldType::IndentBlock
-                    );
-                let nested = nested_parsers[i].as_ref().is_some_and(|child| {
-                    // Assertions in a child must not see the parent's
-                    // prefix or suffix. Custom regexes may contain either.
-                    child.needs_capture_checks()
-                        || child.fields.field_specs.iter().any(|field| {
-                            matches!(field.field_type, FieldType::Custom(_))
-                                || field.regex_lookahead.is_some()
-                                || field.regex_lookbehind.is_some()
-                        })
-                });
-                (alignment || nested).then_some(i)
-            })
-            .collect();
         let field_count = field_specs.len();
         Ok(Self {
             optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
@@ -297,12 +305,10 @@ impl FormatParser {
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
             fields: Arc::new(CompiledFields {
                 repeated_fields,
-                aliases,
-                dictionary_conflicts,
+                checks,
                 value_indices: OnceLock::new(),
-                checked_fields,
                 date_parts: OnceLock::new(),
-                strftime_leader: strftime_merge_leader_per_field(&field_specs, &field_names),
+                strftime_leader,
                 field_specs,
                 field_names,
                 normalized_names,
