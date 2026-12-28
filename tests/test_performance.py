@@ -30,6 +30,14 @@ def test_parse_batch_success(benchmark, collect_errors):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1, 8, 64, 1024])
+def test_parse_batch_all_misses(benchmark, size):
+    rows = tuple(f"bad-{i} | Rome" for i in range(size))
+    results = benchmark(parse_batch, "{id:d} | {city}", rows)
+    assert results == [None] * size
+
+
+@pytest.mark.benchmark
 def test_parse_batch_mixed(benchmark):
     rows = ["2024-01-01", "oops", "2024-02-31", "2024-01-03"] * 250
     results = benchmark(parse_batch, "{day:ti}", rows, collect_errors=True)
