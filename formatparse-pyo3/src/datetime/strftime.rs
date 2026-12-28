@@ -67,7 +67,12 @@ fn unique_directives(
         }
         directives.push(code);
         pattern.push('(');
-        if let Some(body) = patterns.get(&code) {
+        if code == 'z' {
+            // The permissive outer pattern leaves validation to strptime.
+            // Here an invalid seconds pair can instead belong to the next
+            // directive. TimeRE's z pattern has additional capturing groups.
+            pattern.push_str(r"(?:Z|[+-]\d{2}(?:[0-5]\d(?:[0-5]\d(?:\.\d{1,6})?)?|:[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?))");
+        } else if let Some(body) = patterns.get(&code) {
             pattern.push_str(body);
         } else {
             pattern.push_str(&formatparse_core::strftime_to_regex(&format!("%{code}")));

@@ -190,12 +190,19 @@ impl Match {
                         // Regular flat field name
                         // Check for repeated field names - values must match
                         if let Some(existing_value) = named.get(original_name.as_str()) {
+                            let builtin = builtin_float(spec, converters);
                             if !crate::parser::matching::repeated_equal(
                                 py,
                                 existing_value,
                                 &converted,
-                                builtin_float(spec, converters),
+                                builtin,
                             )? {
+                                // Exact decimals can differ beyond binary float
+                                // precision. Preserve the established mismatch
+                                // exception for other fields and user converters.
+                                if builtin && spec.original_type_char == Some('F') {
+                                    return Ok(py.None());
+                                }
                                 return Err(error::repeated_name_error(original_name));
                             }
                             // Retain the first representation, as eager evaluation does.

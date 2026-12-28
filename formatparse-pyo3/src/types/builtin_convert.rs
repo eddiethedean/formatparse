@@ -107,19 +107,32 @@ pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String 
     // At most one character from a non-numeric padding run can be
     // part of a sign, decimal point, INF or NAN. Try both edges together
     // for centered values, keeping the longest valid spelling first.
+    // The regex already enforced the caller's case policy. In an
+    // insensitive match the captured padding can use another case, even
+    // one with a different UTF-8 width (e.g. K and the Kelvin sign).
+    let is_fill = |c: char| {
+        c.eq_ignore_ascii_case(&fill)
+            || ((!c.is_ascii() || !fill.is_ascii())
+                && (c.to_lowercase().eq(fill.to_lowercase())
+                    || c.to_uppercase().eq(fill.to_uppercase())))
+    };
     let left = if align == '<' {
         0
     } else {
-        body.len() - body.trim_start_matches(fill).len()
+        body.len() - body.trim_start_matches(is_fill).len()
     };
     let right = if matches!(align, '<' | '^') {
-        body.trim_end_matches(fill).len()
+        body.trim_end_matches(is_fill).len()
     } else {
         body.len()
     };
-    let width = fill.len_utf8();
-    for start in [0, left.saturating_sub(width), left] {
-        for end in [body.len(), (right + width).min(body.len()), right] {
+    let last_left = body[..left]
+        .char_indices()
+        .next_back()
+        .map_or(0, |(i, _)| i);
+    let first_right = right + body[right..].chars().next().map_or(0, char::len_utf8);
+    for start in [0, last_left, left] {
+        for end in [body.len(), first_right, right] {
             let Some(token) = body.get(start..end) else {
                 continue;
             };

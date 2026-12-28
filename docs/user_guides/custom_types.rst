@@ -46,7 +46,13 @@ specified keys for that call.
 For repeated names in a deferred scan, the converter can change which
 captures compare equal. The match span is provisional. Evaluation may
 select an overlapping candidate or return ``None`` if none qualifies. Use
-the evaluated result's span for the final position.
+the evaluated result's span for the final position. A single long candidate
+can contain several shorter matches. Keep each non-None result to recover
+all of them.
+
+For a repeated built-in ``:F`` field, unequal decimals return ``None`` even
+when their values would round to the same binary float. This also applies
+to deferred calls to ``parse`` and ``parse_batch``.
 
 To keep evaluated results disjoint, use the same converters throughout
 a scan. Asking for a later item first can evaluate earlier items in the
@@ -74,6 +80,9 @@ scan progress.
    >>> pairs = findall("{x:w}|{x:w}", "a|A|A|a", evaluate_result=False)
    >>> [m.evaluate_result(extra_types={"w": str.lower}).span for m in pairs]
    [(0, 3), (4, 7)]
+   >>> pairs = findall("{x:d}{x:d}", "0x11a11b12", evaluate_result=False)
+   >>> [r.span for r in map(lambda m: m.evaluate_result(), pairs) if r is not None]
+   [(2, 4), (5, 7)]
 
 Regex Patterns
 --------------

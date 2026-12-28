@@ -4,7 +4,7 @@ use super::matching::{match_with_captures, values_equal, CapturedMatchContext};
 use super::raw_match::convert_value_raw;
 use crate::match_rs::{Evaluation, Match};
 use crate::result::ParseResult;
-use crate::types::builtin_convert::decimal_text;
+use crate::types::builtin_convert::{decimal_text, parse_integer_text};
 use crate::types::conversion::converter_key;
 use crate::unicode_offsets::ByteCharIndexCursor;
 use fancy_regex::{Captures, Regex};
@@ -24,7 +24,6 @@ pub(super) struct ScanCursor {
     shared_text: Option<Arc<str>>,
     chain: Option<Py<PyDict>>,
     chain_start: usize,
-    previous_window: Option<(usize, usize)>,
     overlap_end: usize,
 }
 
@@ -129,11 +128,8 @@ impl ScanCursor {
                                 a.len()
                             })
                         }
-                        PairKind::Integer
-                            if left.end() < right.start()
-                                && !b.contains(['x', 'X', 'o', 'O', 'b', 'B']) =>
-                        {
-                            decimal_suffix_start(a, b, true)
+                        PairKind::Integer if left.end() < right.start() => {
+                            integer_suffix_start(a, b, &text[left.end()..])
                         }
                         PairKind::Number {
                             exact,
@@ -191,10 +187,21 @@ impl ScanCursor {
         }
         let first = captures.get(0).expect("checked by next");
         let mut span = (first.start(), first.end());
+        let limit = if search {
+            text.len().saturating_add(1)
+        } else {
+            let (limit, farthest) = window_bounds(regex, text, &captures, ctx)?;
+            if self.chain.is_none() || self.overlap_end <= first.start() {
+                self.chain = Some(PyDict::new(ctx.py).unbind());
+                self.chain_start = first.start();
+            }
+            self.overlap_end = self.overlap_end.max(farthest);
+            limit
+        };
         if builtin_mismatch(&captures, ctx) {
             while let Some(other) = self.next(regex, text)? {
                 let full = other.get(0).expect("checked by next");
-                if !search && full.start() >= first.end() {
+                if full.start() >= limit {
                     break;
                 }
                 if !builtin_mismatch(&other, ctx) {
@@ -202,25 +209,12 @@ impl ScanCursor {
                     break;
                 }
             }
-            // Only the raw match owns input. Its provisional replacement
-            // may extend into a later match needed by another converter.
-            self.candidate_end = first.end();
-            self.position = first.end().max(next_char(text, first.start()));
         }
-        if !search {
-            // A bounded field can produce multiple distinct retries inside
-            // one raw window. Only split the chain at a proven boundary.
-            if let Some((start, limit)) = self.previous_window {
-                self.overlap_end = self
-                    .overlap_end
-                    .max(retry_end(regex, text, start, limit, ctx)?);
-            }
-            if self.chain.is_none() || self.overlap_end <= first.start() {
-                self.chain = Some(PyDict::new(ctx.py).unbind());
-                self.chain_start = first.start();
-            }
-            self.previous_window = Some((probe_start(&captures, ctx), first.end()));
-        }
+        // Normalize disjoint windows. A provisional match can extend past
+        // the boundary, but its converter may later select a shorter one.
+        let raw = (first.start(), first.end().min(limit));
+        self.candidate_end = raw.1;
+        self.position = limit;
         let scan = DeferredScan {
             chain_start: self.chain_start,
             text: self
@@ -229,14 +223,10 @@ impl ScanCursor {
                 .clone(),
             regex: regex.clone(),
             start: first.start(),
-            selected: (span != (first.start(), first.end())).then_some(span),
-            limit: if search {
-                text.len().saturating_add(1)
-            } else {
-                first.end().max(next_char(text, first.start()))
-            },
+            selected: (span != raw).then_some(span),
+            limit,
         };
-        let raw = Match::deferred_scan(ctx, (first.start(), first.end()), scan);
+        let raw = Match::deferred_scan(ctx, raw, scan);
         Ok(Some(ctx.evaluation.wrap_scan(
             ctx.py,
             raw,
@@ -275,20 +265,23 @@ fn next_char(text: &str, start: usize) -> usize {
 }
 
 /// Dropping part of an unbounded leading word or decimal digit run
-/// leaves the regex end unchanged. A bounded field or literal prefix
-/// can shift every subsequent capture, so check each possible start.
+/// leaves the regex end unchanged. A fixed ASCII digit prefix moves with
+/// the first numeric capture. Bounded fields need each possible start.
 fn probe_start(caps: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>) -> usize {
     let full = caps.get(0).expect("matched regex");
     let next = next_char(full.as_str(), 0) + full.start();
     let Some(first) = ctx.fields.capture(caps, 0) else {
         return next;
     };
-    if first.start() != full.start() {
+    let prefix = &full.as_str()[..first.start() - full.start()];
+    if !prefix.is_empty()
+        && (!first.as_str().is_ascii() || !prefix.bytes().all(|b| b.is_ascii_digit()))
+    {
         return next;
     }
     let spec = &ctx.fields.field_specs[0];
     match spec.field_type {
-        FieldType::Word | FieldType::Letters => first.end().max(next),
+        FieldType::Word | FieldType::Letters if prefix.is_empty() => first.end().max(next),
         FieldType::Integer if !unbounded_decimal_integer(spec) => next,
         FieldType::Integer
         | FieldType::Float
@@ -307,21 +300,24 @@ fn probe_start(caps: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>) -> usiz
             let run = &token[..token.len() - rest.len()];
             run.char_indices()
                 .next_back()
-                .map_or(next, |(i, _)| next.max(first.start() + i))
+                .map_or(next, |(i, _)| next.max(full.start() + i))
         }
         _ => next,
     }
 }
 
-/// A later retry can cross a boundary even if the first retry ends
-/// inside the original window. Keep the farthest reachable end.
-fn retry_end(
+/// End each window at the earliest possible finish so it can contain
+/// at most one accepted start. The farthest finish tells us which later
+/// windows depend on this one. Neither decision calls a converter.
+fn window_bounds(
     regex: &Regex,
     text: &str,
-    mut start: usize,
-    limit: usize,
+    first: &Captures<'_, str>,
     ctx: &CapturedMatchContext<'_>,
-) -> PyResult<usize> {
+) -> PyResult<(usize, usize)> {
+    let full = first.get(0).expect("matched regex");
+    let mut start = probe_start(first, ctx);
+    let mut limit = full.end().max(next_char(text, full.start()));
     let mut end = limit;
     while start < limit {
         let Some(caps) = regex
@@ -335,13 +331,13 @@ fn retry_end(
             break;
         }
         end = end.max(m.end());
+        limit = limit.min(m.end().max(next_char(text, m.start())));
         start = probe_start(&caps, ctx);
     }
-    Ok(end)
+    Ok((limit, end))
 }
 
-/// Each deferred item owns candidate starts within its original regex
-/// match. A successful retry can end in a later item's range.
+/// Each deferred item owns a disjoint range of candidate starts.
 pub(crate) struct DeferredScan {
     text: Arc<str>,
     regex: Arc<Regex>,
@@ -437,17 +433,18 @@ impl DeferredScan {
         }
         cursor.position = position;
         while raw < self.start {
-            let Some(m) = self
+            let Some(caps) = self
                 .regex
-                .find_from_pos(self.text.as_ref(), raw)
+                .captures_from_pos(self.text.as_ref(), raw)
                 .map_err(crate::error::fancy_regex_match_error)?
             else {
                 break;
             };
+            let m = caps.get(0).expect("matched regex");
             if m.start() >= self.start {
                 break;
             }
-            raw = m.end().max(next_char(&self.text, m.start()));
+            raw = window_bounds(&self.regex, &self.text, &caps, ctx)?.0;
             self.advance(ctx, state, &mut cursor, m.start(), raw)?;
         }
         self.advance(ctx, state, &mut cursor, self.start, self.limit)
@@ -478,6 +475,25 @@ impl DeferredScan {
         state.setattr("progress", (limit, cursor.position))?;
         Ok(result)
     }
+}
+
+fn integer_suffix_start(left: &str, right: &str, rest: &str) -> Option<usize> {
+    // Compare decimal suffix widths even when the target uses another base.
+    let decimal;
+    let target = if right.contains(['x', 'X', 'o', 'O', 'b', 'B']) {
+        decimal = parse_integer_text(&FieldSpec::default(), right)
+            .ok()?
+            .to_string();
+        decimal.as_str()
+    } else {
+        right
+    };
+    let skip = decimal_suffix_start(left, target, true)?;
+    // A final zero can combine with a separator to start a new token.
+    if left.ends_with('0') && rest.starts_with(['x', 'X', 'o', 'O', 'b', 'B']) {
+        return Some(skip.min((left.len() - 1).max(1)));
+    }
+    Some(skip)
 }
 
 fn split_exponent(number: &str) -> Option<(&str, i64)> {
@@ -573,11 +589,37 @@ mod tests {
     use crate::parser::FormatParser;
 
     #[test]
+    fn deferred_probe_skips_stable_digits_after_literal_prefix() {
+        Python::initialize();
+        Python::attach(|py| {
+            let pattern = "1{x:F}|{x:F}";
+            let parser = FormatParser::new(pattern).unwrap();
+            let text = "1".repeat(4000) + ".0|2.0";
+            let ctx = CapturedMatchContext {
+                pattern,
+                fields: &parser.fields,
+                py,
+                custom_converters: &HashMap::new(),
+                evaluation: &Evaluation::Eager,
+            };
+            let caps = parser
+                .get_search_regex(true)
+                .captures(text.as_str())
+                .unwrap()
+                .unwrap();
+            assert_eq!(probe_start(&caps, &ctx), 3998);
+        });
+    }
+
+    #[test]
     fn rejected_numbers_take_bounded_retries() {
         Python::initialize();
         Python::attach(|_| {
             for (pattern, digit, tail) in [
                 ("{x:d}|{x:d}", "0", "1|2"),
+                ("{x:d}|{x:d}", "0", "1|0x2"),
+                ("{x:d}|{x:d}", "0", "1|0o2"),
+                ("{x:d}|{x:d}", "0", "1|0b10"),
                 ("{x:8d}|{x:8d}", "0", "1|2"),
                 ("{x:>8F}|{x:>8F}", "0", "1.0|2.0"),
                 ("{x:>8F}|{x:>8F}", "1", ".0|    2.0"),

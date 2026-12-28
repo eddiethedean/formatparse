@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
@@ -58,6 +59,9 @@ class _FixedDecimal:
         return rendered
 
     def _render(self, spec: str) -> str:
+        if isinstance(self.value, float) and not math.isfinite(self.value):
+            # Implicit zero padding would place digits before INF or NAN.
+            return format(self.value, re.sub(r"^([+ -]?)0(?=\d)", r"\1", spec))
         if not isinstance(self.value, Decimal):
             # Preserve Python's default precision and binary float rounding.
             return format(self.value, spec)

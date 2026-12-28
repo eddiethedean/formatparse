@@ -1066,3 +1066,128 @@ def test_bounded_decimal_search_returns_absolute_occurrence_spans(deferred):
         result = result.evaluate_result()
     assert result["x"].as_tuple() == Decimal("2.00").as_tuple()
     assert result.spans_for("x") == [(10, 14), (15, 18)]
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("override", [False, True])
+def test_deferred_retry_can_split_one_raw_match(api, reverse, override):
+    pattern = "{x:d}{x:d}"
+    text = "雪0x11a11b12 猫22"
+    expected = [(3, 5), (6, 8), (13, 15)]
+    assert [r.span for r in fp.findall(pattern, text)] == expected
+    # A converter may accept the original long match or multiple shorter
+    # matches. Both choices must survive changes of evaluation order.
+    items = deferred_items(api, pattern, text)
+    assert len(items) == 4
+    extra = {"d": lambda s: int(s, 0)} if override else None
+    for mapping, spans in [
+        (extra, [(3, 5), (6, 8), None, (13, 15)]),
+        ({"d": lambda s: 1}, [(1, 11), None, None, (13, 15)]),
+        (extra, [(3, 5), (6, 8), None, (13, 15)]),
+    ]:
+        for i in range(3, -1, -1) if reverse else range(4):
+            result = items[i].evaluate_result(extra_types=mapping)
+            assert (result.span if result else None) == spans[i]
+            if result and spans[i] in expected:
+                start = spans[i][0]
+                assert result.spans_for("x") == [
+                    (start, start + 1),
+                    (start + 1, start + 2),
+                ]
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    "sep,tail,expected", [("x", "12x18", 18), ("o", "12o10", 10), ("b", "11b3", 3)]
+)
+def test_zero_run_can_end_in_radix_prefix(api, deferred, sep, tail, expected):
+    text = "000" + sep + tail
+    pattern = "{x:d}" + sep + "{x:d}"
+    raw = match(api, pattern, text, deferred=deferred)
+    result = raw.evaluate_result() if deferred else raw
+    assert result.span == (2, len(text))
+    assert result["x"] == expected
+
+
+@pytest.mark.parametrize("api", SCAN_APIS)
+@pytest.mark.parametrize("target", ["0x12", "0o22", "0b10010"])
+def test_radix_target_keeps_leading_zeros_on_matching_suffix(api, target):
+    text = "0" * 100 + "12300018|" + target
+    result = match(api, "{x:d}|{x:d}", text)
+    assert result.span == (103, len(text))
+    assert result["x"] == 18
+
+
+@pytest.mark.parametrize("api", ["parse", "compiled.parse", "parse_batch"])
+def test_deferred_decimal_mismatch_is_a_nonmatch(api):
+    pattern = "{x:F}|{x:F}"
+    text = "1.00000000000000001|1.00000000000000002"
+    assert fp.parse(pattern, text) is None
+    item = match(api, pattern, text, deferred=True)
+    assert item.evaluate_result() is None
+    assert item.evaluate_result(extra_types={"F": float})["x"] == 1.0
+    assert item.evaluate_result() is None
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "fmt,text,clock",
+    [
+        ("%z%H%M%S %z", "+010063015 +0200", "063015"),
+        ("%z %z%H%M%S", "+0100 +020093015", "093015"),
+        ("%z%H%M%S %z", "+010030063015 +0200", "063015"),
+        ("%z%H%M%S %z", "+01:00:30.123456063015 +0200", "063015"),
+    ],
+)
+def test_compact_time_after_repeated_offset(api, fmt, text, clock):
+    expected = datetime.strptime(clock + "+0200", "%H%M%S%z").timetz()
+    for deferred in (False, True):
+        raw = match(api, "{:" + fmt + "}", text, deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result[0] == expected
+        assert result[0].utcoffset() == expected.utcoffset()
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        "parse",
+        "parse_batch",
+        "findall",
+        "findall_iter",
+        "compiled.parse",
+        "compiled.findall_iter",
+    ],
+)
+@pytest.mark.parametrize(
+    "spec,text",
+    [
+        ("X>6F", "xxx1.2"),
+        ("x<6F", "1.2XxX"),
+        ("X^8F", "xX1.2Xxx"),
+        ("X=7F", "-xXx1.2"),
+        ("É>6F", "éÉé1.2"),
+        ("K>6F", "KkK1.2"),
+    ],
+)
+def test_case_insensitive_decimal_fill(api, spec, text):
+    pattern = "{:" + spec + "}"
+    assert fp.parse(pattern, text, case_sensitive=True) is None
+    expected = Decimal("-1.2" if text.startswith("-") else "1.2")
+    for deferred in (False, True):
+        raw = match(api, pattern, text, deferred=deferred)
+        result = raw.evaluate_result() if deferred else raw
+        assert result[0] == expected
+        assert result.span == (0, len(text))
+
+
+@pytest.mark.parametrize("spec", ["08F", "+08F", " 08.0F", "010.2F"])
+@pytest.mark.parametrize("value", [math.inf, -math.inf, math.nan])
+def test_implicit_zero_padding_special_float_roundtrip(spec, value):
+    pattern = fp.BidirectionalPattern("{:" + spec + "}")
+    rendered = pattern.format((value,))
+    assert len(rendered) == len(format(value, spec))
+    parsed = pattern.parse(rendered, case_sensitive=True).fixed[0]
+    assert parsed.is_nan() if math.isnan(value) else parsed == Decimal(value)
