@@ -76,9 +76,12 @@ With optional fields and repeated names, ``evaluate_result=False`` keeps the
 input and defers conversion. Pass custom converters at compile or parse time
 so the parser knows which comparisons depend on conversion. Calling
 ``match.evaluate_result()`` retries the layouts in the same order with the
-original case sensitivity. You can override converters with ``extra_types``
-at evaluation. If no layout satisfies the repeated names, evaluation returns
-``None``. Converter exceptions still propagate.
+original case sensitivity and compiled patterns. Passing ``extra_types`` to
+``match.evaluate_result()`` changes how captured values are converted. Each
+layout keeps its original capture boundaries, even if a replacement converter
+declares a different regex. Converted values can still determine which layout
+satisfies the repeated names. If none does, evaluation returns ``None``.
+Converter exceptions still propagate.
 
 .. doctest::
 

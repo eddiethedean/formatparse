@@ -6,7 +6,6 @@ use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
-use super::custom_type::validate_custom_type_pattern;
 use super::nested_dict::{get_nested_dict_value, insert_nested_dict};
 use super::{
     capture::{extract_capture, per_field_capture_geometry, strftime_merge_leader_per_field},
@@ -288,7 +287,7 @@ pub fn match_layout(
     ctx: &RegexMatchContext<'_>,
 ) -> PyResult<Option<Py<PyAny>>> {
     let string = ctx.string;
-    let pattern = ctx.pattern;
+    let pattern = &ctx.original.pattern;
     let field_specs = ctx.field_specs;
     let field_names = ctx.field_names;
     let normalized_names = ctx.normalized_names;
@@ -329,13 +328,8 @@ pub fn match_layout(
             full_match.end()
         };
 
-        if !custom_converters.is_empty() {
-            for spec in field_specs {
-                if matches!(spec.field_type, FieldType::Custom(_)) {
-                    validate_custom_type_pattern(spec, custom_converters, py)?;
-                }
-            }
-        }
+        // Group counts were validated at compile time. A deferred
+        // conversion override has no role in capture extraction.
         let strftime_merge_leader = strftime_merge_leader_per_field(field_specs, field_names);
         let capture_geom = per_field_capture_geometry(field_specs, custom_type_groups);
 
@@ -626,7 +620,7 @@ pub fn match_layout(
 
 /// Full parse of an empty input when all fields are unconstrained strings.
 fn match_empty_default_string_parse(ctx: &RegexMatchContext<'_>) -> PyResult<Option<Py<PyAny>>> {
-    let pattern = ctx.pattern;
+    let pattern = &ctx.original.pattern;
     let field_specs = ctx.field_specs;
     let field_names = ctx.field_names;
     let normalized_names = ctx.normalized_names;
@@ -657,10 +651,6 @@ fn match_empty_default_string_parse(ctx: &RegexMatchContext<'_>) -> PyResult<Opt
             }
             continue;
         }
-        if !custom_converters.is_empty() {
-            let _pattern_groups = validate_custom_type_pattern(spec, custom_converters, py)?;
-        }
-
         if !evaluate_result {
             captures_vec.push(Some(value_str.to_string()));
             if let Some(norm_name) = normalized_names.get(i).and_then(|n| n.as_ref()) {

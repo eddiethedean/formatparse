@@ -61,7 +61,7 @@ pub struct FormatParser {
     pub(crate) regex_case_insensitive: Option<Arc<Regex>>,
     pub(crate) search_regex: Arc<Regex>,
     pub(crate) search_regex_case_insensitive: Option<Arc<Regex>>,
-    pub(crate) fields: CompiledFields,
+    pub(crate) fields: Arc<CompiledFields>,
     #[allow(dead_code)]
     pub(crate) name_mapping: std::collections::HashMap<String, String>, // Map normalized -> original
     pub(crate) stored_extra_types: Option<HashMap<String, Py<PyAny>>>, // Store extra_types for use during conversion
@@ -119,7 +119,7 @@ impl FormatParser {
     ) -> PyResult<Self> {
         let source = Python::attach(|py| {
             let mut source = ComposedPattern {
-                format: pattern_owned.clone(),
+                format: pattern_owned,
                 ..ComposedPattern::default()
             };
             if let Some(ref extra_types_map) = extra_types {
@@ -136,6 +136,27 @@ impl FormatParser {
             Arc::new(source)
         });
 
+        Self::from_source(source, extra_types)
+    }
+
+    /// Derive layouts from the already validated regex fragments. Evaluation
+    /// overrides supply values only, even when a layout is first tried later.
+    pub(super) fn shorter_layout(&self, pattern: String) -> PyResult<Self> {
+        Self::from_source(Self::source_for_pattern(&self.source, pattern), None)
+    }
+
+    fn source_for_pattern(source: &ComposedPattern, format: String) -> Arc<ComposedPattern> {
+        Arc::new(ComposedPattern {
+            format,
+            custom_patterns: source.custom_patterns.clone(),
+            composed_types: source.composed_types.clone(),
+        })
+    }
+
+    fn from_source(
+        source: Arc<ComposedPattern>,
+        extra_types: Option<HashMap<String, Py<PyAny>>>,
+    ) -> PyResult<Self> {
         let (
             mut regex_str_with_anchors,
             regex_str,
@@ -175,8 +196,8 @@ impl FormatParser {
                             .map(|(k, v)| (k.clone(), v.clone_ref(py)))
                             .collect::<HashMap<_, _>>()
                     });
-                    out.push(Some(Arc::new(Self::from_normalized_pattern(
-                        sub.clone(),
+                    out.push(Some(Arc::new(Self::from_source(
+                        Self::source_for_pattern(&source, sub.clone()),
                         cloned_et,
                     )?)));
                 } else {
@@ -185,24 +206,28 @@ impl FormatParser {
             }
             Ok(out)
         })?;
-        // Pre-compute custom type validation results (pattern_groups per field)
-        // This avoids calling validate_custom_type_pattern for every match
+        // Derived layouts have no converter objects. Their capture offsets
+        // come from the original fragments or a context-specific compiled body.
         let custom_type_groups = Python::attach(|py| -> PyResult<Vec<usize>> {
-            let mut groups = Vec::with_capacity(field_specs.len());
-            let empty_map = std::collections::HashMap::new();
-            let custom_converters = extra_types
-                .as_ref()
-                .map(|et| et as &HashMap<String, Py<PyAny>>)
-                .unwrap_or(&empty_map);
-
-            for spec in &field_specs {
-                groups.push(crate::parser::matching::validate_custom_type_pattern(
-                    spec,
-                    custom_converters,
-                    py,
-                )?);
-            }
-            Ok(groups)
+            field_specs
+                .iter()
+                .map(|spec| {
+                    if let Some(converters) = &extra_types {
+                        return crate::parser::matching::validate_custom_type_pattern(
+                            spec, converters, py,
+                        );
+                    }
+                    Ok(spec
+                        .compiled_capture_count()
+                        .unwrap_or_else(|| match &spec.field_type {
+                            FieldType::Custom(name) => source
+                                .custom_patterns
+                                .get(name)
+                                .map_or(0, |regex| formatparse_core::count_capturing_groups(regex)),
+                            _ => 0,
+                        }))
+                })
+                .collect()
         })?;
 
         // Pre-compute which fields have nested dict names (contain '[')
@@ -250,8 +275,8 @@ impl FormatParser {
 
         let field_count = field_specs.len();
         Ok(Self {
-            optional: super::optional::OptionalFields::compile(&pattern_owned)?.map(Arc::new),
-            pattern: pattern_owned,
+            optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
+            pattern: source.format.clone(),
             source,
             regex: Arc::new(regex),
             regex_str,
@@ -259,7 +284,7 @@ impl FormatParser {
             regex_case_insensitive: regex_case_insensitive.map(Arc::new),
             search_regex: Arc::new(search_regex),
             search_regex_case_insensitive: search_regex_case_insensitive.map(Arc::new),
-            fields: CompiledFields {
+            fields: Arc::new(CompiledFields {
                 field_specs,
                 field_names,
                 normalized_names,
@@ -267,7 +292,7 @@ impl FormatParser {
                 has_nested_dict_fields,
                 nested_parsers,
                 field_count,
-            },
+            }),
             name_mapping,
             stored_extra_types: extra_types,
             allows_empty_default_string_match,
@@ -308,7 +333,7 @@ impl FormatParser {
                         case_sensitive,
                         string,
                         capture_remainder: false,
-                        pattern: &self.pattern,
+                        original: self,
                         field_specs: &f.field_specs,
                         field_names: &f.field_names,
                         normalized_names: &f.normalized_names,
@@ -394,7 +419,7 @@ impl FormatParser {
                     string,
                     capture_remainder: self.capture_remainder,
                     case_sensitive,
-                    pattern: &original.pattern,
+                    original,
                     optional: original.optional.as_deref(),
                     field_specs: &f.field_specs,
                     field_names: &f.field_names,
@@ -461,15 +486,7 @@ impl Clone for FormatParser {
             regex_case_insensitive: self.regex_case_insensitive.clone(),
             search_regex: Arc::clone(&self.search_regex),
             search_regex_case_insensitive: self.search_regex_case_insensitive.clone(),
-            fields: CompiledFields {
-                field_specs: self.fields.field_specs.clone(),
-                field_names: self.fields.field_names.clone(),
-                normalized_names: self.fields.normalized_names.clone(),
-                custom_type_groups: self.fields.custom_type_groups.clone(),
-                has_nested_dict_fields: self.fields.has_nested_dict_fields.clone(),
-                nested_parsers: self.fields.nested_parsers.clone(),
-                field_count: self.fields.field_count,
-            },
+            fields: Arc::clone(&self.fields),
             name_mapping: self.name_mapping.clone(),
             stored_extra_types: self.stored_extra_types.as_ref().map(|m| {
                 m.iter()

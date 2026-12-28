@@ -146,27 +146,16 @@ impl OptionalFields {
 
     fn candidate(
         &self,
-        py: Python<'_>,
         index: usize,
-        pattern: &str,
+        parent: &FormatParser,
         keep: &[usize],
-        extra_types: Option<&HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Arc<FormatParser>> {
         let key = (self.parent_id, index);
         let lock = || LAYOUTS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parser) = lock().get(&key).cloned() {
             return Ok(parser);
         }
-        let converters = extra_types.map(|m| {
-            m.iter()
-                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                .collect()
-        });
-        // Compiling can run Python code, so do not hold the lock here.
-        let parser = Arc::new(FormatParser::from_normalized_pattern(
-            self.layout(pattern, keep),
-            converters,
-        )?);
+        let parser = Arc::new(parent.shorter_layout(self.layout(&parent.pattern, keep))?);
         // Release the mutex before dropping evicted parsers. A converter's
         // Python finalizer can re-enter parsing.
         let evicted = lock().push(key, Arc::clone(&parser));
@@ -291,65 +280,62 @@ impl OptionalFields {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        Python::attach(|py| {
-            let mut attempts = 1;
-            let n = self.names.len();
-            for count in (0..n).rev() {
-                let mut keep: Vec<_> = (0..count).collect();
-                let mut pending = Vec::new();
-                loop {
-                    if attempts == MAX_LAYOUTS {
-                        return Err(OptionalFieldLimitError::new_err(format!(
-                            "Optional field search exceeded {MAX_LAYOUTS} layouts"
-                        )));
-                    }
-                    attempts += 1;
-                    let candidate =
-                        self.candidate(py, attempts - 2, &parser.pattern, &keep, extra_types)?;
-                    if let Some(matched) = candidate.capture_layout(string, case_sensitive)? {
-                        let blanks = self.blank_required(&candidate, &matched, string.len());
-                        if blanks == 0 || count == 0 {
-                            if let Some(obj) = candidate.evaluate_layout(
-                                parser,
-                                string,
-                                matched,
-                                case_sensitive,
-                                extra_types,
-                                evaluate,
-                            )? {
-                                return Ok(Some(obj));
-                            }
-                        } else {
-                            pending.push((blanks, candidate, matched));
+        let mut attempts = 1;
+        let n = self.names.len();
+        for count in (0..n).rev() {
+            let mut keep: Vec<_> = (0..count).collect();
+            let mut pending = Vec::new();
+            loop {
+                if attempts == MAX_LAYOUTS {
+                    return Err(OptionalFieldLimitError::new_err(format!(
+                        "Optional field search exceeded {MAX_LAYOUTS} layouts"
+                    )));
+                }
+                attempts += 1;
+                let candidate = self.candidate(attempts - 2, parser, &keep)?;
+                if let Some(matched) = candidate.capture_layout(string, case_sensitive)? {
+                    let blanks = self.blank_required(&candidate, &matched, string.len());
+                    if blanks == 0 || count == 0 {
+                        if let Some(obj) = candidate.evaluate_layout(
+                            parser,
+                            string,
+                            matched,
+                            case_sensitive,
+                            extra_types,
+                            evaluate,
+                        )? {
+                            return Ok(Some(obj));
                         }
-                    }
-                    // Next lexicographic combination, without enumerating a powerset.
-                    let Some(i) = (0..count).rev().find(|&i| keep[i] < n - count + i) else {
-                        break;
-                    };
-                    keep[i] += 1;
-                    for j in i + 1..count {
-                        keep[j] = keep[j - 1] + 1;
+                    } else {
+                        pending.push((blanks, candidate, matched));
                     }
                 }
-                // Keep earlier fields first on ties. A repeated-name mismatch
-                // can rule out the best candidate, while conversion errors propagate.
-                pending.sort_by_key(|(blanks, _, _)| *blanks);
-                for (_, candidate, matched) in pending {
-                    if let Some(obj) = candidate.evaluate_layout(
-                        parser,
-                        string,
-                        matched,
-                        case_sensitive,
-                        extra_types,
-                        evaluate,
-                    )? {
-                        return Ok(Some(obj));
-                    }
+                // Next lexicographic combination, without enumerating a powerset.
+                let Some(i) = (0..count).rev().find(|&i| keep[i] < n - count + i) else {
+                    break;
+                };
+                keep[i] += 1;
+                for j in i + 1..count {
+                    keep[j] = keep[j - 1] + 1;
                 }
             }
-            Ok(None)
-        })
+            // Keep earlier fields first on ties. A repeated-name mismatch
+            // can rule out the best candidate, while conversion errors propagate.
+            pending.sort_by_key(|(blanks, _, _)| *blanks);
+            for (_, candidate, matched) in pending {
+                if let Some(obj) = candidate.evaluate_layout(
+                    parser,
+                    string,
+                    matched,
+                    case_sensitive,
+                    extra_types,
+                    evaluate,
+                )? {
+                    return Ok(Some(obj));
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -361,14 +347,10 @@ mod tests {
     #[test]
     fn shorter_layouts_survive_pattern_eviction_but_share_a_bounded_cache() {
         Python::initialize();
-        Python::attach(|py| {
+        Python::attach(|_| {
             let parser = FormatParser::new("{name}, {city?}").unwrap();
             let optional = parser.optional.as_ref().unwrap();
-            let layout = || {
-                optional
-                    .candidate(py, 0, &parser.pattern, &[], None)
-                    .unwrap()
-            };
+            let layout = || optional.candidate(0, &parser, &[]).unwrap();
             let first = Arc::downgrade(&layout());
             for i in 0..1001 {
                 get_or_create_parser(&format!("eviction {i}"), None).unwrap();

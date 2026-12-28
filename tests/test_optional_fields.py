@@ -343,3 +343,92 @@ def test_deferred_repeated_converter_keeps_search_limit():
     raw = parser.parse("a|b|c|d|e|f|g|h|i", evaluate_result=False)
     with pytest.raises(fp.OptionalFieldLimitError, match="64"):
         raw.evaluate_result()
+
+
+@pytest.mark.parametrize("prefix", ["", "id:"])
+def test_deferred_override_preserves_word_boundaries_and_spans(prefix):
+    @fp.with_pattern("[A-Za-z]+")
+    def word(value):
+        return value
+
+    parser = fp.compile("{prefix?}:{x}|{x}|{code:Word}|{rest}", {"Word": word})
+    text = prefix + "a|a|ab|cd|ef"
+    raw = parser.parse(text, evaluate_result=False)
+    original = raw.evaluate_result()
+    upper = raw.evaluate_result(extra_types={"Word": str.upper})
+    assert upper.named == {**original.named, "code": "AB"}
+    assert upper.named["rest"] == "cd|ef"
+    assert upper.spans == original.spans
+    assert upper.spans["code"] == (len(prefix) + 4, len(prefix) + 6)
+    assert upper.spans["rest"] == (len(prefix) + 7, len(prefix) + 12)
+    assert raw.evaluate_result().named == original.named
+
+
+def test_repeated_custom_override_uses_original_regex_for_untried_layout():
+    @fp.with_pattern(r"([^|]+)", regex_group_count=1)
+    def token(value):
+        return value
+
+    @fp.with_pattern(r"[0-9]+")
+    def lower(value):
+        return value.lower()
+
+    # The complete layout captures "b" and "É:B". Only conversion reveals
+    # the mismatch, so the shorter layout is compiled during evaluation.
+    parser = fp.compile("{prefix?}:{x:Token}|{x:Token}|{}", {"Token": token})
+    text = "é:b|É:B|tail"
+    raw = parser.parse(text, evaluate_result=False)
+    result = raw.evaluate_result(extra_types={"Token": lower})
+    assert result.named == {"x": "é:b"}
+    assert result.fixed == ("tail",)
+    assert result.spans == {"x": (4, 7), 0: (8, 12)}
+    assert raw.evaluate_result() is None
+    assert parser.parse("é:b|é:b|tail").named == {"x": "é:b"}
+
+
+def test_deferred_override_does_not_read_replacement_pattern_metadata():
+    @fp.with_pattern(r"[A-Za-z]+")
+    def token(value):
+        return value
+
+    reads = []
+
+    class Replacement:
+        @property
+        def pattern(self):
+            reads.append("pattern")
+            return "[A-Za-z]+"
+
+        def __call__(self, value):
+            return value.upper()
+
+    raw = fp.parse(
+        "{prefix?}:{x:Token}|{x:Token}",
+        "a|A",
+        extra_types={"Token": token},
+        evaluate_result=False,
+    )
+    assert raw.evaluate_result(extra_types={"Token": Replacement()}).named == {"x": "A"}
+    assert reads == []
+
+
+def test_deferred_match_freezes_custom_regex_across_eviction():
+    @fp.with_pattern("[a-z]+")
+    def word(value):
+        return value
+
+    pattern = "{prefix?}:{x}|{x}|{code:FrozenWord}|{rest}"
+    raw = fp.parse(
+        pattern, "a|a|ab|cd|ef", extra_types={"FrozenWord": word}, evaluate_result=False
+    )
+    # Both the main parser and its shorter layout leave their caches.
+    for i in range(1001):
+        assert fp.parse(f"evict-{i}:{{n:d}}", "miss") is None
+    for i in range(5):
+        fields = [f"{{f{j}?}}" for j in range(6)]
+        assert fp.parse(f"layout-{i}:" + "|".join(fields), "miss") is None
+
+    word.pattern = r"\d+"
+    result = raw.evaluate_result()
+    assert result.named == {"x": "a", "code": "ab", "rest": "cd|ef"}
+    assert result.spans == {"x": (2, 3), "code": (4, 6), "rest": (7, 12)}

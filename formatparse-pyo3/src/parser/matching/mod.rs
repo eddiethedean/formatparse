@@ -54,7 +54,7 @@ pub struct RegexMatchContext<'a> {
     pub case_sensitive: bool,
     pub optional: Option<&'a super::optional::OptionalFields>,
     pub string: &'a str,
-    pub pattern: &'a str,
+    pub original: &'a FormatParser,
     pub field_specs: &'a [FieldSpec],
     pub field_names: &'a [Option<String>],
     pub normalized_names: &'a [Option<String>],

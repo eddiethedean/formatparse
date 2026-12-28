@@ -14,7 +14,7 @@ use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-fn merge_call_extra_types(
+pub(crate) fn merge_call_extra_types(
     py: Python<'_>,
     stored: &Option<HashMap<String, Py<PyAny>>>,
     provided: Option<HashMap<String, Py<PyAny>>>,
@@ -37,7 +37,7 @@ fn merge_call_extra_types(
 
 /// Parse an already-normalized pattern using the caller's actual converters,
 /// even if the cached regex was compiled with equivalent converter metadata.
-pub(crate) fn parse_with_converters(
+fn parse_with_converters(
     pattern: &str,
     string: &str,
     case_sensitive: bool,
@@ -118,7 +118,7 @@ impl FormatParser {
                     regex_case_insensitive: None,
                     search_regex: Arc::clone(&EMPTY_REGEX),
                     search_regex_case_insensitive: None,
-                    fields: CompiledFields {
+                    fields: Arc::new(CompiledFields {
                         field_specs: Vec::new(),
                         field_names: Vec::new(),
                         normalized_names: Vec::new(),
@@ -126,7 +126,7 @@ impl FormatParser {
                         has_nested_dict_fields: Vec::new(),
                         nested_parsers: Vec::new(),
                         field_count: 0,
-                    },
+                    }),
                     name_mapping: HashMap::new(),
                     stored_extra_types: None,
                     allows_empty_default_string_match: false,
