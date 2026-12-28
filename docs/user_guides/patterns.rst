@@ -27,6 +27,46 @@ Positional fields use empty braces:
    >>> result.fixed
    ('Hello', 'World')
 
+Optional named fields
+~~~~~~~~~~~~~~~~~~~~~
+
+For whole-string matches with ``parse``, ``parse_batch`` or a compiled parser's
+``parse`` method, add ``?`` immediately after a plain field name. An omitted or
+empty optional field has no entry in ``named`` or ``spans``. Required fields keep
+their empty captures.
+
+.. doctest::
+
+   >>> import formatparse
+   >>> person = formatparse.compile("{name}, {city?}")
+   >>> person.parse("Ada, London").named["city"]
+   'London'
+   >>> person.parse("Ada").named
+   {'name': 'Ada'}
+   >>> person.parse("Ada, ").named
+   {'name': 'Ada'}
+
+The complete layout wins whenever it matches. Otherwise, the parser tries
+layouts with the most fields first. The first retained field follows the
+literal prefix directly. Each later field keeps the separator immediately
+before it in the original pattern. The literal suffix always stays.
+
+Among equally long alternatives, prefer fewer blank required captures, then
+earlier optional fields. For example, ``{title?}, {name}, {suffix?}`` assigns
+``Ada`` to ``name`` in ``Ada, `` and to ``title`` in ``Ada, Lovelace``.
+
+Each optional name must be unique and cannot also be required. Only plain
+named strings use this syntax. Required neighbors may have types. In 0.8.9
+``{city?}`` behaved like ``{city}``. Use ``{city}`` to keep that behavior.
+Literal question marks, escaped braces, format specs such as ``{city:?}``,
+and the complete-layout behavior of ``search`` and ``findall`` are unchanged.
+
+A mismatch returns ``None``. Conversion errors propagate. If deciding the
+result would require more than 64 layouts for one input (including the full
+layout), the parser raises ``formatparse.OptionalFieldLimitError``, a subclass
+of ``RuntimeError``. Up to six optional fields fit within this budget even
+when every layout must be tried.
+
 Type Specifiers
 ---------------
 

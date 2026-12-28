@@ -51,6 +51,7 @@ pub struct FormatParser {
     // Note: This field is actually used in __getstate__, format getter, and accessed from Python.
     // The dead_code warning is a false positive - the compiler doesn't recognize PyO3 getter usage.
     pub pattern: String,
+    pub(crate) optional: Option<Arc<super::optional::OptionalFields>>,
     pub(crate) source: Arc<ComposedPattern>,
     // Cloning a Regex creates a fresh search cache. Share the warmed engines
     // across parsers returned by repeated compile() calls.
@@ -249,6 +250,7 @@ impl FormatParser {
 
         let field_count = field_specs.len();
         Ok(Self {
+            optional: super::optional::OptionalFields::compile(&pattern_owned)?.map(Arc::new),
             pattern: pattern_owned,
             source,
             regex: Arc::new(regex),
@@ -322,6 +324,19 @@ impl FormatParser {
     }
 
     pub(crate) fn parse_internal(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        extra_types: Option<&HashMap<String, Py<PyAny>>>,
+        evaluate_result: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if let Some(optional) = &self.optional {
+            return optional.parse(self, string, case_sensitive, extra_types, evaluate_result);
+        }
+        self.parse_layout(string, case_sensitive, extra_types, evaluate_result)
+    }
+
+    pub(crate) fn parse_layout(
         &self,
         string: &str,
         case_sensitive: bool,
@@ -419,6 +434,7 @@ impl FormatParser {
 impl Clone for FormatParser {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
+            optional: self.optional.clone(),
             pattern: self.pattern.clone(),
             source: Arc::clone(&self.source),
             regex: Arc::clone(&self.regex),

@@ -81,6 +81,7 @@ impl FormatParser {
                 static EMPTY_REGEX: Lazy<Arc<Regex>> =
                     Lazy::new(|| Arc::new(Regex::new("^$").expect("valid empty regex")));
                 Ok(Self {
+                    optional: None,
                     pattern: String::new(),
                     source: Default::default(),
                     regex: Arc::clone(&EMPTY_REGEX),

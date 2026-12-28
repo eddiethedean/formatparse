@@ -454,6 +454,10 @@ fn extract_format(
 #[pymodule]
 fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
+        "OptionalFieldLimitError",
+        py.get_type::<parser::optional::OptionalFieldLimitError>(),
+    )?;
+    m.add(
         "PatternParseMismatch",
         py.get_type::<crate::error::PatternParseMismatch>(),
     )?;

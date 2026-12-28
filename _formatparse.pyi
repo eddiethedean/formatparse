@@ -3,6 +3,7 @@
 from collections.abc import Hashable, Iterator, Mapping
 from typing import Any
 
+class OptionalFieldLimitError(RuntimeError): ...
 class PatternParseMismatch(ValueError): ...
 
 class ParseResult:
