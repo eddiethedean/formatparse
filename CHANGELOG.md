@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Integer fields with explicit zero fill and `=` alignment, such as `{x:0=4d}`, now read zero and `0x`/`0o`/`0b` prefixed values instead of raising `ValueError` (#187).
+-  RFC 2822 colon offsets now parse when the weekday is omitted (#220).
 
 ## [0.8.8] - 2026-12-19
 
