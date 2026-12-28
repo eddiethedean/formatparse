@@ -64,12 +64,28 @@ Literal question marks, escaped braces, format specs such as ``{city:?}``,
 and the complete-layout behavior of ``search`` and ``findall`` are unchanged.
 
 Layout ranking uses the captured text before conversion, so a blank required
-field has the same effect with immediate and deferred evaluation. A converter
-on a lower-ranked layout does not run when a better match succeeds. Repeated
-built-in scalar fields are checked for equality before calling custom
+field has the same effect with immediate and deferred evaluation. The parser
+checks alignment and precision on all fields before calling a converter.
+A converter on a lower-ranked layout does not run when a better match succeeds.
+Repeated built-in scalar fields are checked for equality before calling custom
 converters. For example, two ``:d`` fields can agree even when one captures
 ``01`` and the other captures ``1``. Fields with a custom converter still
 need that converter to determine equality.
+
+With optional fields and repeated names, ``evaluate_result=False`` keeps the
+input and defers conversion. Pass custom converters at compile or parse time
+so the parser knows which comparisons depend on conversion. Calling
+``match.evaluate_result()`` retries the layouts in the same order with the
+original case sensitivity. You can override converters with ``extra_types``
+at evaluation. If no layout satisfies the repeated names, evaluation returns
+``None``. Converter exceptions still propagate.
+
+.. doctest::
+
+   >>> parser = formatparse.compile("{prefix?}:{x}|{x}", {"s": str.lower})
+   >>> match = parser.parse("a:b|A:B", evaluate_result=False)
+   >>> match.evaluate_result().named
+   {'x': 'a:b'}
 
 Empty optional fields are skipped before building the result, so parsing
 ``/123`` with ``{person?}/{person[id]:d}`` preserves ``person[id]``. A populated

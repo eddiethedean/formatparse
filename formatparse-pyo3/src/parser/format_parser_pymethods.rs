@@ -35,6 +35,34 @@ fn merge_call_extra_types(
     Ok(Some(merged))
 }
 
+/// Parse an already-normalized pattern using the caller's actual converters,
+/// even if the cached regex was compiled with equivalent converter metadata.
+pub(crate) fn parse_with_converters(
+    pattern: &str,
+    string: &str,
+    case_sensitive: bool,
+    stored: &Option<HashMap<String, Py<PyAny>>>,
+    extra_types: Option<HashMap<String, Py<PyAny>>>,
+    evaluate_result: bool,
+) -> PyResult<Option<Py<PyAny>>> {
+    let merged_extra_types = Python::attach(|py| merge_call_extra_types(py, stored, extra_types))?;
+    let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {
+        let cache_et = merged_extra_types.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
+                .collect()
+        });
+        get_or_create_normalized_parser(pattern, cache_et)
+    })?;
+    let result = parser.parse_internal(
+        string,
+        case_sensitive,
+        merged_extra_types.as_ref(),
+        evaluate_result,
+    )?;
+    crate::result::normalize_optional_python_result_spans(result, string)
+}
+
 fn field_type_validation_tag(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::String => "s".to_string(),
@@ -133,23 +161,14 @@ impl FormatParser {
             return crate::result::normalize_optional_python_result_spans(result, string);
         }
 
-        let merged_extra_types =
-            Python::attach(|py| merge_call_extra_types(py, &self.stored_extra_types, extra_types))?;
-        let parser = Python::attach(|py| -> PyResult<std::sync::Arc<FormatParser>> {
-            let cache_et = merged_extra_types.as_ref().map(|m| {
-                m.iter()
-                    .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                    .collect()
-            });
-            get_or_create_normalized_parser(&self.pattern, cache_et)
-        })?;
-        let result = parser.parse_internal(
+        parse_with_converters(
+            &self.pattern,
             string,
             case_sensitive,
-            merged_extra_types.as_ref(),
+            &self.stored_extra_types,
+            extra_types,
             evaluate_result,
-        )?;
-        crate::result::normalize_optional_python_result_spans(result, string)
+        )
     }
 
     /// Get the list of named field names (returns normalized names for compatibility)

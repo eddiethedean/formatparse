@@ -305,6 +305,7 @@ impl FormatParser {
                     LayoutMatch::Regex(captures),
                     &RegexMatchContext {
                         optional: None,
+                        case_sensitive,
                         string,
                         capture_remainder: false,
                         pattern: &self.pattern,
@@ -331,9 +332,14 @@ impl FormatParser {
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         if let Some(matched) = self.capture_layout(string, case_sensitive)? {
-            if let Some(result) =
-                self.evaluate_layout(self, string, matched, extra_types, evaluate_result)?
-            {
+            if let Some(result) = self.evaluate_layout(
+                self,
+                string,
+                matched,
+                case_sensitive,
+                extra_types,
+                evaluate_result,
+            )? {
                 return Ok(Some(result));
             }
         }
@@ -376,6 +382,7 @@ impl FormatParser {
         original: &FormatParser,
         string: &str,
         matched: LayoutMatch<'_>,
+        case_sensitive: bool,
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
@@ -386,6 +393,7 @@ impl FormatParser {
                 &RegexMatchContext {
                     string,
                     capture_remainder: self.capture_remainder,
+                    case_sensitive,
                     pattern: &original.pattern,
                     optional: original.optional.as_deref(),
                     field_specs: &f.field_specs,

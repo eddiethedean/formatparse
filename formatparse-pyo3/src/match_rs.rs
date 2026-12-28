@@ -7,6 +7,15 @@ use crate::unicode_offsets::{
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// A repeated field can compare unequal only after applying its converter.
+/// Keep one input for bounded replay instead of a capture copy per layout.
+struct DeferredLayouts {
+    input: String,
+    case_sensitive: bool,
+    converters: Option<HashMap<String, Py<PyAny>>>,
+}
 
 /// Owned components for constructing a [`Match`].
 pub struct MatchInit {
@@ -22,8 +31,9 @@ pub struct MatchInit {
 
 /// Match object that stores raw regex captures without type conversion
 #[pyclass(skip_from_py_object)]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Match {
+    deferred_layouts: Option<Arc<DeferredLayouts>>,
     #[pyo3(get)]
     pattern: String,
     field_specs: Vec<FieldSpec>,
@@ -45,6 +55,17 @@ impl Match {
         py: Python,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
+        if let Some(deferred) = &self.deferred_layouts {
+            let result = crate::parser::format_parser_pymethods::parse_with_converters(
+                &self.pattern,
+                &deferred.input,
+                deferred.case_sensitive,
+                &deferred.converters,
+                extra_types,
+                true,
+            )?;
+            return Ok(result.unwrap_or_else(|| py.None()));
+        }
         let custom_converters = extra_types.unwrap_or_default();
         let mut fixed = Vec::new();
         let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
@@ -114,8 +135,27 @@ impl Match {
 }
 
 impl Match {
+    pub(crate) fn deferred_layouts(ctx: &crate::parser::matching::RegexMatchContext<'_>) -> Self {
+        let converters = ctx
+            .custom_converters
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone_ref(ctx.py)))
+            .collect();
+        Self {
+            pattern: ctx.pattern.to_owned(),
+            span: (0, ctx.string.len()),
+            deferred_layouts: Some(Arc::new(DeferredLayouts {
+                input: ctx.string.to_owned(),
+                case_sensitive: ctx.case_sensitive,
+                converters: Some(converters),
+            })),
+            ..Self::default()
+        }
+    }
+
     pub fn new(init: MatchInit) -> Self {
         Self {
+            deferred_layouts: None,
             pattern: init.pattern,
             field_specs: init.field_specs,
             field_names: init.field_names,

@@ -3,7 +3,7 @@
 use super::matching::{capture::extract_capture, LayoutMatch, RegexMatchContext};
 use super::FormatParser;
 use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome};
-use crate::types::conversion::converter_key;
+use crate::types::conversion::{converter_key, validate_alignment_precision_for_capture};
 use formatparse_core::parser::pattern::{parse_field, parse_field_path};
 use lru::LruCache;
 use once_cell::sync::Lazy;
@@ -41,6 +41,7 @@ pub(crate) struct OptionalFields {
     fields: Vec<Field>,
     names: HashSet<String>,
     repeated: HashSet<String>,
+    has_alignment_precision: bool,
     dictionary_roots: HashSet<String>,
     parent_id: u64,
 }
@@ -54,6 +55,7 @@ impl OptionalFields {
         let mut names = HashSet::new();
         let mut required = HashSet::new();
         let mut repeated = HashSet::new();
+        let mut has_alignment_precision = false;
         let mut dictionary_roots = HashSet::new();
         let mut rest = pattern;
         while let Some(index) = rest.find('{') {
@@ -65,8 +67,9 @@ impl OptionalFields {
             // Use the core grammar so nested specs and lookarounds stay intact.
             let start = pattern.len() - rest.len() - 1;
             let mut chars = rest.chars().peekable();
-            let (_, name) =
+            let (spec, name) =
                 parse_field(&mut chars, 0).map_err(super::pattern::pattern_compile_error_to_py)?;
+            has_alignment_precision |= spec.alignment.is_some() && spec.precision.is_some();
             chars.next(); // closing brace, already validated by the compiler
             let end = pattern.len() - chars.map(char::len_utf8).sum::<usize>();
             rest = &pattern[end..];
@@ -106,6 +109,7 @@ impl OptionalFields {
             fields,
             names,
             repeated,
+            has_alignment_precision,
             dictionary_roots,
             parent_id: NEXT_PARENT_ID.fetch_add(1, Ordering::Relaxed),
         }))
@@ -174,26 +178,38 @@ impl OptionalFields {
         name.as_ref().is_some_and(|n| self.names.contains(n))
     }
 
-    /// Check constraints that can rule out a layout before calling user code
-    /// or returning a deferred Match. Only named captures participate.
+    pub(super) fn has_repeated_names(&self) -> bool {
+        !self.repeated.is_empty()
+    }
+
+    /// Reject invalid captures before any user converter runs or a deferred
+    /// match commits to a layout. Include positional fields and inner groups.
     pub(super) fn accepts(
         &self,
         captures: &fancy_regex::Captures<'_, str>,
         ctx: &RegexMatchContext<'_>,
     ) -> PyResult<bool> {
-        if self.repeated.is_empty() && self.dictionary_roots.is_empty() {
+        if !self.has_alignment_precision
+            && self.repeated.is_empty()
+            && self.dictionary_roots.is_empty()
+        {
             return Ok(true);
         }
         let mut seen = HashMap::new();
         let mut conflict = None;
-        for (i, name) in ctx.field_names.iter().enumerate() {
-            let Some(name) = name else { continue };
-            if !self.repeated.contains(name) && !self.dictionary_roots.contains(name) {
+        let mut offset = 0;
+        for (i, spec) in ctx.field_specs.iter().enumerate() {
+            let group_offset = offset;
+            offset += ctx.custom_type_groups[i] + usize::from(spec.has_alignment_capture());
+            let checked_name = ctx.field_names[i].as_ref().filter(|name| {
+                self.repeated.contains(*name) || self.dictionary_roots.contains(*name)
+            });
+            let check_alignment = spec.alignment.is_some() && spec.precision.is_some();
+            if !check_alignment && checked_name.is_none() {
                 continue;
             }
-            let Some(cap) = ctx.normalized_names[i]
-                .as_deref()
-                .and_then(|n| captures.name(n))
+            let Some(cap) =
+                extract_capture(captures, i, ctx.normalized_names, spec, i + 1, group_offset)
             else {
                 continue;
             };
@@ -202,13 +218,16 @@ impl OptionalFields {
             } else {
                 cap.as_str()
             };
+            if check_alignment && !validate_alignment_precision_for_capture(spec, value) {
+                return Ok(false);
+            }
+            let Some(name) = checked_name else { continue };
             if self.dictionary_roots.contains(name) {
                 if !value.is_empty() {
                     conflict = Some(name);
                 }
                 continue;
             }
-            let spec = &ctx.field_specs[i];
             // A custom converter can make different strings equal. Leave it,
             // merged dates and conversion errors to the normal evaluation path.
             if ctx.custom_converters.contains_key(converter_key(spec)) {
@@ -294,6 +313,7 @@ impl OptionalFields {
                                 parser,
                                 string,
                                 matched,
+                                case_sensitive,
                                 extra_types,
                                 evaluate,
                             )? {
@@ -316,9 +336,14 @@ impl OptionalFields {
                 // can rule out the best candidate, while conversion errors propagate.
                 pending.sort_by_key(|(blanks, _, _)| *blanks);
                 for (_, candidate, matched) in pending {
-                    if let Some(obj) =
-                        candidate.evaluate_layout(parser, string, matched, extra_types, evaluate)?
-                    {
+                    if let Some(obj) = candidate.evaluate_layout(
+                        parser,
+                        string,
+                        matched,
+                        case_sensitive,
+                        extra_types,
+                        evaluate,
+                    )? {
                         return Ok(Some(obj));
                     }
                 }

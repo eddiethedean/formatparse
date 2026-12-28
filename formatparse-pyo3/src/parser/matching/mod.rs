@@ -51,6 +51,7 @@ pub(crate) enum LayoutMatch<'t> {
 /// Inputs to [`match_layout`] beyond the raw captures.
 pub struct RegexMatchContext<'a> {
     pub capture_remainder: bool,
+    pub case_sensitive: bool,
     pub optional: Option<&'a super::optional::OptionalFields>,
     pub string: &'a str,
     pub pattern: &'a str,

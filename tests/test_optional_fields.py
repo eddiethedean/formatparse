@@ -241,3 +241,105 @@ def test_populated_optional_cannot_overwrite_dictionary(pattern, text, deferred)
         parser.parse(text, evaluate_result=not deferred)
     result = parser.parse("123")
     assert isinstance(result.named["person"], dict)
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("field", ["x", ""])
+def test_alignment_rejects_layout_before_conversion(deferred, field):
+    calls = []
+
+    @fp.with_pattern("([A-Za-z]+)", regex_group_count=1)
+    def word(value):
+        calls.append(value)
+        if value != "Hello":
+            raise ValueError("converter ran on an invalid layout")
+        return value
+
+    types = {"Word": word}
+    pattern = "{a?}:{word:Word}:{" + field + ":>4.4}:{b?}"
+    result = fp.compile(pattern, types).parse(
+        "Hello:abcd:  a ", evaluate_result=not deferred
+    )
+    if deferred:
+        assert calls == []
+        result = result.evaluate_result(extra_types=types)
+    assert calls == ["Hello"]
+    assert result.named["word"] == "Hello"
+    assert result.named["b"] == "  a "
+    assert (result.named[field] if field else result.fixed[0]) == "abcd"
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_invalid_alignment_on_complete_layout_skips_converter(deferred):
+    @fp.with_pattern("[A-Za-z]+")
+    def fail(value):
+        raise ValueError("unexpected converter call")
+
+    parser = fp.compile("{word:Word}:{x:>4.4}:{suffix?}", {"Word": fail})
+    assert parser.parse("Hello:  a :tail", evaluate_result=not deferred) is None
+
+
+@pytest.mark.parametrize("field", ["x", "obj[x]"])
+def test_deferred_repeated_converter_retries_shorter_layout(field):
+    calls = []
+
+    @fp.with_pattern("[^|]+")
+    def token(value):
+        calls.append(value)
+        return value.lower()
+
+    types = {"Token": token}
+    repeated = "{" + field + ":Token}"
+    parser = fp.compile("ID={prefix?}:" + repeated + "|" + repeated, types)
+    text = "ID=é:b|É:B"
+    eager = parser.parse(text, case_sensitive=True)
+    calls.clear()
+    raw = parser.parse(text, case_sensitive=True, evaluate_result=False)
+    assert calls == []
+    result = raw.evaluate_result(extra_types=types)
+    assert "prefix" not in result.named
+    assert result.named == eager.named
+    assert result.spans == eager.spans == {field: (7, 10)}
+    assert raw.evaluate_result().named == eager.named
+    assert parser.parse("ID=a:b|c", evaluate_result=False).evaluate_result() is None
+
+
+def test_deferred_repeated_builtin_override_and_batch():
+    types = {"s": str.lower}
+    pattern = "{prefix?}:{x}|{x}"
+    texts = ["a:b|a:b", "a:ONE|one", "a:b|c"]
+    matches = fp.parse_batch(pattern, texts, extra_types=types, evaluate_result=False)
+    assert matches[0].evaluate_result(extra_types=types).named == {"x": "a:b"}
+    assert matches[1].evaluate_result().named == {"prefix": "a", "x": "one"}
+    assert matches[1].evaluate_result(extra_types={"s": str.upper}).named == {
+        "prefix": "A",
+        "x": "ONE",
+    }
+    assert matches[2].evaluate_result() is None
+
+
+def test_deferred_repeated_converter_error_is_final():
+    def reject(value):
+        if value == "b":
+            raise ValueError("bad token")
+        return value
+
+    parser = fp.compile("{prefix?}:{x}|{x}", {"s": reject})
+    raw = parser.parse("a:b|a:b", evaluate_result=False)
+    with pytest.raises(ValueError, match="bad token"):
+        raw.evaluate_result()
+
+
+def test_deferred_repeated_converter_keeps_case_sensitivity():
+    parser = fp.compile("{prefix?}X{x}|{x}", {"s": str.lower})
+    raw = parser.parse("axXb|b", case_sensitive=True, evaluate_result=False)
+    assert raw.evaluate_result().named == {"prefix": "ax", "x": "b"}
+    assert parser.parse("axXb|b", evaluate_result=False).evaluate_result() is None
+
+
+def test_deferred_repeated_converter_keeps_search_limit():
+    fields = ["{x}", "{x}"] + [f"{{a{i}?}}" for i in range(7)]
+    parser = fp.compile("|".join(fields), {"s": str.lower})
+    raw = parser.parse("a|b|c|d|e|f|g|h|i", evaluate_result=False)
+    with pytest.raises(fp.OptionalFieldLimitError, match="64"):
+        raw.evaluate_result()

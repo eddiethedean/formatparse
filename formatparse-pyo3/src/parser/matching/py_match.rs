@@ -298,12 +298,19 @@ pub fn match_layout(
     let evaluate_result = ctx.evaluate_result;
     let nested_parsers = ctx.nested_parsers;
 
-    if let LayoutMatch::Regex(captures) = matched {
-        if let Some(optional) = ctx.optional {
-            if !optional.accepts(&captures, ctx)? {
+    if let Some(optional) = ctx.optional {
+        if let LayoutMatch::Regex(captures) = &matched {
+            if !optional.accepts(captures, ctx)? {
                 return Ok(None);
             }
         }
+        if !evaluate_result && optional.has_repeated_names() {
+            return Ok(Some(
+                Py::new(py, Match::deferred_layouts(ctx))?.into_py_any(py)?,
+            ));
+        }
+    }
+    if let LayoutMatch::Regex(captures) = matched {
         // Pre-allocate with capacity based on expected field count
         let field_count = field_specs.len();
         let mut fixed = Vec::with_capacity(field_count);
@@ -395,9 +402,11 @@ pub fn match_layout(
                 }
 
                 if evaluate_result {
-                    if !crate::types::conversion::validate_alignment_precision_for_capture(
-                        spec, value_str,
-                    ) {
+                    if ctx.optional.is_none()
+                        && !crate::types::conversion::validate_alignment_precision_for_capture(
+                            spec, value_str,
+                        )
+                    {
                         return Ok(None);
                     }
 
