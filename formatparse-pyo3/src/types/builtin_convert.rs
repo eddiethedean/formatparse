@@ -9,6 +9,7 @@ pub enum ConvertedScalar {
     String(String),
     Integer(i64),
     Float(f64),
+    Decimal(String),
     Boolean(bool),
 }
 
@@ -111,7 +112,9 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
             Err(e) => ConvertOutcome::Err(e),
         },
         // Preserve the original digits and exponent for decimal.Decimal, including scans.
-        FieldType::Float if spec.original_type_char == Some('F') => ConvertOutcome::NeedsPython,
+        FieldType::Float if spec.original_type_char == Some('F') => {
+            ConvertOutcome::Ok(ConvertedScalar::Decimal(value.to_owned()))
+        }
         FieldType::Float => match value.parse::<f64>() {
             Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),
             Err(_) => match value.trim().parse::<f64>() {
@@ -205,6 +208,7 @@ impl ConvertedScalar {
             ConvertedScalar::String(s) => s.into_py_any(py),
             ConvertedScalar::Integer(n) => n.into_py_any(py),
             ConvertedScalar::Float(f) => f.into_py_any(py),
+            ConvertedScalar::Decimal(s) => crate::types::conversion::decimal_from_text(py, s),
             ConvertedScalar::Boolean(b) => b.into_py_any(py),
         }
     }
@@ -215,6 +219,7 @@ impl ConvertedScalar {
             ConvertedScalar::String(s) => RawValue::String(s.clone()),
             ConvertedScalar::Integer(n) => RawValue::Integer(*n),
             ConvertedScalar::Float(f) => RawValue::Float(*f),
+            ConvertedScalar::Decimal(s) => RawValue::Decimal(s.clone()),
             ConvertedScalar::Boolean(b) => RawValue::Boolean(*b),
         }
     }

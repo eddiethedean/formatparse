@@ -243,7 +243,11 @@ def test_deferred_converter_cycles_are_collectible(api):
     assert len(converter.matches) == 10
     assert converter.matches[0].evaluate_result()[0] == "ABC"
     del converter
-    gc.collect()
+    # PyPy can release temporary extension references in a later GC pass.
+    for _ in range(5):
+        gc.collect()
+        if ref() is None:
+            break
     assert ref() is None
 
 
@@ -273,3 +277,57 @@ def test_repeated_decimal_scans_compare_exact_values():
     )
     assert isinstance(results, fp.Results)
     assert [item["x"] for item in results] == [Decimal("1.0")]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_optional_decimal_mismatch_never_calls_converter(deferred):
+    def fail(text):
+        raise AssertionError(f"converted rejected capture {text}")
+
+    parser = fp.compile("{prefix?}:{word:Word}:{x:F}|{x:F}", {"Word": fail})
+    for pair in ["1.0|2.0", "9007199254740992.0|9007199254740993.0"]:
+        assert parser.parse("a:hello:" + pair, evaluate_result=not deferred) is None
+
+
+@pytest.mark.parametrize("week", ["%U", "%W"])
+def test_week_and_weekday_keep_date_with_zone(week):
+    pattern = week + " %w %z"
+    year = datetime.now().astimezone().year
+    expected = datetime.strptime(f"10 1 +0530 {year}", f"{week} %w %z %Y")
+    assert fp.parse("{:" + pattern + "}", "10 1 +0530")[0] == expected
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("first,second", [("1.0", "1.00"), ("-0.00", "0.0")])
+def test_repeated_decimal_representation(api, first, second):
+    for deferred in (False, True):
+        result = match(api, "{x:F}|{x:F}", first + "|" + second, deferred=deferred)
+        if deferred:
+            result = result.evaluate_result()
+        assert result["x"].as_tuple() == Decimal(first).as_tuple()
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("text", ["-inf", "-1.25"])
+def test_explicit_sign_keeps_negative_input(api, text):
+    result = match(api, "{:+f}", text)
+    assert result[0] == float(text)
+    assert result.spans[0] == (0, len(text))
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("kind", ["f", "F"])
+def test_repeated_nan(api, kind):
+    pattern = "{x:" + kind + "}|{x:" + kind + "}"
+    for deferred in (False, True):
+        result = match(api, pattern, "nan|nan", deferred=deferred)
+        if deferred:
+            result = result.evaluate_result()
+        assert math.isnan(result["x"])
+    assert fp.parse(pattern, "nan|inf") is None
+    assert fp.parse(pattern, "-nan|nan") is None
+
+
+def test_repeated_nan_in_optional_and_bracketed_fields():
+    assert fp.parse("{p?}/{x:F}|{x:F}", "a/nan|nan")["x"].is_nan()
+    assert math.isnan(fp.parse("{d[x]:f}|{d[x]:f}", "nan|nan")["d"]["x"])

@@ -34,7 +34,7 @@ pub fn match_layout(
         }
         if matches!(ctx.evaluation, Evaluation::Deferred(_)) && optional.has_repeated_names() {
             return Ok(Some(
-                Py::new(ctx.py, Match::deferred_layouts(ctx))?.into_py_any(ctx.py)?,
+                ctx.evaluation.wrap(ctx.py, Match::deferred_layouts(ctx))?,
             ));
         }
     }
@@ -151,7 +151,7 @@ fn materialize<'a>(
                 return Ok(None);
             }
         } else if let Some(existing) = named.get(name) {
-            if !existing.bind(py).eq(value.bind(py))? {
+            if !super::repeated_equal(py, existing, &value)? {
                 return Ok(None);
             }
         } else {
@@ -160,17 +160,14 @@ fn materialize<'a>(
     }
 
     if let Some(captures) = saved {
-        let raw = Match::new(
-            MatchInit {
-                pattern: ctx.pattern.to_owned(),
-                fields: fields.clone(),
-                captures,
-                span,
-                field_spans,
-            },
-            ctx.evaluation.saved(py),
-        );
-        Ok(Some(Py::new(py, raw)?.into_py_any(py)?))
+        let raw = Match::new(MatchInit {
+            pattern: ctx.pattern.to_owned(),
+            fields: fields.clone(),
+            captures,
+            span,
+            field_spans,
+        });
+        Ok(Some(ctx.evaluation.wrap(py, raw)?))
     } else {
         let result =
             ParseResult::new_with_spans(fixed, named, span, field_spans).with_children(children);

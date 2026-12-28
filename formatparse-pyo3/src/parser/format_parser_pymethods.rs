@@ -244,7 +244,7 @@ impl FormatParser {
 
         // Display the canonical parse spelling for unqualified fixed-point fields.
         result = result.replace(
-            r"([+-]?(?:(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?|nan|NAN|inf|INF))",
+            r"([-+ ]?(?:(?:\d+\.\d+|\.\d+|\d+\.)(?:[eE][+-]?\d+)?|nan|NAN|inf|INF))",
             r"([-+ ]?(?:\d*\.\d+|nan|NAN|inf|INF))",
         );
 

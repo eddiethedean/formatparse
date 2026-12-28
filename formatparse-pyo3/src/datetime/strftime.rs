@@ -251,11 +251,23 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     let mut codes = format_str.chars();
     let mut has_time = false;
     let mut has_date = false;
+    let mut has_year = false;
     while let Some(ch) = codes.next() {
         if ch == '%' {
             match codes.next() {
-                Some('H' | 'I' | 'M' | 'S' | 'f' | 'z') => has_time = true,
-                Some('Y' | 'y' | 'm' | 'd' | 'j' | 'b' | 'B') => has_date = true,
+                Some('H' | 'I' | 'M' | 'S' | 'f' | 'p' | 'z' | 'X') => has_time = true,
+                Some('Y' | 'y' | 'G' | 'x') => {
+                    has_date = true;
+                    has_year = true;
+                }
+                Some('c') => {
+                    has_date = true;
+                    has_time = true;
+                    has_year = true;
+                }
+                Some('m' | 'd' | 'j' | 'b' | 'B' | 'a' | 'A' | 'w' | 'U' | 'W' | 'u' | 'V') => {
+                    has_date = true
+                }
                 _ => {}
             }
         }
@@ -376,9 +388,19 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
             }
         }
     } else {
-        // Both date and time: return datetime
+        // Resolve week and ordinal dates in the current year, before strptime
+        // computes the calendar day using its default year of 1900.
         let strptime = datetime_class.getattr("strptime")?;
-        match strptime.call1((value, format_str)) {
+        let parsed = if has_date && !has_year {
+            let year: i32 = datetime_class
+                .call_method0("today")?
+                .getattr("year")?
+                .extract()?;
+            strptime.call1((format!("{value} {year}"), format!("{format_str} %Y")))
+        } else {
+            strptime.call1((value, format_str))
+        };
+        match parsed {
             Ok(dt) => Ok(dt.into_py_any(py)?),
             Err(e) => {
                 // Check if this is a regex group redefinition error

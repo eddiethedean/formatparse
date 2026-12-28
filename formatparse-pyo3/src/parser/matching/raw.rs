@@ -84,14 +84,13 @@ pub(crate) fn values_equal(a: &RawValue, b: &RawValue) -> Result<bool, String> {
     Ok(match (a, b) {
         (RawValue::String(s1), RawValue::String(s2)) => s1 == s2,
         (RawValue::Integer(n1), RawValue::Integer(n2)) => n1 == n2,
-        (RawValue::Float(f1), RawValue::Float(f2)) => f1 == f2 || (f1 - f2).abs() < f64::EPSILON,
+        (RawValue::Float(f1), RawValue::Float(f2)) => {
+            f1 == f2 || (f1 - f2).abs() < f64::EPSILON || super::same_nan(*f1, *f2)
+        }
         // Compare repeated decimals numerically without losing precision or scale.
         (RawValue::Decimal(_), RawValue::Decimal(_)) => {
             return pyo3::Python::attach(|py| -> pyo3::PyResult<bool> {
-                use pyo3::prelude::*;
-                a.to_py_object(py)?
-                    .bind(py)
-                    .eq(b.to_py_object(py)?.bind(py))
+                super::repeated_equal(py, &a.to_py_object(py)?, &b.to_py_object(py)?)
             })
             .map_err(|e| e.to_string());
         }

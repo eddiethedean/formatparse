@@ -6,7 +6,6 @@ use crate::parser::raw_match::RawMatchData;
 use crate::results::Results;
 use formatparse_core::FieldType;
 use pyo3::prelude::*;
-use pyo3::types::PyList;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -124,8 +123,6 @@ pub(crate) fn findall_matches(
         }
 
         crate::result::normalize_python_results_spans(py, &results, string)?;
-        let items: Vec<_> = results.iter().map(|obj| obj.bind(py)).collect();
-        let results_list = PyList::new(py, items)?;
-        Ok(results_list.into())
+        evaluation.result_list(py, results)
     })
 }

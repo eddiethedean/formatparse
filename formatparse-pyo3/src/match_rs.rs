@@ -5,30 +5,15 @@ use crate::result::{ChildCaptures, ParseResult};
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
-use pyo3::class::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-// One Python-owned snapshot per deferred call. Each match owns a reference
-// to the snapshot, and only the snapshot reports the callable edges to GC.
-#[pyclass(frozen)]
-pub(crate) struct SavedConverters(HashMap<String, Py<PyAny>>);
-
-#[pymethods]
-impl SavedConverters {
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        for value in self.0.values() {
-            visit.call(value)?;
-        }
-        Ok(())
-    }
-}
-
 pub(crate) enum Evaluation {
     Eager,
-    Deferred(Option<Py<SavedConverters>>),
+    Deferred(Option<Py<PyDict>>),
 }
 
 impl Evaluation {
@@ -43,19 +28,35 @@ impl Evaluation {
             return Ok(Self::Deferred(None));
         };
         Python::attach(|py| {
-            let saved = map
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                .collect();
-            Ok(Self::Deferred(Some(Py::new(py, SavedConverters(saved))?)))
+            let saved = PyDict::new(py);
+            for (key, value) in map {
+                saved.set_item(key, value)?;
+            }
+            Ok(Self::Deferred(Some(saved.unbind())))
         })
     }
 
-    pub(crate) fn saved(&self, py: Python<'_>) -> Option<Py<SavedConverters>> {
-        match self {
-            Self::Deferred(Some(saved)) => Some(saved.clone_ref(py)),
-            _ => None,
+    pub(crate) fn result_list(&self, py: Python<'_>, items: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+        if matches!(self, Self::Deferred(Some(_))) {
+            // A list populated via PyList_SetItem can keep its elements in
+            // opaque C storage on PyPy. Append so the GC sees the entire cycle.
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(item)?;
+            }
+            return Ok(list.into());
         }
+        Ok(PyList::new(py, items)?.into())
+    }
+
+    // PyPy does not reliably traverse Rust-owned references. Store the shared
+    // snapshot on the Python wrapper and keep the raw captures converter-free.
+    pub(crate) fn wrap(&self, py: Python<'_>, raw: Match) -> PyResult<Py<PyAny>> {
+        let Self::Deferred(saved) = self else {
+            unreachable!()
+        };
+        let class = py.import("_formatparse")?.getattr("Match")?;
+        Ok(class.call1((Py::new(py, raw)?, saved.as_ref()))?.unbind())
     }
 }
 
@@ -84,8 +85,6 @@ pub struct Match {
     #[pyo3(get)]
     pattern: String,
     fields: Arc<CompiledFields>,
-    // Converter callables belong to the caller, even when the regex is cached.
-    converters: Option<Py<SavedConverters>>,
     captures: Vec<Option<String>>, // Raw captured strings
     #[pyo3(get)]
     pub span: (usize, usize),
@@ -94,14 +93,6 @@ pub struct Match {
 
 #[pymethods]
 impl Match {
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&self.converters)
-    }
-
-    fn __clear__(&mut self) {
-        self.converters = None;
-    }
-
     /// Evaluate the match to convert captured values to their types
     #[pyo3(signature = (*, extra_types=None))]
     fn evaluate_result(
@@ -109,21 +100,7 @@ impl Match {
         py: Python,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
-        // Borrow the saved mapping for ordinary evaluation. Per-call overrides
-        // replace individual converters without changing subsequent evaluations.
-        let mut overrides = extra_types.unwrap_or_default();
-        let converters = match self.converters.as_ref().map(|saved| &saved.get().0) {
-            Some(stored) if overrides.is_empty() => stored,
-            Some(stored) => {
-                for (key, value) in stored {
-                    overrides
-                        .entry(key.clone())
-                        .or_insert_with(|| value.clone_ref(py));
-                }
-                &overrides
-            }
-            None => &overrides,
-        };
+        let converters = &extra_types.unwrap_or_default();
         if let Some(deferred) = &self.deferred_layouts {
             let result = deferred.parser.parse_internal(
                 &deferred.input,
@@ -177,13 +154,15 @@ impl Match {
                         // Regular flat field name
                         // Check for repeated field names - values must match
                         if let Some(existing_value) = named.get(original_name.as_str()) {
-                            let existing_obj = existing_value.clone_ref(py);
-                            let converted_obj = converted.clone_ref(py);
-                            let are_equal: bool =
-                                existing_obj.bind(py).eq(converted_obj.bind(py))?;
-                            if !are_equal {
+                            if !crate::parser::matching::repeated_equal(
+                                py,
+                                existing_value,
+                                &converted,
+                            )? {
                                 return Err(error::repeated_name_error(original_name));
                             }
+                            // Retain the first representation, as eager evaluation does.
+                            continue;
                         }
                         named.insert(original_name.clone(), converted);
                     }
@@ -208,7 +187,6 @@ impl Match {
         let mut parser = ctx.original.clone();
         parser.stored_extra_types = None;
         Self {
-            converters: ctx.evaluation.saved(ctx.py),
             pattern: ctx.original.pattern.clone(),
             span: (0, ctx.string.len()),
             deferred_layouts: Some(Box::new(DeferredLayouts {
@@ -220,9 +198,8 @@ impl Match {
         }
     }
 
-    pub(crate) fn new(init: MatchInit, converters: Option<Py<SavedConverters>>) -> Self {
+    pub(crate) fn new(init: MatchInit) -> Self {
         Self {
-            converters,
             deferred_layouts: None,
             pattern: init.pattern,
             fields: init.fields,

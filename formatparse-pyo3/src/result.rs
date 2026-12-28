@@ -116,7 +116,11 @@ impl ParseResult {
     ) -> PyResult<bool> {
         let (left, right) = (left.bind(py), right.bind(py));
         if !left.is_instance_of::<Self>() || !right.is_instance_of::<Self>() {
-            return left.eq(right);
+            return crate::parser::matching::repeated_equal(
+                py,
+                left.as_unbound(),
+                right.as_unbound(),
+            );
         }
         // Child results can appear below bracket dictionaries. Walk these
         // containers iteratively, including any shared or cyclic custom values.
@@ -305,8 +309,10 @@ pub(crate) fn normalize_python_result_spans_with_cursor(
         parse_result
             .borrow_mut()
             .spans_as_char_indices_with_cursor(haystack, cursor);
-    } else if let Ok(match_result) = result.cast::<crate::match_rs::Match>() {
-        match_result
+    } else {
+        result
+            .getattr("_raw")?
+            .cast_into::<crate::match_rs::Match>()?
             .borrow_mut()
             .spans_as_char_indices_with_cursor(haystack, cursor);
     }

@@ -133,11 +133,8 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
         }
         FieldType::Float => {
             let decimal = spec.original_type_char == Some('F');
-            let sign = if decimal {
-                "[-+ ]?"
-            } else {
-                numeric_sign(spec.sign)
-            };
+            // A formatting sign flag never excludes a negative input.
+            let sign = "[-+ ]?";
             let padding = if spec.width.is_some() && spec.precision.is_some() {
                 r"\s*"
             } else {

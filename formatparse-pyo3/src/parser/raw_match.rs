@@ -72,11 +72,6 @@ impl RawMatchData {
 pub fn convert_value_raw(spec: &FieldSpec, value: &str) -> Result<RawValue, String> {
     match convert_builtin_scalar(spec, value) {
         ConvertOutcome::Ok(scalar) => Ok(scalar.to_raw_value()),
-        ConvertOutcome::NeedsPython
-            if matches!(spec.field_type, formatparse_core::FieldType::Float) =>
-        {
-            Ok(RawValue::Decimal(value.to_owned()))
-        }
         ConvertOutcome::NeedsPython => Err(format!(
             "Type {:?} requires Python conversion",
             spec.field_type

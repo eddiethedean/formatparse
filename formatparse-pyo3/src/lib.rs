@@ -155,8 +155,7 @@ fn parse_batch(
                 None => out.push(py.None().into_py_any(py)?),
             }
         }
-        let items: Vec<_> = out.iter().map(|o| o.bind(py)).collect();
-        PyList::new(py, items)?.into_py_any(py)
+        evaluation.result_list(py, out)
     })
 }
 
@@ -207,13 +206,12 @@ fn search(
                 let mut adjusted = parse_result.borrow().clone().with_offset(byte_start);
                 adjusted.spans_as_char_indices(string);
                 Ok(Some(Py::new(py, adjusted)?.into_py_any(py)?))
-            } else if let Ok(match_obj) = result.bind(py).cast::<crate::match_rs::Match>() {
+            } else {
+                let match_obj = result.bind(py).getattr("_raw")?.cast_into::<Match>()?;
                 let mut adjusted = match_obj.borrow_mut();
                 adjusted.add_offset(byte_start);
                 adjusted.spans_as_char_indices(string);
                 drop(adjusted);
-                Ok(Some(result))
-            } else {
                 Ok(Some(result))
             }
         })
@@ -480,7 +478,12 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FormatParser>()?;
     m.add_class::<Format>()?;
     m.add_class::<FixedTzOffset>()?;
-    m.add_class::<Match>()?;
+    py.run(
+        pyo3::ffi::c_str!(include_str!("match.py")),
+        Some(&m.dict()),
+        None,
+    )?;
+    m.add("Match", m.getattr("Match")?)?;
     m.add_class::<Results>()?;
     m.add_class::<FindallIter>()?;
     Ok(())
