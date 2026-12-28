@@ -1,5 +1,7 @@
 """Comprehensive tests for datetime parsing formats"""
 
+import copy
+import pickle
 from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
@@ -864,6 +866,23 @@ def test_fixed_tz_offset():
     dt = result.named["dt"]
     assert dt.tzinfo is not None
     assert isinstance(dt.tzinfo, FixedTzOffset)
+
+
+@pytest.mark.parametrize("offset", ["+05:30", "-03:30"])
+def test_fixed_tz_offset_round_trip(offset):
+    """Both the parsed timestamp and its offset survive pickling and copying."""
+    result = parse("{dt:ti}", f"2024-01-15T10:30:00{offset}")
+    assert result is not None
+    dt = result.named["dt"]
+    assert isinstance(dt.tzinfo, FixedTzOffset)
+    for restored in (pickle.loads(pickle.dumps(dt)), copy.deepcopy(dt)):
+        assert restored.isoformat() == dt.isoformat()
+        assert restored.tzname() == dt.tzname()
+
+    zone = FixedTzOffset(int(dt.utcoffset().total_seconds() // 60), "Local")
+    for restored in (pickle.loads(pickle.dumps(zone)), copy.deepcopy(zone)):
+        assert restored.utcoffset(None) == zone.utcoffset(None)
+        assert restored.tzname(None) == "Local"
 
 
 def test_fixed_tz_offset_utc():

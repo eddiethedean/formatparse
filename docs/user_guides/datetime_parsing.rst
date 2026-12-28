@@ -141,6 +141,16 @@ represents fixed timezone offsets:
    >>> tz.tzname(dt)
    'EST'
 
+A fixed offset keeps its name and offset when you copy a parsed datetime
+with ``copy.deepcopy`` or round-trip it through ``pickle``.
+
+.. doctest::
+
+   >>> import pickle
+   >>> restored = pickle.loads(pickle.dumps(dt))
+   >>> restored.utcoffset() == dt.utcoffset() and restored.tzname() == dt.tzname()
+   True
+
 Example: Parsing Log Entries
 -----------------------------
 
