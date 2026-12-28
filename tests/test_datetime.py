@@ -107,6 +107,8 @@ def test_rfc2822_with_colon_timezone():
         ("25 Dec 2023 10:30:00 +00:00", timedelta(0)),
         ("25 Dec 2023 10:30:00 +05:30", timedelta(hours=5, minutes=30)),
         ("25 Dec 2023 10:30:00 -05:00", timedelta(hours=-5)),
+        ("25 Dec 2023 10:30:00 +23:59", timedelta(hours=23, minutes=59)),
+        ("Mon, 25 Dec 2023 10:30:00 -2359", -timedelta(hours=23, minutes=59)),
         ("Mon, 25 Dec 2023 10:30:00 +00:00", timedelta(0)),
         ("25 Dec 2023 10:30:00 +0000", timedelta(0)),
     ],
@@ -116,7 +118,22 @@ def test_rfc2822_colon_offset_without_weekday(value, offset):
     result = parse("{dt:te}", value)
     assert result is not None
     dt = result.named["dt"]
+    assert dt.utcoffset() == offset
     assert dt == datetime(2023, 12, 25, 10, 30, tzinfo=timezone(offset))
+
+
+@pytest.mark.parametrize("weekday", ["", "Mon, "])
+@pytest.mark.parametrize("offset", ["+05:99", "-00:60", "+24:00", "-2400", "+0060"])
+def test_rfc2822_invalid_offset(weekday, offset):
+    """Reject invalid components before computing the total offset in minutes."""
+    value = f"{weekday}25 Dec 2023 10:30:00 {offset}"
+    with pytest.raises(ValueError, match="Invalid timezone offset"):
+        parse("{dt:te}", value)
+
+    match = parse("{dt:te}", value, evaluate_result=False)
+    assert match is not None
+    with pytest.raises(ValueError, match="Invalid timezone offset"):
+        match.evaluate_result()
 
 
 def test_rfc2822_no_timezone():

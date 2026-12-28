@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use regex::Regex;
 
-// Cached regex patterns for RFC2822 datetime parsing
+// Cached regex for RFC2822 datetime parsing
 static RE_RFC2822: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+([+-])(\d{2}):?(\d{2})$").unwrap()
 });
@@ -76,6 +76,11 @@ pub fn parse_rfc2822_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
             let tz_min: i32 = tz_min_match.as_str().parse().map_err(|_| {
                 PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid timezone minute")
             })?;
+            if tz_hour >= 24 || tz_min >= 60 {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "Invalid timezone offset",
+                ));
+            }
             let sign = if sign_str == "+" { 1 } else { -1 };
             let offset_minutes = sign * (tz_hour * 60 + tz_min);
             let tzinfo = create_fixed_tz(py, offset_minutes, "")?;
