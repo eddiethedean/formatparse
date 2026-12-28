@@ -191,6 +191,20 @@ def test_same_name_in_different_scopes_uses_its_own_capture(api, deferred):
     assert result.path_spans["record", "child", "id"] == (5, 8)
 
 
+@pytest.mark.parametrize("deferred", [False, True])
+def test_composed_child_reusing_parent_name_keeps_parent_capture(deferred):
+    child = fp.composed_type(fp.compile("{u:d}-{n}"))
+    result = fp.parse("{n:P}", "2024-01-02", {"P": child}, evaluate_result=not deferred)
+    if deferred:
+        result = result.evaluate_result()
+    assert result["n"].named == {"u": 2024, "n": "01-02"}
+    assert result.path_spans == {
+        ("n",): (0, 10),
+        ("n", "u"): (0, 4),
+        ("n", "n"): (5, 10),
+    }
+
+
 def test_composed_capture_cannot_shadow_normalized_bracket_name():
     child = fp.composed_type(fp.compile("{order_id:d}"))
     result = fp.parse("{order[id]:d}|{item:Child}", "12|345", {"Child": child})
