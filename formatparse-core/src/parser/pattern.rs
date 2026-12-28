@@ -858,11 +858,44 @@ pub fn parse_field_path(field_name: &str) -> Vec<String> {
     path
 }
 
+/// Recover the original top-level specifications on demand. The compiled
+/// FieldSpec loses spelling (e.g. leading zeroes), and retaining all source
+/// strings in each compiled layout would penalize parsers that never inspect it.
+pub fn field_format_specs(pattern: &str) -> Result<Vec<String>, FormatParseError> {
+    let mut chars = pattern.chars().peekable();
+    let mut specs = Vec::new();
+    while let Some(ch) = chars.next() {
+        if ch != '{' {
+            continue;
+        }
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            continue;
+        }
+        let (_, _, raw) = parse_field_with_spec(&mut chars, 0)?;
+        if chars.next() != Some('}') {
+            return Err(FormatParseError::PatternError(
+                "Expected '}' after field specification".to_string(),
+            ));
+        }
+        specs.push(raw);
+    }
+    Ok(specs)
+}
+
 /// Parse a single field specification from the pattern
 pub fn parse_field(
     chars: &mut std::iter::Peekable<std::str::Chars>,
     nesting_depth: usize,
 ) -> Result<(FieldSpec, Option<String>), FormatParseError> {
+    let (spec, name, _) = parse_field_with_spec(chars, nesting_depth)?;
+    Ok((spec, name))
+}
+
+fn parse_field_with_spec(
+    chars: &mut std::iter::Peekable<std::str::Chars>,
+    nesting_depth: usize,
+) -> Result<(FieldSpec, Option<String>, String), FormatParseError> {
     let mut spec = FieldSpec::new();
     let mut field_name = String::new();
     let mut in_name = true;
@@ -943,8 +976,9 @@ pub fn parse_field(
     }
 
     // Parse format spec (after colon until closing `}` that ends this field)
+    let mut format_spec = String::new();
     if !in_name {
-        let format_spec = collect_balanced_format_spec(chars)?;
+        format_spec = collect_balanced_format_spec(chars)?;
         let trimmed = format_spec.trim();
         if is_nested_format_spec_candidate(trimmed) {
             if nesting_depth >= MAX_NESTED_FORMAT_DEPTH {
@@ -967,7 +1001,7 @@ pub fn parse_field(
         Some(field_name)
     };
 
-    Ok((spec, name))
+    Ok((spec, name, format_spec))
 }
 
 /// Parse format specifier string into FieldSpec
@@ -1162,6 +1196,18 @@ pub fn parse_format_spec(format_spec: &str, spec: &mut FieldSpec) -> Result<(), 
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod field_format_specs_tests {
+    use super::field_format_specs;
+
+    #[test]
+    fn preserve_nested_and_padded_specs_without_counting_escaped_braces() {
+        let fields = field_format_specs("{{id}} {a!r:03d} {} {v:{x:d}|{y:>5.2f}}").unwrap();
+        assert_eq!(fields, ["03d", "", "{x:d}|{y:>5.2f}"]);
+        assert!(field_format_specs("{unfinished").is_err());
+    }
 }
 
 #[cfg(test)]

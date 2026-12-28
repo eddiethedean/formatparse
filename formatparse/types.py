@@ -7,6 +7,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    List,
     Literal,
     Optional,
     Protocol,
@@ -74,6 +75,22 @@ class BatchConversionError(_CaptureDetails):
     path: Tuple[Union[str, int], ...]
     specifier: str
     span: Optional[Tuple[int, int]]
+
+
+_CaptureKey = Union[str, int]
+_CapturePath = Tuple[_CaptureKey, ...]
+_CaptureChildren = Optional[List["CaptureMetadata"]]
+
+
+class CaptureMetadata(TypedDict):
+    """One compiled capture. A converter with unknown output has children=None."""
+
+    key: _CaptureKey
+    path: _CapturePath
+    occurrence: int
+    format_spec: str
+    optional: bool
+    children: _CaptureChildren
 
 
 class FieldConstraint(TypedDict, total=False):
