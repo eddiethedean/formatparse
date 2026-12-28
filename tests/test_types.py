@@ -3,7 +3,7 @@
 import math
 
 import pytest
-from formatparse import parse, with_pattern
+from formatparse import findall, parse, with_pattern
 
 
 # Integer (d) tests
@@ -416,3 +416,24 @@ def test_scientific_notation_invalid():
     """Test scientific notation with invalid input"""
     result = parse("value: {value:e}", "value: not_scientific")
     assert result is None
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "expected"),
+    [
+        ("{x:d}", "- 24", -24),
+        ("{x:d}", "+ 24", 24),
+        ("{x:d}", "-\t024", -24),
+        ("{x:5d}", "-  24", -24),
+        ("{x:x=6d}", "-xx 24", -24),
+        ("{x:+d}", "+ 24", 24),
+        ("{x: d}", "- 24", -24),
+    ],
+)
+def test_integer_padding_after_sign(pattern, text, expected):
+    result = parse(pattern, text)
+    assert result.named == {"x": expected}
+    assert result.spans == {"x": (0, len(text))}
+    assert [r["x"] for r in findall(pattern, text)] == [expected]
+    deferred = parse(pattern, text, evaluate_result=False)
+    assert deferred.evaluate_result()["x"] == expected

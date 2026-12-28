@@ -18,6 +18,9 @@ ParseResult
 - **spans** — ``dict[Hashable, tuple[int, int]]``: per-field spans keyed by name or
   positional index.
 - **field_spans** — ``dict[str, tuple[int, int]]``: spans for named fields only.
+- **path_spans** — ``dict[tuple[str | int, ...], tuple[int, int]]`` maps
+  :ref:`capture paths <capture-paths>` to half-open character spans in the
+  input of this result.
 - **\_\_getitem\_\_** — access by field name (``str``) or positional index (``int``).
 - **\_\_contains\_\_** — test whether a field name is present.
 

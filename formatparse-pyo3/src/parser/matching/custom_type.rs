@@ -1,67 +1,62 @@
 use crate::error;
-use formatparse_core::{count_capturing_groups, FieldSpec};
+use formatparse_core::{count_capturing_groups, FieldSpec, FieldType};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-pub fn validate_custom_type_pattern(
-    field_spec: &FieldSpec,
-    custom_converters: &HashMap<String, Py<PyAny>>,
-    py: Python,
-) -> PyResult<usize> {
-    let mut pattern_groups = 0;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum GroupCount {
+    Missing,
+    Invalid,
+    Declared(i64),
+}
 
-    if let formatparse_core::FieldType::Custom(type_name) = &field_spec.field_type {
-        if let Some(converter_obj) = custom_converters.get(type_name) {
-            let converter_ref = converter_obj.bind(py);
-            if let Ok(pattern_attr) = converter_ref.getattr("pattern") {
-                if let Ok(pattern_str) = pattern_attr.extract::<String>() {
-                    let actual_groups = count_capturing_groups(&pattern_str);
-                    pattern_groups = actual_groups;
-
-                    if let Ok(group_count_attr) = converter_ref.getattr("regex_group_count") {
-                        // Try to extract as int first
-                        if let Ok(group_count) = group_count_attr.extract::<i64>() {
-                            if group_count < 0 {
-                                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                                    format!("regex_group_count must be >= 0, got {}", group_count),
-                                ));
-                            }
-                            if group_count == 0 && actual_groups > 0 {
-                                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                                    format!("Custom type '{}' pattern has {} capturing groups but regex_group_count is 0", type_name, actual_groups)
-                                ));
-                            }
-                            if group_count > actual_groups as i64 {
-                                return Err(error::regex_group_index_error(
-                                    type_name,
-                                    actual_groups,
-                                    group_count,
-                                ));
-                            }
-                        } else {
-                            // regex_group_count is None
-                            if actual_groups > 0 {
-                                return Err(error::custom_type_error(
-                                            type_name,
-                                            &format!("pattern has {} capturing groups but regex_group_count is None", actual_groups)
-                                        ));
-                            }
-                        }
-                    } else {
-                        // No regex_group_count attribute - must have 0 groups
-                        if actual_groups > 0 {
-                            return Err(error::custom_type_error(
-                                            type_name,
-                                            &format!("pattern has {} capturing groups but regex_group_count is not set", actual_groups)
-                                        ));
-                        }
-                    }
-                }
-            }
+impl GroupCount {
+    pub(crate) fn read(converter: &Bound<'_, PyAny>) -> Self {
+        match converter.getattr("regex_group_count") {
+            Ok(value) => value.extract::<i64>().map_or(Self::Invalid, Self::Declared),
+            Err(_) => Self::Missing,
         }
     }
 
-    Ok(field_spec
-        .compiled_capture_count()
-        .unwrap_or(pattern_groups))
+    fn validate(self, name: &str, actual: usize) -> PyResult<()> {
+        match self {
+            Self::Declared(n) if n < 0 => Err(PyValueError::new_err(format!(
+                "regex_group_count must be >= 0, got {n}"
+            ))),
+            Self::Declared(0) if actual > 0 => Err(PyValueError::new_err(format!(
+                "Custom type '{name}' pattern has {actual} capturing groups but regex_group_count is 0"
+            ))),
+            Self::Declared(n) if n > actual as i64 => {
+                Err(error::regex_group_index_error(name, actual, n))
+            }
+            Self::Missing | Self::Invalid if actual > 0 => {
+                let reason = if self == Self::Missing { "not set" } else { "None" };
+                Err(error::custom_type_error(
+                    name,
+                    &format!("pattern has {actual} capturing groups but regex_group_count is {reason}"),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Validate the declared count against the frozen converter fragment. A
+/// context-specific body can have a different number of groups after embedding.
+pub(crate) fn field_capture_count(
+    spec: &FieldSpec,
+    patterns: &HashMap<String, String>,
+    declarations: Option<&BTreeMap<String, GroupCount>>,
+) -> PyResult<usize> {
+    let mut groups = 0;
+    if let FieldType::Custom(name) = &spec.field_type {
+        if let Some(pattern) = patterns.get(name) {
+            groups = count_capturing_groups(pattern);
+            if let Some(declared) = declarations.and_then(|counts| counts.get(name)) {
+                declared.validate(name, groups)?;
+            }
+        }
+    }
+    Ok(spec.compiled_capture_count().unwrap_or(groups))
 }

@@ -9,6 +9,7 @@ from _formatparse import (
     findall as _findall,
     findall_iter as _findall_iter,
     compile as _compile,
+    OptionalFieldLimitError,
     ParseResult,
     FormatParser,
     FindallIter,
@@ -28,6 +29,7 @@ __all__ = [
     "FormatParser",
     "FindallIter",
     "_FixedTzOffset",
+    "OptionalFieldLimitError",
     "PatternParseMismatch",
     "Results",
 ]
