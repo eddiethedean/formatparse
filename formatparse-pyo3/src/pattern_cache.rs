@@ -120,7 +120,8 @@ pub(crate) fn get_or_create_normalized_parser(
         snapshot.source.format = normalized.to_owned();
         let parser = Arc::new(FormatParser::from_source(
             Arc::new(snapshot.source),
-            extra_types,
+            // Cache only regex metadata. Each caller supplies its own callables.
+            None,
             Some(&snapshot.group_counts),
         )?);
         let entry = CachedParser {

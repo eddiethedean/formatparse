@@ -270,7 +270,7 @@ impl OptionalFields {
         string: &str,
         case_sensitive: bool,
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
-        evaluate: bool,
+        evaluate: &crate::match_rs::Evaluation,
     ) -> PyResult<Option<Py<PyAny>>> {
         let mut attempts = 1;
         let n = self.names.len();

@@ -353,7 +353,7 @@ impl FormatParser {
                 evaluate_result,
                 merged_map,
                 max_matches,
-            ),
+            )?,
         )
     }
 

@@ -247,17 +247,19 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     let datetime_module = py.import("datetime")?;
     let datetime_class = datetime_module.getattr("datetime")?;
     let date_class = datetime_module.getattr("date")?;
-    let has_time = format_str.contains("%H")
-        || format_str.contains("%I")
-        || format_str.contains("%M")
-        || format_str.contains("%S")
-        || format_str.contains("%f")
-        || format_str.contains("%z");
-    let has_date = format_str.contains("%Y")
-        || format_str.contains("%y")
-        || format_str.contains("%m")
-        || format_str.contains("%d")
-        || format_str.contains("%j");
+    // Consume escaped percent signs in pairs so %%z stays literal.
+    let mut codes = format_str.chars();
+    let mut has_time = false;
+    let mut has_date = false;
+    while let Some(ch) = codes.next() {
+        if ch == '%' {
+            match codes.next() {
+                Some('H' | 'I' | 'M' | 'S' | 'f' | 'z') => has_time = true,
+                Some('Y' | 'y' | 'm' | 'd' | 'j' | 'b' | 'B') => has_date = true,
+                _ => {}
+            }
+        }
+    }
 
     if has_time && !has_date {
         // strptime supplies defaults for omitted components. Parse the text

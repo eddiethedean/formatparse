@@ -84,6 +84,7 @@ pub(crate) fn findall_matches(
         let search_regex = parser.get_search_regex(case_sensitive);
         let mut results = Vec::new();
         let mut last_end = 0;
+        let evaluation = crate::match_rs::Evaluation::new(evaluate_result, extra_types)?;
         let empty_extra_types = HashMap::new();
         let extra_types_for_matching = extra_types.unwrap_or(&empty_extra_types);
 
@@ -111,7 +112,7 @@ pub(crate) fn findall_matches(
                     fields: &parser.fields,
                     py,
                     custom_converters: extra_types_for_matching,
-                    evaluate_result,
+                    evaluation: &evaluation,
                 },
             )? {
                 results.push(result);

@@ -222,6 +222,14 @@ pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
     }
 }
 
+pub(crate) fn decimal_from_text(py: Python, value: &str) -> PyResult<Py<PyAny>> {
+    Ok(py
+        .import("decimal")?
+        .getattr("Decimal")?
+        .call1((value,))?
+        .unbind())
+}
+
 pub fn convert_value(
     spec: &FieldSpec,
     value: &str,
@@ -244,11 +252,7 @@ pub fn convert_value(
             builtin_conversion_type_label(&spec.field_type),
         )),
         ConvertOutcome::NeedsPython => match &spec.field_type {
-            FieldType::Float => Ok(py
-                .import("decimal")?
-                .getattr("Decimal")?
-                .call1((value,))?
-                .unbind()),
+            FieldType::Float => decimal_from_text(py, value),
             FieldType::DateTimeISO => datetime::parse_iso_datetime(py, value),
             FieldType::DateTimeRFC2822 => datetime::parse_rfc2822_datetime(py, value),
             FieldType::DateTimeGlobal => datetime::parse_global_datetime(py, value),

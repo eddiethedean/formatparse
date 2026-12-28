@@ -9,7 +9,7 @@ pub struct CapturedMatchContext<'a> {
     pub fields: &'a Arc<CompiledFields>,
     pub py: Python<'a>,
     pub custom_converters: &'a HashMap<String, Py<PyAny>>,
-    pub evaluate_result: bool,
+    pub evaluation: &'a crate::match_rs::Evaluation,
 }
 
 /// Captures borrow the input, so even ambiguous alternatives need no Python
@@ -29,7 +29,7 @@ pub struct RegexMatchContext<'a> {
     pub fields: &'a Arc<CompiledFields>,
     pub py: Python<'a>,
     pub custom_converters: &'a HashMap<String, Py<PyAny>>,
-    pub evaluate_result: bool,
+    pub evaluation: &'a crate::match_rs::Evaluation,
 }
 
 pub(super) mod capture;

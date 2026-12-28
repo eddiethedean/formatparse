@@ -51,7 +51,7 @@ pub fn match_with_captures_raw(
                             // Regular flat field name
                             if let Some(existing) = raw_data.named.get(original_name) {
                                 // Check if values match (for repeated names)
-                                if !values_equal(existing, &raw_value) {
+                                if !values_equal(existing, &raw_value)? {
                                     return Ok(None); // Values don't match
                                 }
                             } else {
@@ -80,13 +80,23 @@ pub fn match_with_captures_raw(
 }
 
 /// Compare two RawValues for equality
-pub(crate) fn values_equal(a: &RawValue, b: &RawValue) -> bool {
-    match (a, b) {
+pub(crate) fn values_equal(a: &RawValue, b: &RawValue) -> Result<bool, String> {
+    Ok(match (a, b) {
         (RawValue::String(s1), RawValue::String(s2)) => s1 == s2,
         (RawValue::Integer(n1), RawValue::Integer(n2)) => n1 == n2,
-        (RawValue::Float(f1), RawValue::Float(f2)) => (f1 - f2).abs() < f64::EPSILON,
+        (RawValue::Float(f1), RawValue::Float(f2)) => f1 == f2 || (f1 - f2).abs() < f64::EPSILON,
+        // Compare repeated decimals numerically without losing precision or scale.
+        (RawValue::Decimal(_), RawValue::Decimal(_)) => {
+            return pyo3::Python::attach(|py| -> pyo3::PyResult<bool> {
+                use pyo3::prelude::*;
+                a.to_py_object(py)?
+                    .bind(py)
+                    .eq(b.to_py_object(py)?.bind(py))
+            })
+            .map_err(|e| e.to_string());
+        }
         (RawValue::Boolean(b1), RawValue::Boolean(b2)) => b1 == b2,
         (RawValue::None, RawValue::None) => true,
         _ => false,
-    }
+    })
 }

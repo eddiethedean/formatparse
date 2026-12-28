@@ -1,4 +1,4 @@
-use crate::match_rs::{Match, MatchInit};
+use crate::match_rs::{Evaluation, Match, MatchInit};
 use crate::result::{ChildCaptures, ParseResult};
 use crate::types::conversion::validate_alignment_precision_for_capture;
 use fancy_regex::Captures;
@@ -32,7 +32,7 @@ pub fn match_layout(
                 return Ok(None);
             }
         }
-        if !ctx.evaluate_result && optional.has_repeated_names() {
+        if matches!(ctx.evaluation, Evaluation::Deferred(_)) && optional.has_repeated_names() {
             return Ok(Some(
                 Py::new(ctx.py, Match::deferred_layouts(ctx))?.into_py_any(ctx.py)?,
             ));
@@ -45,7 +45,7 @@ pub fn match_layout(
         fields,
         py: ctx.py,
         custom_converters: ctx.custom_converters,
-        evaluate_result: ctx.evaluate_result,
+        evaluation: ctx.evaluation,
     };
     let omitted = |i| {
         ctx.optional
@@ -90,7 +90,8 @@ fn materialize<'a>(
     let fields = ctx.fields;
     let py = ctx.py;
     let count = fields.field_count;
-    let mut saved = (!ctx.evaluate_result).then(|| Vec::with_capacity(count));
+    let mut saved =
+        (matches!(ctx.evaluation, Evaluation::Deferred(_))).then(|| Vec::with_capacity(count));
     let mut fixed = Vec::new();
     let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
     let mut children = ChildCaptures::new();
@@ -120,7 +121,7 @@ fn materialize<'a>(
         if name.is_none() {
             position += 1;
         }
-        if !ctx.evaluate_result {
+        if matches!(ctx.evaluation, Evaluation::Deferred(_)) {
             continue;
         }
         let converted = if let Some(leader) = fields.strftime_leader[i] {
@@ -167,8 +168,7 @@ fn materialize<'a>(
                 span,
                 field_spans,
             },
-            py,
-            ctx.custom_converters,
+            ctx.evaluation.saved(py),
         );
         Ok(Some(Py::new(py, raw)?.into_py_any(py)?))
     } else {

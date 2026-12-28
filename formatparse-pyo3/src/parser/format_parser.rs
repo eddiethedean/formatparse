@@ -1,3 +1,4 @@
+use crate::match_rs::Evaluation;
 use crate::parser::matching::{
     capture::strftime_merge_leader_per_field, field_capture_count, match_layout, GroupCount,
     LayoutMatch, RegexMatchContext,
@@ -287,7 +288,7 @@ impl FormatParser {
                         fields: &self.fields,
                         py,
                         custom_converters: extra_types_ref,
-                        evaluate_result,
+                        evaluation: &Evaluation::new(evaluate_result, extra_types.as_ref())?,
                     },
                 );
             }
@@ -302,6 +303,17 @@ impl FormatParser {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
+        let evaluation = Evaluation::new(evaluate_result, extra_types)?;
+        self.parse_with_evaluation(string, case_sensitive, extra_types, &evaluation)
+    }
+
+    pub(crate) fn parse_with_evaluation(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        extra_types: Option<&HashMap<String, Py<PyAny>>>,
+        evaluation: &Evaluation,
+    ) -> PyResult<Option<Py<PyAny>>> {
         if let Some(matched) = self.capture_layout(string, case_sensitive)? {
             if let Some(result) = self.evaluate_layout(
                 self,
@@ -309,19 +321,13 @@ impl FormatParser {
                 matched,
                 case_sensitive,
                 extra_types,
-                evaluate_result,
+                evaluation,
             )? {
                 return Ok(Some(result));
             }
         }
         if let Some(optional) = &self.optional {
-            return optional.parse_shorter(
-                self,
-                string,
-                case_sensitive,
-                extra_types,
-                evaluate_result,
-            );
+            return optional.parse_shorter(self, string, case_sensitive, extra_types, evaluation);
         }
         Ok(None)
     }
@@ -355,7 +361,7 @@ impl FormatParser {
         matched: LayoutMatch<'_>,
         case_sensitive: bool,
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
-        evaluate_result: bool,
+        evaluation: &Evaluation,
     ) -> PyResult<Option<Py<PyAny>>> {
         Python::attach(|py| {
             match_layout(
@@ -369,7 +375,7 @@ impl FormatParser {
                     fields: &self.fields,
                     py,
                     custom_converters: extra_types.unwrap_or(&HashMap::new()),
-                    evaluate_result,
+                    evaluation,
                 },
             )
         })

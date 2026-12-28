@@ -140,8 +140,14 @@ fn parse_batch(
 
     Python::attach(|py| -> PyResult<Py<PyAny>> {
         let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
+        let evaluation = match_rs::Evaluation::new(evaluate_result, extra_types.as_ref())?;
         for s in &strings {
-            match parser.parse_internal(s, case_sensitive, extra_types.as_ref(), evaluate_result)? {
+            match parser.parse_with_evaluation(
+                s,
+                case_sensitive,
+                extra_types.as_ref(),
+                &evaluation,
+            )? {
                 Some(obj) => {
                     crate::result::normalize_python_result_spans(obj.bind(py), s)?;
                     out.push(obj);
@@ -202,9 +208,11 @@ fn search(
                 adjusted.spans_as_char_indices(string);
                 Ok(Some(Py::new(py, adjusted)?.into_py_any(py)?))
             } else if let Ok(match_obj) = result.bind(py).cast::<crate::match_rs::Match>() {
-                let mut adjusted = match_obj.borrow().clone().with_offset(byte_start);
+                let mut adjusted = match_obj.borrow_mut();
+                adjusted.add_offset(byte_start);
                 adjusted.spans_as_char_indices(string);
-                Ok(Some(Py::new(py, adjusted)?.into_py_any(py)?))
+                drop(adjusted);
+                Ok(Some(result))
             } else {
                 Ok(Some(result))
             }
@@ -306,7 +314,7 @@ fn findall_iter(
             evaluate_result,
             et_map,
             max_matches,
-        ),
+        )?,
     )
 }
 

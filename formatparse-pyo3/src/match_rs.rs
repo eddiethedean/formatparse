@@ -5,10 +5,59 @@ use crate::result::{ChildCaptures, ParseResult};
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
+use pyo3::class::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+// One Python-owned snapshot per deferred call. Each match owns a reference
+// to the snapshot, and only the snapshot reports the callable edges to GC.
+#[pyclass(frozen)]
+pub(crate) struct SavedConverters(HashMap<String, Py<PyAny>>);
+
+#[pymethods]
+impl SavedConverters {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        for value in self.0.values() {
+            visit.call(value)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) enum Evaluation {
+    Eager,
+    Deferred(Option<Py<SavedConverters>>),
+}
+
+impl Evaluation {
+    pub(crate) fn new(
+        evaluate: bool,
+        converters: Option<&HashMap<String, Py<PyAny>>>,
+    ) -> PyResult<Self> {
+        if evaluate {
+            return Ok(Self::Eager);
+        }
+        let Some(map) = converters.filter(|m| !m.is_empty()) else {
+            return Ok(Self::Deferred(None));
+        };
+        Python::attach(|py| {
+            let saved = map
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
+                .collect();
+            Ok(Self::Deferred(Some(Py::new(py, SavedConverters(saved))?)))
+        })
+    }
+
+    pub(crate) fn saved(&self, py: Python<'_>) -> Option<Py<SavedConverters>> {
+        match self {
+            Self::Deferred(Some(saved)) => Some(saved.clone_ref(py)),
+            _ => None,
+        }
+    }
+}
 
 /// A repeated field can compare unequal only after applying its converter.
 /// Keep one input for bounded replay instead of a capture copy per layout.
@@ -29,14 +78,14 @@ pub struct MatchInit {
 
 /// Match object that stores raw regex captures without type conversion
 #[pyclass(skip_from_py_object)]
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Match {
-    deferred_layouts: Option<Arc<DeferredLayouts>>,
+    deferred_layouts: Option<Box<DeferredLayouts>>,
     #[pyo3(get)]
     pattern: String,
     fields: Arc<CompiledFields>,
     // Converter callables belong to the caller, even when the regex is cached.
-    converters: Option<Arc<HashMap<String, Py<PyAny>>>>,
+    converters: Option<Py<SavedConverters>>,
     captures: Vec<Option<String>>, // Raw captured strings
     #[pyo3(get)]
     pub span: (usize, usize),
@@ -45,6 +94,14 @@ pub struct Match {
 
 #[pymethods]
 impl Match {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.converters)
+    }
+
+    fn __clear__(&mut self) {
+        self.converters = None;
+    }
+
     /// Evaluate the match to convert captured values to their types
     #[pyo3(signature = (*, extra_types=None))]
     fn evaluate_result(
@@ -52,26 +109,10 @@ impl Match {
         py: Python,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(deferred) = &self.deferred_layouts {
-            let converters = crate::parser::format_parser_pymethods::merge_call_extra_types(
-                py,
-                &deferred.parser.stored_extra_types,
-                extra_types,
-            )?;
-            let result = deferred.parser.parse_internal(
-                &deferred.input,
-                deferred.case_sensitive,
-                converters.as_ref(),
-                true,
-            )?;
-            let result =
-                crate::result::normalize_optional_python_result_spans(result, &deferred.input)?;
-            return Ok(result.unwrap_or_else(|| py.None()));
-        }
         // Borrow the saved mapping for ordinary evaluation. Per-call overrides
         // replace individual converters without changing subsequent evaluations.
         let mut overrides = extra_types.unwrap_or_default();
-        let converters = match self.converters.as_deref() {
+        let converters = match self.converters.as_ref().map(|saved| &saved.get().0) {
             Some(stored) if overrides.is_empty() => stored,
             Some(stored) => {
                 for (key, value) in stored {
@@ -83,6 +124,17 @@ impl Match {
             }
             None => &overrides,
         };
+        if let Some(deferred) = &self.deferred_layouts {
+            let result = deferred.parser.parse_internal(
+                &deferred.input,
+                deferred.case_sensitive,
+                Some(converters),
+                true,
+            )?;
+            let result =
+                crate::result::normalize_optional_python_result_spans(result, &deferred.input)?;
+            return Ok(result.unwrap_or_else(|| py.None()));
+        }
         let mut children = ChildCaptures::new();
         let mut fixed = Vec::new();
         let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
@@ -154,16 +206,12 @@ impl Match {
         // The cache shares compiled parsers between equivalent converter
         // patterns. Keep this caller's actual functions alongside the regex.
         let mut parser = ctx.original.clone();
-        parser.stored_extra_types = Some(
-            ctx.custom_converters
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone_ref(ctx.py)))
-                .collect(),
-        );
+        parser.stored_extra_types = None;
         Self {
+            converters: ctx.evaluation.saved(ctx.py),
             pattern: ctx.original.pattern.clone(),
             span: (0, ctx.string.len()),
-            deferred_layouts: Some(Arc::new(DeferredLayouts {
+            deferred_layouts: Some(Box::new(DeferredLayouts {
                 input: ctx.string.to_owned(),
                 case_sensitive: ctx.case_sensitive,
                 parser,
@@ -172,20 +220,9 @@ impl Match {
         }
     }
 
-    pub(crate) fn new(
-        init: MatchInit,
-        py: Python<'_>,
-        converters: &HashMap<String, Py<PyAny>>,
-    ) -> Self {
+    pub(crate) fn new(init: MatchInit, converters: Option<Py<SavedConverters>>) -> Self {
         Self {
-            converters: (!converters.is_empty()).then(|| {
-                Arc::new(
-                    converters
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone_ref(py)))
-                        .collect(),
-                )
-            }),
+            converters,
             deferred_layouts: None,
             pattern: init.pattern,
             fields: init.fields,
@@ -195,14 +232,12 @@ impl Match {
         }
     }
 
-    pub fn with_offset(mut self, offset: usize) -> Self {
+    pub fn add_offset(&mut self, offset: usize) {
         self.span = (self.span.0 + offset, self.span.1 + offset);
-        self.field_spans = self
-            .field_spans
-            .into_iter()
-            .map(|(k, (start, end))| (k, (start + offset, end + offset)))
-            .collect();
-        self
+        for (start, end) in self.field_spans.values_mut() {
+            *start += offset;
+            *end += offset;
+        }
     }
 
     pub fn spans_as_char_indices(&mut self, haystack: &str) {

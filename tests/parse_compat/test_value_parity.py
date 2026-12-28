@@ -1,8 +1,10 @@
 """Regression cases for numeric, timezone and deferred conversion in parse 1.22.4."""
 
+import gc
 import math
-from datetime import datetime, time, timedelta
-from decimal import Decimal, localcontext
+import weakref
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation, localcontext
 
 import pytest
 
@@ -195,3 +197,79 @@ def test_deferred_conversion_error_occurs_at_evaluation():
     with pytest.raises(ValueError, match="bad token"):
         raw.evaluate_result()
     assert raw.evaluate_result(extra_types={"Token": str.upper})[0] == "ABC"
+
+
+@pytest.mark.parametrize("kind", ["f", "F"])
+@pytest.mark.parametrize("bounds", [(0, 1), (0, None), (None, 1)])
+def test_nan_cannot_pass_range_validation(kind, bounds):
+    with localcontext() as context:
+        context.traps[InvalidOperation] = False
+        with pytest.raises(fp.ValidationError, match="NaN"):
+            fp.parse("{n:" + kind + "}", "nan", validators={"n": fp.in_range(*bounds)})
+
+
+@pytest.mark.parametrize("month,code", [("Mar", "%b"), ("March", "%B")])
+def test_named_month_with_offset_keeps_date(month, code):
+    value = fp.parse("{:" + code + " %z}", month + " +0530")[0]
+    assert isinstance(value, datetime)
+    assert value.month == 3
+    assert value.utcoffset() == timedelta(hours=5, minutes=30)
+
+
+def test_escaped_offset_is_literal():
+    assert fp.parse("{:%Y-%m-%d %%z}", "2024-01-01 %z")[0] == date(2024, 1, 1)
+
+
+@pytest.mark.parametrize("api", ["findall", "findall_iter", "parse_batch"])
+def test_deferred_converter_cycles_are_collectible(api):
+    class Converter:
+        def __call__(self, text):
+            return text.upper()
+
+    def collect_matches(converter):
+        text = ["abc"] * 10 if api == "parse_batch" else "abc " * 10
+        return list(
+            getattr(fp, api)(
+                "{:CycleWord}",
+                text,
+                extra_types={"CycleWord": converter},
+                evaluate_result=False,
+            )
+        )
+
+    converter = Converter()
+    ref = weakref.ref(converter)
+    converter.matches = collect_matches(converter)
+    assert len(converter.matches) == 10
+    assert converter.matches[0].evaluate_result()[0] == "ABC"
+    del converter
+    gc.collect()
+    assert ref() is None
+
+
+@pytest.mark.parametrize("api", ["findall", "findall_iter"])
+@pytest.mark.parametrize("value", ["inf", "-inf"])
+def test_repeated_infinities_in_scans(api, value):
+    pattern = "{x:f}|{x:f}"
+    assert match(api, pattern, value + "|" + value)["x"] == float(value)
+    assert list(getattr(fp, api)(pattern, "inf|-inf")) == []
+
+
+def test_decimal_findall_preserves_results_and_scale():
+    empty = fp.findall("{n:F}", "")
+    assert isinstance(empty, fp.Results)
+    assert empty.to_list() == []
+    results = fp.findall("{n:F}", "雪9007199254740993.0100|1.20")
+    assert isinstance(results, fp.Results)
+    assert len(results) == 2
+    assert results[0]["n"].as_tuple() == Decimal("9007199254740993.0100").as_tuple()
+    assert results[0].spans["n"] == (1, 22)
+    assert results.to_list()[-1]["n"].as_tuple() == Decimal("1.20").as_tuple()
+
+
+def test_repeated_decimal_scans_compare_exact_values():
+    results = fp.findall(
+        "{x:F}|{x:F}", "1.0|1.00;9007199254740992.0|9007199254740993.0"
+    )
+    assert isinstance(results, fp.Results)
+    assert [item["x"] for item in results] == [Decimal("1.0")]

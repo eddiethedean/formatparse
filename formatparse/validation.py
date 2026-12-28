@@ -316,6 +316,9 @@ def in_range(
     def check(value: Union[int, float]) -> None:
         if type(value) is bool:
             raise ValidationError("expected numeric value, got bool")
+        # NaN is unordered, so neither bound comparison would reject it.
+        if (min_value is not None or max_value is not None) and value != value:
+            raise ValidationError("NaN is outside the allowed range")
         if min_value is not None and value < min_value:
             raise ValidationError(
                 f"expected value >= {min_value!r}, got {value!r}",

@@ -19,7 +19,7 @@ pub struct FindallIter {
     parser: Arc<FormatParser>,
     haystack: String,
     case_sensitive: bool,
-    evaluate_result: bool,
+    evaluation: crate::match_rs::Evaluation,
     fast_path: bool,
     extra_types: HashMap<String, Py<PyAny>>,
     max_matches: Option<usize>,
@@ -38,7 +38,7 @@ impl FindallIter {
         evaluate_result: bool,
         extra_types: HashMap<String, Py<PyAny>>,
         max_matches: Option<usize>,
-    ) -> Self {
+    ) -> PyResult<Self> {
         let ascii_haystack = haystack.is_ascii();
         let has_custom_converters = !extra_types.is_empty();
         let has_nested_dicts = parser.fields.has_nested_dict_fields.iter().any(|&b| b);
@@ -51,11 +51,11 @@ impl FindallIter {
             && evaluate_result
             && !has_nested_dicts
             && !has_nested_format_fields;
-        Self {
+        Ok(Self {
             parser,
             haystack,
             case_sensitive,
-            evaluate_result,
+            evaluation: crate::match_rs::Evaluation::new(evaluate_result, Some(&extra_types))?,
             fast_path,
             extra_types,
             max_matches,
@@ -64,7 +64,7 @@ impl FindallIter {
             search_pos: 0,
             span_cursor: ByteCharIndexCursor::default(),
             ascii_haystack,
-        }
+        })
     }
 
     fn at_match_limit(&self) -> bool {
@@ -188,7 +188,7 @@ impl FindallIter {
                 fields: &slf.parser.fields,
                 py,
                 custom_converters: &slf.extra_types,
-                evaluate_result: slf.evaluate_result,
+                evaluation: &slf.evaluation,
             };
 
             match match_with_captures(&caps, &ctx)? {
