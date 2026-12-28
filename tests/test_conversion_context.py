@@ -1,6 +1,7 @@
 """Capture details on exceptions from eager and deferred conversions (#244)."""
 
 from dataclasses import FrozenInstanceError
+from decimal import Decimal, InvalidOperation
 from typing import get_type_hints
 
 import pytest
@@ -172,3 +173,70 @@ def test_stream_after_a_success_reports_the_second_match_in_original_text():
     with pytest.raises(ValueError) as caught:
         next(results)
     assert caught.value.formatparse_context.span == (12, 22)
+
+
+BAD_DECIMAL = "1.2e" + "9" * 20
+
+
+@pytest.mark.parametrize("api", ["index", "to_list", "findall_iter", "compiled_iter"])
+@pytest.mark.parametrize("field", ["amount", ""])
+def test_decimal_scan_failure_uses_saved_character_span(api, field):
+    pattern = "{:d}|{" + field + ":F}"
+    prefix = "雪1|1.0🚀2|"
+    text = prefix + BAD_DECIMAL
+    with pytest.raises(InvalidOperation) as caught:
+        if api in ("index", "to_list"):
+            results = fp.findall(pattern, text)
+            assert isinstance(results, fp.Results)
+            assert results[0][field or 1] == Decimal("1.0")
+            if api == "index":
+                results[1]
+            else:
+                results.to_list()
+        elif api == "compiled_iter":
+            list(fp.compile(pattern).findall_iter(text))
+        else:
+            list(fp.findall_iter(pattern, text))
+    assert caught.value.formatparse_context == fp.ConversionContext(
+        (field or 1,), "F", (len(prefix), len(text))
+    )
+
+
+@pytest.mark.parametrize("prefix", ["雪 ", ""])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_repeated_decimal_failure_in_optional_layout(prefix, deferred):
+    parser = fp.compile("{label?} {amount:F} {amount:F}")
+    text = prefix + "2.3 " + BAD_DECIMAL
+    if deferred:
+        match = parser.parse(text, evaluate_result=False)
+        assert match.evaluate_result(extra_types={"F": lambda _: 0})["amount"] == 0
+    with pytest.raises(InvalidOperation) as caught:
+        if deferred:
+            match.evaluate_result()
+        else:
+            parser.parse(text)
+    assert caught.value.formatparse_context == fp.ConversionContext(
+        ("amount",), "F", (len(prefix) + 4, len(text))
+    )
+
+
+@pytest.mark.parametrize("composed", [False, True])
+def test_batch_collects_optional_decimal_failure_and_continues(composed):
+    pattern = "{label?} {amount:F} {amount:F}"
+    prefix = "🚀" if composed else ""
+    rows = [prefix + "雪 " + BAD_DECIMAL + " 2.3", prefix + "ok 1.1 1.1"]
+    types: fp.ExtraTypes = {}
+    if composed:
+        types = {"Child": fp.composed_type(fp.compile(pattern))}
+        pattern = "🚀{row:Child}"
+    error, result = fp.parse_batch(pattern, rows, types, collect_errors=True)
+    assert isinstance(error, fp.BatchConversionError)
+    assert isinstance(error.cause, InvalidOperation)
+    assert (error.index, error.specifier) == (0, "F")
+    assert error.path == (("row", "amount") if composed else ("amount",))
+    start = len(prefix) + 2
+    assert error.span == (start, start + len(BAD_DECIMAL))
+    assert isinstance(result, fp.ParseResult)
+    if composed:
+        result = result["row"]
+    assert result["amount"] == Decimal("1.1")

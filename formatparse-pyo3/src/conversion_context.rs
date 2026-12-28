@@ -19,6 +19,14 @@ pub(crate) struct ConversionState {
 }
 
 impl ConversionState {
+    pub(crate) fn record(&self, key: String, specifier: String, span: Option<(usize, usize)>) {
+        self.error.set(Some(Box::new(CaptureFailure {
+            keys: vec![key],
+            specifier,
+            span,
+        })));
+    }
+
     /// Composed parsers are mutable Python objects. Guard against cycles when
     /// calling a child directly without going through Python's recursion check.
     pub(crate) fn parse_composed(
@@ -77,11 +85,31 @@ impl CapturedMatchContext<'_> {
         } else {
             converter_key(spec).to_owned()
         };
-        context.error.set(Some(Box::new(CaptureFailure {
+        context.record(key, specifier, span);
+    }
+}
+
+pub(crate) fn is_conversion_error(py: Python<'_>, err: &PyErr) -> bool {
+    err.is_instance_of::<PyException>(py)
+        && !err.is_instance_of::<PyMemoryError>(py)
+        && !err.is_instance_of::<PyRecursionError>(py)
+        && !err.is_instance_of::<OptionalFieldLimitError>(py)
+}
+
+/// Raw scan results store character spans and no longer own the input.
+pub(crate) fn annotate_decimal(
+    py: Python<'_>,
+    err: &PyErr,
+    key: String,
+    span: Option<(usize, usize)>,
+) {
+    if is_conversion_error(py, err) {
+        let failure = CaptureFailure {
             keys: vec![key],
-            specifier,
+            specifier: "F".to_owned(),
             span,
-        })));
+        };
+        let _ = failure.attach(py, err);
     }
 }
 
@@ -102,14 +130,7 @@ impl Evaluation {
             return None;
         };
         let failure = context.error.take()?;
-        if !err.is_instance_of::<PyException>(py)
-            || err.is_instance_of::<PyMemoryError>(py)
-            || err.is_instance_of::<PyRecursionError>(py)
-            || err.is_instance_of::<OptionalFieldLimitError>(py)
-        {
-            return None;
-        }
-        Some(failure)
+        is_conversion_error(py, err).then_some(failure)
     }
 
     /// Enrich only the original conversion exception, after nested captures
@@ -117,10 +138,11 @@ impl Evaluation {
     /// from constructing or assigning its metadata.
     pub(crate) fn annotate(&self, err: PyErr, input: &str, char_offset: Option<usize>) -> PyErr {
         Python::attach(|py| {
-            let Some(failure) = self.take_failure(py, &err) else {
+            let Some(mut failure) = self.take_failure(py, &err) else {
                 return;
             };
-            let _ = failure.attach(py, &err, input, char_offset);
+            failure.span = failure.char_span(input, char_offset);
+            let _ = failure.attach(py, &err);
         });
         err
     }
@@ -165,18 +187,12 @@ impl CaptureFailure {
         Some((start, start + char_len(input.get(a..b)?)))
     }
 
-    fn attach(
-        &self,
-        py: Python<'_>,
-        err: &PyErr,
-        input: &str,
-        char_offset: Option<usize>,
-    ) -> PyResult<()> {
-        let span = self.char_span(input, char_offset);
+    /// The caller must normalize byte spans to character indices first.
+    fn attach(&self, py: Python<'_>, err: &PyErr) -> PyResult<()> {
         let details = py
             .import("formatparse")?
             .getattr("ConversionContext")?
-            .call1((self.path(py)?, &self.specifier, span))?;
+            .call1((self.path(py)?, &self.specifier, self.span))?;
         let value = err.value(py);
         // Like frozen dataclasses, some exceptions restrict __setattr__.
         if value.setattr("formatparse_context", &details).is_err() {
