@@ -128,3 +128,29 @@ def test_concurrent_compile_keeps_each_workers_converter() -> None:
         results = list(executor.map(parse_with_scale, scales))
 
     assert results == [(3 * scale, 3 * scale, 3 * scale) for scale in scales]
+
+
+def test_compiled_parse_picks_up_new_converter_metadata_after_a_miss():
+    """A warm compiled parser must still check live metadata on every call."""
+    calls = []
+
+    def number(text):
+        calls.append(text)
+        return int(text, 16)
+
+    number.pattern = r"[0-9]+"
+    parser = compile("雪{n:HexNumber}:{tail}", {"HexNumber": number})
+    assert parser.parse("雪ff:ok") is None
+    assert calls == []
+
+    number.pattern = r"([0-9a-f]+)"
+    number.regex_group_count = 1
+    result = parser.parse("雪ff:ok")
+    assert result.named == {"n": 255, "tail": "ok"}
+    assert result.spans == {"n": (1, 3), "tail": (4, 6)}
+    assert calls == ["ff"]
+
+    number.regex_group_count = 0
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse("雪ff:ok")
+    assert calls == ["ff"]

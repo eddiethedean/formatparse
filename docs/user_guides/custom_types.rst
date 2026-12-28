@@ -36,6 +36,11 @@ time and re-resolves the cached parser so matching stays consistent with top-lev
 :func:`parse` (strict regex, ``None`` on mismatch—not a loose ``\S+`` capture followed by
 a converter error).
 
+When parsing many rows with the same converters, pass the mapping to
+:func:`compile` once and reuse the parser. Each call checks the current
+``pattern`` and ``regex_group_count`` before matching. Two parsers can share
+a compiled regex while calling different converter functions.
+
 Deferred conversion
 -------------------
 

@@ -7,6 +7,7 @@ use formatparse_core::parser::pattern::ComposedPattern;
 use lru::LruCache;
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyFunction, PyString};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -42,22 +43,60 @@ impl ConverterSnapshot {
         let mut snapshot = Self::default();
         if let Some(converters) = converters {
             for (name, converter) in converters {
-                let converter = converter.bind(py);
-                if let Some((pattern, child)) = FormatParser::converter_pattern(converter) {
-                    snapshot
-                        .source
-                        .custom_patterns
-                        .insert(name.clone(), pattern);
-                    if let Some(child) = child {
-                        snapshot.source.composed_types.insert(name.clone(), child);
-                    }
-                }
-                snapshot
-                    .group_counts
-                    .insert(name.clone(), GroupCount::read(converter));
+                snapshot.read_converter(name, converter.bind(py));
             }
         }
         snapshot
+    }
+
+    fn read_converter<'py>(&mut self, name: &str, converter: &Bound<'py, PyAny>) {
+        let py = converter.py();
+        // Exact Python functions store all three attributes in their dict.
+        // Read it afresh, without raising AttributeError for missing keys.
+        // Other callables may use descriptors, so keep normal lookup there.
+        let attrs = if converter.is_exact_instance_of::<PyFunction>() {
+            converter
+                .getattr(pyo3::intern!(py, "__dict__"))
+                .ok()
+                .and_then(|v| v.cast_into::<PyDict>().ok())
+        } else {
+            None
+        };
+        let get = |key: &Bound<'py, PyString>| match &attrs {
+            Some(dict) => dict.get_item(key).ok().flatten(),
+            None => converter.getattr_opt(key).ok().flatten(),
+        };
+        if let Some((pattern, child)) = Self::converter_pattern(py, get) {
+            self.source.custom_patterns.insert(name.to_owned(), pattern);
+            if let Some(child) = child {
+                self.source.composed_types.insert(name.to_owned(), child);
+            }
+        }
+        let count = get(pyo3::intern!(py, "regex_group_count"));
+        self.group_counts
+            .insert(name.to_owned(), GroupCount::from_value(count));
+    }
+
+    fn converter_pattern<'py>(
+        py: Python<'py>,
+        get: impl Fn(&Bound<'py, PyString>) -> Option<Bound<'py, PyAny>>,
+    ) -> Option<(String, Option<Arc<ComposedPattern>>)> {
+        let pattern = get(pyo3::intern!(py, "pattern"))?;
+        let regex = pattern.extract::<String>().ok()?;
+        let key = pyo3::intern!(py, "_formatparse_composed_parser");
+        // Only a str subclass such as regex_subpattern can carry a parser.
+        let source = get(key)
+            .or_else(|| {
+                if pattern.is_exact_instance_of::<PyString>() {
+                    return None;
+                }
+                pattern.getattr_opt(key).ok().flatten()
+            })
+            .and_then(|parser| {
+                let child = parser.extract::<PyRef<'_, FormatParser>>().ok()?;
+                (child.regex_str == regex).then(|| Arc::clone(&child.source))
+            });
+        Some((regex, source))
     }
 
     fn cache_key(&self, pattern: &str, time_locale: Option<&str>) -> u64 {
@@ -103,16 +142,16 @@ pub(crate) fn get_or_create_parser(
     extra_types: Option<HashMap<String, Py<PyAny>>>,
 ) -> PyResult<Arc<FormatParser>> {
     let normalized = pattern_normalize::prepare_compiled_pattern(pattern)?;
-    get_or_create_normalized_parser(&normalized, extra_types)
+    get_or_create_normalized_parser(&normalized, extra_types.as_ref())
 }
 
 /// Look up a validated pattern without folding literal backslash-newline pairs again.
 pub(crate) fn get_or_create_normalized_parser(
     normalized: &str,
-    extra_types: Option<HashMap<String, Py<PyAny>>>,
+    extra_types: Option<&HashMap<String, Py<PyAny>>>,
 ) -> PyResult<Arc<FormatParser>> {
     Python::attach(|py| -> PyResult<Arc<FormatParser>> {
-        let mut snapshot = ConverterSnapshot::read(py, extra_types.as_ref());
+        let mut snapshot = ConverterSnapshot::read(py, extra_types);
         // Locale composites are expanded into concrete regexes at compile
         // time. Query LC_TIME only for formats which can depend on it.
         let time_locale = if uses_time_locale(normalized) {

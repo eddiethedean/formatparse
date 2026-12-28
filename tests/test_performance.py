@@ -294,3 +294,29 @@ def test_compiled_trailing_text(benchmark, length):
     text = f"User0 | {message}"
     result = benchmark(parser.parse, text)
     assert result.named == {"name": "User0", "message": message}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "pattern, text, expected",
+    [
+        pytest.param("{n:HexNumber}", "ff", {"n": 255}, id="hit"),
+        pytest.param(
+            "{x:HexNumber}:{y:HexNumber}", "a:f", {"x": 10, "y": 15}, id="pair"
+        ),
+        pytest.param("{n:HexNumber}", "bad-42 | Rome", None, id="miss"),
+    ],
+)
+def test_compiled_custom_converter(benchmark, pattern, text, expected):
+    """Measure metadata lookup separately from compilation (#235)."""
+
+    def hex_number(value):
+        return int(value, 16)
+
+    hex_number.pattern = "[0-9a-f]+"
+    parser = compile(pattern, extra_types={"HexNumber": hex_number})
+    result = benchmark(parser.parse, text)
+    if expected is None:
+        assert result is None
+    else:
+        assert result.named == expected
