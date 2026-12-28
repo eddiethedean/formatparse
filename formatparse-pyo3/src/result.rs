@@ -1,4 +1,4 @@
-use crate::field_spans::FieldSpans;
+use crate::field_spans::{FieldSpans, Occurrence};
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
@@ -238,7 +238,7 @@ impl ParseResult {
         let py = output.py();
         // A merged datetime may start before an alias but finish after it.
         // Visit spans in order of their final fragment so the last capture wins.
-        let mut spans: Vec<_> = self.field_spans.primary().collect();
+        let mut spans: Vec<_> = self.field_spans.primary(Occurrence::Last).collect();
         spans.sort_unstable_by_key(|&(key, (start, end))| (end, start, key));
         for (key, (start, end)) in spans {
             let depth = path.len();
@@ -516,7 +516,7 @@ impl ParseResult {
     #[getter]
     fn field_spans(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let dict = pyo3::types::PyDict::new(py);
-        for (key, value) in self.field_spans.primary() {
+        for (key, value) in self.field_spans.primary(Occurrence::First) {
             if key.parse::<usize>().is_ok() {
                 continue;
             }
@@ -530,7 +530,7 @@ impl ParseResult {
     fn spans(&self) -> PyResult<Py<PyAny>> {
         Python::attach(|py| {
             let dict = pyo3::types::PyDict::new(py);
-            for (key, value) in self.field_spans.primary() {
+            for (key, value) in self.field_spans.primary(Occurrence::First) {
                 let py_key: Py<PyAny> = if let Ok(idx) = key.parse::<usize>() {
                     idx.into_py_any(py)?
                 } else {

@@ -15,11 +15,20 @@ def test_all_spans_for_equal_typed_values():
         match.evaluate_result(),
     ):
         assert result.named == {"x": 42}
-        assert result.field_spans == result.spans == {"x": (7, 11)}
+        assert result.field_spans == result.spans == {"x": (0, 3)}
         assert result.path_spans == {("x",): (7, 11)}
         assert result.spans_for("x") == [(0, 3), (4, 6), (7, 11)]
         result.spans_for("x").clear()
         assert [text[a:b] for a, b in result.spans_for("x")] == ["042", "42", "0042"]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "end"), [("{x:d}|{x:d}", "42|42", 2), ("{x}|{x}", "猫|猫", 1)]
+)
+def test_repeated_field_uses_first_span_after_prefix(pattern, text, end):
+    parser = fp.compile(pattern)
+    assert parser.parse(text).spans["x"] == (0, end)
+    assert parser.search("雪:" + text).spans["x"] == (2, 2 + end)
 
 
 def test_single_missing_and_empty_captures():
@@ -40,7 +49,9 @@ def test_unicode_search_and_iteration_keep_absolute_offsets(evaluate):
 
     def spans(item):
         result = item if evaluate else item.evaluate_result()
-        return result.spans_for("x")
+        occurrences = result.spans_for("x")
+        assert result.spans["x"] == result.field_spans["x"] == occurrences[0]
+        return occurrences
 
     assert spans(parser.search(text, evaluate_result=evaluate)) == expected[0]
     assert (
@@ -57,14 +68,16 @@ def test_unicode_search_and_iteration_keep_absolute_offsets(evaluate):
 
 def test_original_names_and_individual_date_fragments():
     result = fp.parse("{line[id]:d}|{line[id]:d}", "01|1")
+    assert result.spans == result.field_spans == {"line[id]": (0, 2)}
     assert result.spans_for("line[id]") == [(0, 2), (3, 4)]
     result = fp.parse("{date:%Y}-{date:%m}-{date:%d}", "2026-01-02")
-    assert result.field_spans == {"date": (0, 10)}
+    assert result.spans == result.field_spans == {"date": (0, 10)}
     assert result.spans_for("date") == [(0, 4), (5, 7), (8, 10)]
 
 
 def test_interleaved_names_have_independent_spans():
     result = fp.parse("{a:d}:{b:w}:{a:d}:{b:w}", "01:cat:1:cat")
+    assert result.spans == result.field_spans == {"a": (0, 2), "b": (3, 6)}
     assert result.spans_for("a") == [(0, 2), (7, 8)]
     assert result.spans_for("b") == [(3, 6), (9, 12)]
 

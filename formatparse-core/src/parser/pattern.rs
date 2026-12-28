@@ -868,9 +868,17 @@ pub fn parse_field(
     let mut in_name = true;
 
     // Parse field name (before colon or conversion)
-    let mut in_brackets = false;
+    let mut bracket_depth = 0;
+    let invalid_key = || {
+        FormatParseError::PatternError(
+            "Expected non-empty bracketed keys such as [key][subkey]".to_string(),
+        )
+    };
     while let Some(&ch) = chars.peek() {
         match ch {
+            '!' if bracket_depth > 0 => return Err(invalid_key()),
+            '[' | ']' if field_name.ends_with('[') => return Err(invalid_key()),
+            ']' if bracket_depth == 0 => return Err(invalid_key()),
             ':' => {
                 chars.next();
                 in_name = false;
@@ -878,9 +886,12 @@ pub fn parse_field(
             }
             '!' => {
                 chars.next();
-                // Conversion specifier (s, r, a) - skip for now
-                if chars.peek().is_some() {
-                    chars.next();
+                // Skip the conversion character, but never resume the field name.
+                chars.next();
+                if !matches!(chars.peek(), Some(':' | '}')) {
+                    return Err(FormatParseError::PatternError(
+                        "Expected ':' or '}' after field conversion".to_string(),
+                    ));
                 }
                 in_name = false;
             }
@@ -888,18 +899,23 @@ pub fn parse_field(
                 break;
             }
             '[' => {
-                in_brackets = true;
+                bracket_depth += 1;
                 field_name.push(ch);
                 chars.next();
             }
             ']' => {
-                in_brackets = false;
+                bracket_depth -= 1;
                 field_name.push(ch);
                 chars.next();
+                // A path can start with [a] or a, but every subsequent key
+                // needs its own brackets. Reject a[b]c before splitting the path.
+                if !matches!(chars.peek(), None | Some('[' | ']' | ':' | '!' | '}')) {
+                    return Err(invalid_key());
+                }
             }
             '\'' | '"' => {
                 // Quote characters in field names indicate quoted keys (not supported)
-                if in_brackets {
+                if bracket_depth > 0 {
                     return Err(FormatParseError::NotImplementedError(
                         "Quoted keys in field names".to_string(),
                     ));
@@ -920,6 +936,10 @@ pub fn parse_field(
                 }
             }
         }
+    }
+
+    if bracket_depth > 0 {
+        return Err(invalid_key());
     }
 
     // Parse format spec (after colon until closing `}` that ends this field)
