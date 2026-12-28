@@ -1046,3 +1046,23 @@ def test_builtin_bound_method_keeps_converter_progress():
     for item in items:
         assert item.evaluate_result(extra_types={"w": values.count})["x"] == 0
     assert counter.calls == 100
+
+
+@pytest.mark.parametrize("api", ALL_SCANS)
+def test_replayed_matches_keep_all_unicode_capture_offsets(api):
+    items = deferred_items(api, "{x:w}|{x:w}", "雪a|É|é|b|B")
+    expected = [[(3, 4), (5, 6)], [(7, 8), (9, 10)]]
+    for i in (1, 0, 1):
+        result = items[i].evaluate_result(extra_types={"w": str.lower})
+        assert result.spans_for("x") == expected[i]
+
+
+@pytest.mark.parametrize("deferred", [True, False])
+def test_bounded_decimal_search_returns_absolute_occurrence_spans(deferred):
+    result = fp.search(
+        "{x:F}|{x:F}", "雪1.0|1.0 猫2.00|2.0", pos=9, evaluate_result=not deferred
+    )
+    if deferred:
+        result = result.evaluate_result()
+    assert result["x"].as_tuple() == Decimal("2.00").as_tuple()
+    assert result.spans_for("x") == [(10, 14), (15, 18)]

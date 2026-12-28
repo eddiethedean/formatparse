@@ -56,13 +56,17 @@ pub fn match_with_captures_raw(
                                 raw_data.named.insert(original_name.clone(), raw_value);
                             }
                         }
-                        raw_data
-                            .field_spans
-                            .insert(original_name.clone(), (field_start, field_end));
+                        raw_data.field_spans.record(
+                            original_name.clone(),
+                            (field_start, field_end),
+                            false,
+                        );
                     } else {
-                        raw_data
-                            .field_spans
-                            .insert(raw_data.fixed.len().to_string(), (field_start, field_end));
+                        raw_data.field_spans.record(
+                            raw_data.fixed.len().to_string(),
+                            (field_start, field_end),
+                            false,
+                        );
                         raw_data.fixed.push(raw_value);
                     }
                 }

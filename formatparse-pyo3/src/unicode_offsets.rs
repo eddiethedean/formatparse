@@ -1,6 +1,6 @@
 //! Map Python str character indices to UTF-8 byte offsets and back.
 
-use std::collections::HashMap;
+use crate::field_spans::FieldSpans;
 
 /// Number of Unicode scalar values in `s` (same as Python `len(s)`).
 pub(crate) fn char_len(s: &str) -> usize {
@@ -98,7 +98,7 @@ impl ByteCharIndexCursor {
 pub(crate) fn spans_as_char_indices(
     s: &str,
     span: &mut (usize, usize),
-    field_spans: &mut HashMap<String, (usize, usize)>,
+    field_spans: &mut FieldSpans,
 ) {
     if s.is_ascii() {
         return;
@@ -110,13 +110,14 @@ pub(crate) fn spans_as_char_indices(
 pub(crate) fn spans_as_char_indices_with_cursor(
     s: &str,
     span: &mut (usize, usize),
-    field_spans: &mut HashMap<String, (usize, usize)>,
+    field_spans: &mut FieldSpans,
     cursor: &mut ByteCharIndexCursor,
 ) {
-    let mut targets = Vec::with_capacity(2 + field_spans.len() * 2);
+    let groups = field_spans.groups_mut();
+    let mut targets = Vec::with_capacity(2 + groups.len() * 2);
     targets.push((span.0, &mut span.0));
     targets.push((span.1, &mut span.1));
-    for field_span in field_spans.values_mut() {
+    for field_span in groups.flatten() {
         targets.push((field_span.0, &mut field_span.0));
         targets.push((field_span.1, &mut field_span.1));
     }
@@ -126,6 +127,14 @@ pub(crate) fn spans_as_char_indices_with_cursor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named_spans<const N: usize>(entries: [(String, (usize, usize)); N]) -> FieldSpans {
+        let mut fields = FieldSpans::default();
+        for (key, span) in entries {
+            fields.record(key, span, false);
+        }
+        fields
+    }
 
     #[test]
     fn rocket_ab_range() {
@@ -140,16 +149,16 @@ mod tests {
     fn converts_many_offsets_including_empty_and_repeated_spans() {
         let s = "é雪🚀e\u{301}";
         let mut span = (0, 12);
-        let mut fields = HashMap::from([
+        let mut fields = named_spans([
             ("empty".to_string(), (2, 2)),
             ("rocket".to_string(), (5, 9)),
             ("combining".to_string(), (9, 12)),
         ]);
         spans_as_char_indices(s, &mut span, &mut fields);
         assert_eq!(span, (0, 5));
-        assert_eq!(fields["empty"], (1, 1));
-        assert_eq!(fields["rocket"], (2, 3));
-        assert_eq!(fields["combining"], (3, 5));
+        assert_eq!(fields.occurrences("empty")[0], (1, 1));
+        assert_eq!(fields.occurrences("rocket")[0], (2, 3));
+        assert_eq!(fields.occurrences("combining")[0], (3, 5));
     }
 
     #[test]
@@ -157,31 +166,31 @@ mod tests {
         let s = "éx 🚀y";
         let mut cursor = ByteCharIndexCursor::default();
         let mut first_span = (2, 3);
-        let mut first_fields = HashMap::from([("value".to_string(), (2, 3))]);
+        let mut first_fields = named_spans([("value".to_string(), (2, 3))]);
         spans_as_char_indices_with_cursor(s, &mut first_span, &mut first_fields, &mut cursor);
         let mut second_span = (8, 9);
-        let mut second_fields = HashMap::from([("value".to_string(), (8, 9))]);
+        let mut second_fields = named_spans([("value".to_string(), (8, 9))]);
         spans_as_char_indices_with_cursor(s, &mut second_span, &mut second_fields, &mut cursor);
         assert_eq!(first_span, (1, 2));
-        assert_eq!(first_fields["value"], (1, 2));
+        assert_eq!(first_fields.occurrences("value")[0], (1, 2));
         assert_eq!(second_span, (4, 5));
-        assert_eq!(second_fields["value"], (4, 5));
+        assert_eq!(second_fields.occurrences("value")[0], (4, 5));
     }
 
     #[test]
     fn ascii_offsets_are_unchanged() {
         let mut span = (0, 6);
-        let mut fields = HashMap::from([("value".to_string(), (2, 5))]);
+        let mut fields = named_spans([("value".to_string(), (2, 5))]);
         spans_as_char_indices("ascii!", &mut span, &mut fields);
         assert_eq!(span, (0, 6));
-        assert_eq!(fields["value"], (2, 5));
+        assert_eq!(fields.occurrences("value")[0], (2, 5));
     }
 
     #[test]
     #[should_panic(expected = "regex byte offsets must be UTF-8 character boundaries")]
     fn rejects_offsets_inside_a_utf8_character() {
         let mut span = (1, 2);
-        let mut fields = HashMap::new();
+        let mut fields = FieldSpans::default();
         spans_as_char_indices("éx", &mut span, &mut fields);
     }
 }

@@ -1,4 +1,5 @@
 use crate::error;
+use crate::field_spans::FieldSpans;
 use crate::parser::format_parser::CompiledFields;
 use crate::parser::matching::{builtin_float, insert_bracketed_capture};
 use crate::result::{ChildCaptures, ParseResult};
@@ -85,7 +86,7 @@ pub struct MatchInit {
     pub(crate) fields: Arc<CompiledFields>,
     pub captures: Vec<Option<String>>,
     pub span: (usize, usize),
-    pub field_spans: HashMap<String, (usize, usize)>,
+    pub(crate) field_spans: FieldSpans,
 }
 
 /// Match object that stores raw regex captures without type conversion
@@ -99,7 +100,7 @@ pub struct Match {
     fields: Arc<CompiledFields>,
     captures: Vec<Option<String>>, // Raw captured strings
     pub span: (usize, usize),
-    pub(crate) field_spans: HashMap<String, (usize, usize)>, // Spans by original field name
+    pub(crate) field_spans: FieldSpans, // Spans by original field name
 }
 
 #[pymethods]
@@ -262,10 +263,7 @@ impl Match {
 
     pub fn add_offset(&mut self, offset: usize) {
         self.span = (self.span.0 + offset, self.span.1 + offset);
-        for (start, end) in self.field_spans.values_mut() {
-            *start += offset;
-            *end += offset;
-        }
+        self.field_spans.add_offset(offset);
     }
 
     pub fn spans_as_char_indices(&mut self, haystack: &str) {
