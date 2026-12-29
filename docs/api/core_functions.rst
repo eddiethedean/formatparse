@@ -99,8 +99,10 @@ the error code as an integer and treats unrecognized lines as text.
 
 Reuse the compiled parser across records. Building the regex sets takes
 extra time up front and can save work when late matches or misses are common.
-Rust's ``RegexSet`` selects candidates in one pass. Each candidate still has
-to satisfy the usual field checks, such as equality for repeated names.
+The parser tries the first format directly, so a first hit avoids scanning
+the record for later matches. After a miss, Rust's ``RegexSet`` selects
+candidates from the remaining formats in one pass. Each candidate still
+has to satisfy the usual field checks, such as equality for repeated names.
 Unsupported regexes such as negative lookaheads, optional layouts and
 locale-dependent formats keep their place in the order and run directly.
 With custom converters the parser checks each format directly so changes

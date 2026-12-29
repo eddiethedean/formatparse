@@ -154,14 +154,12 @@ impl FormatParser {
         &self,
         string: &str,
         case_sensitive: bool,
-        extra_types: Option<Converters>,
+        converters: Option<&Converters>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        self.with_converters(extra_types, |converters| {
-            let evaluation = Evaluation::new(evaluate_result, converters)?;
-            self.parse_compiled(string, case_sensitive, converters, &evaluation)
-                .map_err(|err| evaluation.annotate(err, string, Some(0)))
-        })
+        let evaluation = Evaluation::new(evaluate_result, converters)?;
+        self.parse_compiled(string, case_sensitive, converters, &evaluation)
+            .map_err(|err| evaluation.annotate(err, string, Some(0)))
     }
 }
 
@@ -242,7 +240,9 @@ impl FormatParser {
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         validate_input(string)?;
-        self.parse_validated(string, case_sensitive, extra_types, evaluate_result)
+        self.with_converters(extra_types, |converters| {
+            self.parse_validated(string, case_sensitive, converters, evaluate_result)
+        })
     }
 
     /// Return whether the entire string matches without evaluating field values.

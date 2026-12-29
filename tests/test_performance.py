@@ -46,6 +46,24 @@ def test_compile_many_construction(benchmark, size, builder):
     benchmark.pedantic(builder, setup=setup, rounds=10)
 
 
+def _benchmark_dispatch(benchmark, patterns, row, strategy):
+    if strategy == "many":
+        parser = compile_many(patterns)
+        result = benchmark(parser.parse, row)
+        return (result.pattern_name if result is not None else None), result
+
+    parsers = _compile_loop(patterns)
+
+    def loop(text):
+        for key, parser in parsers:
+            match = parser.parse(text)
+            if match is not None:
+                return key, match
+        return None, None
+
+    return benchmark(loop, row)
+
+
 @pytest.mark.benchmark
 @pytest.mark.parametrize("size", [1, 4, 16, 64])
 @pytest.mark.parametrize("workload", ["first", "last", "miss"])
@@ -54,26 +72,23 @@ def test_compile_many_parse(benchmark, size, workload, strategy):
     patterns = _event_formats(size)
     index = {"first": 0, "last": size - 1, "miss": 99}[workload]
     row = f"EVT{index:02d} 42"
-    if strategy == "many":
-        parser = compile_many(patterns)
-        result = benchmark(parser.parse, row)
-        name = result.pattern_name if result is not None else None
-    else:
-        parsers = _compile_loop(patterns)
-
-        def loop(text):
-            for key, parser in parsers:
-                match = parser.parse(text)
-                if match is not None:
-                    return key, match
-            return None, None
-
-        name, result = benchmark(loop, row)
+    name, result = _benchmark_dispatch(benchmark, patterns, row, strategy)
     if workload == "miss":
         assert name is result is None
     else:
         assert name == f"event{index}"
         assert result.named == {"value": 42}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+def test_compile_many_long_first_hit(benchmark, strategy):
+    patterns = {"log": "LOG {msg}"}
+    patterns.update({f"end{i}": f"{{msg}} END{i}" for i in range(63)})
+    message = "x" * 100_000
+    name, result = _benchmark_dispatch(benchmark, patterns, "LOG " + message, strategy)
+    assert name == "log"
+    assert result["msg"] == message
 
 
 @pytest.mark.benchmark

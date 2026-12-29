@@ -1,5 +1,7 @@
 """Order and result parity with a loop over compiled formats (#250)."""
 
+import gc
+import weakref
 from collections import UserDict
 
 import pytest
@@ -20,7 +22,12 @@ import formatparse as fp
             ["User Zoë", "user Zoë", "ERROR 404: Not found\n雪", "🚀 猫 24", "miss"],
         ),
         (
-            {"same": "{x:d}/{x:d}", "pair": "{:d}/{:d}", "other": "{text}"},
+            {
+                "literal": "skip",
+                "same": "{x:d}/{x:d}",
+                "pair": "{:d}/{:d}",
+                "other": "{text}",
+            },
             ["01/1", "1/2", "abc", ""],
         ),
         ({"any": "{text}", "specific": "id={id:d}"}, ["id=7", "", "text"]),
@@ -64,7 +71,9 @@ def test_ordered_loop(patterns, rows, case_sensitive):
 
 
 def test_empty_mapping_and_snapshot():
-    assert fp.compile_many({}).parse("anything") is None
+    empty = fp.compile_many({})
+    for row in ("anything", "\0", "\ud800", "x" * 10_000_001):
+        assert empty.parse(row) is None
     patterns = {"": "🚀 {pattern_name} {:d}"}
     parser = fp.compile_many(patterns)
     patterns.clear()
@@ -123,6 +132,72 @@ def test_live_converter_metadata():
     token.pattern = "y"
     assert parser.parse("y").pattern_name == "token"
     assert parser.parse("x").pattern_name == "other"
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_bound_converter_owner_is_collectible(direct):
+    class Decoder:
+        @fp.with_pattern("[a-f0-9]+")
+        def convert(self, text):
+            return int(text, 16)
+
+    def create_cycle():
+        owner = Decoder()
+        types = {"Hex": owner.convert}
+        pattern = "{item:{value:Hex}}"
+        if direct:
+            owner.parser = fp.MultiFormatParser(
+                [("hex", fp.FormatParser(pattern, types))]
+            )
+        else:
+            owner.parser = fp.compile_many({"hex": pattern, "other": "{}"}, types)
+        types.clear()
+        assert owner.parser.parse("ff")["item"]["value"] == 255
+        return weakref.ref(owner)
+
+    ref = create_cycle()
+    for _ in range(5):
+        gc.collect()
+        if ref() is None:
+            break
+    assert ref() is None
+
+
+def test_per_entry_converter_snapshots():
+    @fp.with_pattern("[0-9]+")
+    def decimal(text):
+        return int(text)
+
+    @fp.with_pattern("[0-9]+")
+    def hexadecimal(text):
+        return int(text, 16)
+
+    parser = fp.MultiFormatParser(
+        [
+            ("first", fp.compile("D {:Number}", {"Number": decimal})),
+            ("literal", fp.compile("H 0")),
+            ("last", fp.compile("H {:Number}", {"Number": hexadecimal})),
+            ("other", fp.compile("{}")),
+        ]
+    )
+    assert parser.parse("D 10")[0] == 10
+    assert parser.parse("H 0").pattern_name == "literal"
+    assert parser.parse("H 10")[0] == 16
+
+
+def test_first_candidate_rejected_once():
+    calls = []
+
+    @fp.with_pattern("[0-9]+")
+    def convert(text):
+        calls.append(text)
+        return int(text)
+
+    parser = fp.compile_many(
+        {"same": "{x:N}/{x:N}", "pair": "{:d}/{:d}", "other": "{}"}, {"N": convert}
+    )
+    assert parser.parse("1/2").pattern_name == "pair"
+    assert calls == ["1", "2"]
 
 
 def test_builtin_error_precedes_catch_all():

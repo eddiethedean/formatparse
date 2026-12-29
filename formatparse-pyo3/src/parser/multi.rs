@@ -4,13 +4,12 @@ use super::FormatParser;
 use crate::pattern_cache::uses_time_locale;
 use crate::ParseResult;
 use pyo3::prelude::*;
-use pyo3::types::PyString;
+use pyo3::types::{PyDict, PyString};
 use regex::RegexSet;
 
 type Entry = (Py<PyString>, FormatParser);
 
-/// Compiled named formats in priority order. Build with ``formatparse.compile_many``.
-#[pyclass(module = "_formatparse", frozen)]
+#[pyclass(name = "_MultiFormatParser", module = "_formatparse", frozen)]
 pub struct MultiFormatParser {
     entries: Vec<Entry>,
     sensitive: Option<RegexSet>,
@@ -65,24 +64,57 @@ fn candidate_set(entries: &[Entry], case_sensitive: bool) -> Option<RegexSet> {
 #[pymethods]
 impl MultiFormatParser {
     #[new]
-    fn new(entries: Vec<Entry>) -> Self {
-        Self {
-            sensitive: candidate_set(&entries, true),
-            insensitive: candidate_set(&entries, false),
-            entries,
+    fn new(mut entries: Vec<Entry>, converters: &Bound<'_, PyDict>) -> PyResult<Self> {
+        // Try the first parser directly. Later suffix patterns can require
+        // scanning the entire record even when the first prefix already wins.
+        let tail = entries.get(1..).unwrap_or_default();
+        let sensitive = candidate_set(tail, true);
+        let insensitive = candidate_set(tail, false);
+        // Build the sets before moving each live mapping to the Python owner.
+        for (index, (_, parser)) in entries.iter_mut().enumerate() {
+            if let Some(types) = parser.stored_extra_types.take() {
+                converters.set_item(index, types)?;
+            }
         }
+        Ok(Self {
+            entries,
+            sensitive,
+            insensitive,
+        })
     }
 
-    /// Return the first successful ParseResult with its pattern_name, or None.
-    /// A conversion error stops matching immediately.
-    #[pyo3(signature = (string, case_sensitive=false))]
     fn parse(
         &self,
         py: Python<'_>,
-        string: &str,
+        string: &Bound<'_, PyString>,
         case_sensitive: bool,
+        converters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Option<Py<ParseResult>>> {
+        if self.entries.is_empty() {
+            return Ok(None);
+        }
+        let text = string.to_cow()?;
+        let string = text.as_ref();
         validate_input(string)?;
+        let try_entry = |index: usize| -> PyResult<Option<Py<ParseResult>>> {
+            let (name, parser) = &self.entries[index];
+            let types = match converters {
+                Some(maps) => maps.get_item(index)?.map(|m| m.extract()).transpose()?,
+                None => None,
+            };
+            let Some(result) =
+                parser.parse_validated(string, case_sensitive, types.as_ref(), true)?
+            else {
+                return Ok(None);
+            };
+            let result = result.into_bound(py).cast_into::<ParseResult>()?.unbind();
+            result.borrow_mut(py).pattern_name = Some(name.clone_ref(py));
+            Ok(Some(result))
+        };
+
+        if let Some(result) = try_entry(0)? {
+            return Ok(Some(result));
+        }
         let set = if case_sensitive {
             &self.sensitive
         } else {
@@ -90,27 +122,16 @@ impl MultiFormatParser {
         };
         // Empty default fields can succeed without a regex match.
         if let Some(set) = set.as_ref().filter(|_| !string.is_empty()) {
-            let matches = set.matches(string);
-            return self.try_candidates(py, string, case_sensitive, matches.iter());
-        }
-        self.try_candidates(py, string, case_sensitive, 0..self.entries.len())
-    }
-}
-
-impl MultiFormatParser {
-    fn try_candidates(
-        &self,
-        py: Python<'_>,
-        string: &str,
-        case_sensitive: bool,
-        indices: impl Iterator<Item = usize>,
-    ) -> PyResult<Option<Py<ParseResult>>> {
-        for index in indices {
-            let (name, parser) = &self.entries[index];
-            if let Some(result) = parser.parse_validated(string, case_sensitive, None, true)? {
-                let result = result.into_bound(py).cast_into::<ParseResult>()?.unbind();
-                result.borrow_mut(py).pattern_name = Some(name.clone_ref(py));
-                return Ok(Some(result));
+            for index in set.matches(string).iter() {
+                if let Some(result) = try_entry(index + 1)? {
+                    return Ok(Some(result));
+                }
+            }
+        } else {
+            for index in 1..self.entries.len() {
+                if let Some(result) = try_entry(index)? {
+                    return Ok(Some(result));
+                }
             }
         }
         Ok(None)
@@ -125,16 +146,22 @@ mod tests {
     fn set_filters_ordinary_formats_around_fallbacks() {
         Python::initialize();
         Python::attach(|py| {
-            let entries = ["A {id:d}", "{n:d(?!px)}", "B {id:d}", "{id:d}/{note?}"]
-                .into_iter()
-                .map(|pattern| {
-                    (
-                        PyString::new(py, pattern).unbind(),
-                        FormatParser::new(pattern).unwrap(),
-                    )
-                })
-                .collect();
-            let parser = MultiFormatParser::new(entries);
+            let entries = [
+                "first",
+                "A {id:d}",
+                "{n:d(?!px)}",
+                "B {id:d}",
+                "{id:d}/{note?}",
+            ]
+            .into_iter()
+            .map(|pattern| {
+                (
+                    PyString::new(py, pattern).unbind(),
+                    FormatParser::new(pattern).unwrap(),
+                )
+            })
+            .collect();
+            let parser = MultiFormatParser::new(entries, &PyDict::new(py)).unwrap();
             let insensitive = parser.insensitive.unwrap();
             let sensitive = parser.sensitive.unwrap();
             assert_eq!(

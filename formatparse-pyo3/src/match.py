@@ -82,6 +82,32 @@ class Match:
         return self._raw.evaluate_result(extra_types=converters, _state=state)
 
 
+# Registered by the extension before it executes this module.
+_MultiFormatParser: type
+
+
+class MultiFormatParser:
+    """Compiled named formats in priority order. Build with ``formatparse.compile_many``."""
+
+    __slots__ = ("_converters", "_raw")
+
+    def __init__(self, entries):
+        # A bound converter may belong to the object that owns this parser.
+        # Keep its strong reference visible to Python's cyclic GC, including PyPy.
+        converters = {}
+        self._raw = _MultiFormatParser(  # noqa: F821
+            [(str.__str__(name), parser) for name, parser in entries], converters
+        )
+        self._converters = converters or None
+
+    def parse(self, string, case_sensitive=False):
+        """Return the first successful ParseResult with its pattern_name, or None.
+
+        A conversion error stops matching immediately.
+        """
+        return self._raw.parse(string, case_sensitive, self._converters)
+
+
 class FindallIter:
     """Yield non-overlapping matches one at a time from a single input string.
 
