@@ -145,13 +145,12 @@ class _BatchParser:
         source: Iterator[str],
         start: int,
         extra_types: Mapping[str, Any] | None,
+        storage: type | None,
     ) -> tuple[
         list[Any],
         BaseException | None,
         bool,
     ]: ...
-    @staticmethod
-    def restore(item: Any) -> ParseResult | BatchConversionError | None: ...
     def close(self) -> None: ...
 
 def parse_batch(

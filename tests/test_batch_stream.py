@@ -310,12 +310,16 @@ def test_dynamic_collection_keeps_eager_results(collect_errors: bool) -> None:
 
 
 @pytest.mark.parametrize("workers", [1, 2])
-@pytest.mark.parametrize("kind", ["fixed", "named", "nested", "composed"])
+@pytest.mark.parametrize("kind", ["fixed", "named", "nested", "composed", "returned"])
 def test_abandoned_stream_releases_converter_owner(workers, kind):
     class Reader:
         @fp.with_pattern(r"\d+")
         def decode(self, text):
             return self
+
+        @fp.with_pattern(r"\d+")
+        def parse_child(self, text):
+            return fp.parse("{item:Code}", text, {"Code": self.decode})
 
     def abandon():
         reader = Reader()
@@ -325,18 +329,22 @@ def test_abandoned_stream_releases_converter_owner(workers, kind):
             "named": "{item:Code}",
             "nested": "{outer:{item:Code}}",
             "composed": "{outer:Child}",
+            "returned": "{outer:Child}",
         }[kind]
         if kind == "composed":
             types = {"Child": fp.composed_type(fp.compile("{item:Code}", types))}
+        elif kind == "returned":
+            types = {"Child": reader.parse_child}
         reader.stream = fp.parse_batch(
             pattern, map(str, range(128)), types, workers=workers, stream=True
         )
-        # Exercise both the first result and a restored result, leaving
+        # Exercise both the first result and a buffered result, leaving
         # unconsumed rows that point back to the reader in the parallel case.
         for _ in range(2):
             result = next(reader.stream)
             if kind in ("nested", "composed"):
                 assert result.path_spans[("outer", "item")] == (0, 1)
+            if kind in ("nested", "composed", "returned"):
                 result = result["outer"]
             assert result[0 if kind == "fixed" else "item"] is reader
         return weakref.ref(reader), weakref.ref(reader.stream)
@@ -348,6 +356,28 @@ def test_abandoned_stream_releases_converter_owner(workers, kind):
             break
     assert owner() is None
     assert stream() is None
+
+
+def test_buffered_converter_results_can_be_shared_with_the_caller():
+    shared = fp.parse("{n:d} {}", "42 abc")
+
+    @fp.with_pattern(r"\d+")
+    def decode(text):
+        return shared
+
+    stream = fp.parse_batch(
+        "{:Code}", ["1", "2", "3"], {"Code": decode}, workers=2, stream=True
+    )
+    assert next(stream)[0] is shared
+    assert shared.named == {"n": 42}
+    assert shared.fixed == ("abc",)
+    assert shared[:] == ("abc",)
+    assert "n" in shared and 0 in shared
+    assert "abc" in repr(shared)
+    assert next(stream)[0] is shared
+    stream.close()
+    assert shared["n"] == 42
+    assert shared[0] == "abc"
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -366,3 +396,25 @@ def test_runtime_stream_flag_preserves_item_type(stream: bool) -> None:
     for outcome in fp.parse_batch("{:d}", rows, stream=stream, collect_errors=True):
         if outcome is not None and not isinstance(outcome, fp.BatchConversionError):
             assert outcome.fixed == (1,)
+
+
+@pytest.mark.parametrize("evaluate", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_runtime_evaluation_excludes_uncollected_errors(
+    evaluate: bool, stream: bool
+) -> None:
+    rows = ["1", "miss"]
+    listed = fp.parse_batch("{:d}", rows, evaluate_result=evaluate)
+    streamed = fp.parse_batch("{:d}", rows, evaluate_result=evaluate, stream=True)
+    dynamic = fp.parse_batch(
+        "{:d}", rows, None, False, evaluate, stream=stream, collect_errors=False
+    )
+    for batch in (listed, streamed, dynamic):
+        for item in batch:
+            if item is None:
+                continue
+            if isinstance(item, fp.ParseResult):
+                assert evaluate and item.fixed == (1,)
+            else:
+                result = item.evaluate_result()
+                assert not evaluate and result is not None and result.fixed == (1,)

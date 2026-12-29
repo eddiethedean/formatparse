@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import (
     Any,
     Generator,
@@ -344,6 +345,12 @@ _BatchList = Union[_EagerBatchList, _BatchMatches]
 _BatchStream = Generator[Union[_BatchOutcome, Match], None, None]
 _ResultStream = Generator[Optional[ParseResult], None, None]
 _MatchStream = Generator[Optional[Match], None, None]
+_UncollectedList = Union[_BatchResults, _BatchMatches]
+_UncollectedStream = Union[_ResultStream, _MatchStream]
+
+
+class _BatchValues(dict):
+    """Weak-referenceable storage for converter values on PyPy."""
 
 
 def _stream_batch(
@@ -361,16 +368,21 @@ def _stream_batch(
         pattern, converters, case_sensitive, evaluate_result, collect_errors, workers
     )
     try:
+        storage = (
+            _BatchValues
+            if sys.implementation.name == "pypy" and converters and evaluate_result
+            else None
+        )
         source = iter(strings)
         start = 0
         while True:
-            results, error, done = batch.read_chunk(source, start, converters)
+            results, error, done = batch.read_chunk(source, start, converters, storage)
             start += len(results)
             if converters and evaluate_result:
-                # Custom eager results arrive in reverse order. Pop before
-                # yielding so the stream never retains a restored result.
+                # Release each converter output as soon as the caller takes it.
+                results.reverse()
                 while results:
-                    yield batch.restore(results.pop())
+                    yield results.pop()
             else:
                 yield from results
             if error is not None:
@@ -537,6 +549,50 @@ def parse_batch(
     stream: Literal[True],
     workers: int = 1,
 ) -> _EagerBatchStream: ...
+
+
+# The literal evaluate_result=True, collect_errors=False overloads above
+# handle the overlap with dynamic stream and collection flags below.
+@overload
+def parse_batch(  # type: ignore[overload-overlap]
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: ExtraTypes | None = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: Literal[False] = False,
+    workers: int = 1,
+) -> _UncollectedList: ...
+
+
+@overload
+def parse_batch(  # type: ignore[overload-overlap]
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: ExtraTypes | None = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> _UncollectedStream: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: ExtraTypes | None = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: bool,
+    workers: int = 1,
+) -> _UncollectedList | _UncollectedStream: ...
 
 
 @overload

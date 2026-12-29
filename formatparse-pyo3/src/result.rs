@@ -2,13 +2,15 @@ use crate::field_spans::{FieldSpans, Occurrence};
 use crate::unicode_offsets::{
     spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
 };
+use pyo3::class::{PyTraverseError, PyVisit};
 use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyString, PyTuple, PyType};
+use pyo3::types::{PyWeakrefMethods, PyWeakrefReference};
 use pyo3::IntoPyObjectExt;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 pub(crate) type ChildCaptures = HashMap<String, Py<ParseResult>>;
 
@@ -55,16 +57,18 @@ pub struct ParseResult {
     #[pyo3(get)]
     pattern_name: Option<Py<PyString>>,
     fixed: Vec<Py<PyAny>>,
-    #[pyo3(get)]
-    pub named: HashMap<String, Py<PyAny>>,
+    named: HashMap<String, Py<PyAny>>,
+    python_values: Option<Py<PyWeakrefReference>>,
     pub span: (usize, usize),
     pub(crate) field_spans: FieldSpans, // Maps field index/name to (start, end)
-    children: Option<Arc<ChildCaptures>>,
+    // Each result must own exactly the references reported to the cyclic GC.
+    children: Option<Box<ChildCaptures>>,
 }
 
 impl Clone for ParseResult {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
+            python_values: self.python_values.as_ref().map(|r| r.clone_ref(py)),
             pattern_name: self.pattern_name.as_ref().map(|name| name.clone_ref(py)),
             fixed: self.fixed.iter().map(|obj| obj.clone_ref(py)).collect(),
             named: self
@@ -74,7 +78,14 @@ impl Clone for ParseResult {
                 .collect(),
             span: self.span,
             field_spans: self.field_spans.clone(),
-            children: self.children.clone(),
+            children: self.children.as_ref().map(|children| {
+                Box::new(
+                    children
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone_ref(py)))
+                        .collect(),
+                )
+            }),
         })
     }
 }
@@ -108,6 +119,75 @@ impl ParseResult {
         let named = class.call1((name,))?.cast_into::<Self>()?;
         std::mem::swap(&mut *result.borrow_mut(), &mut *named.try_borrow_mut()?);
         Ok(named.unbind())
+    }
+
+    // PyPy ignores tp_traverse for native objects. Buffered results there
+    // keep their references on the Python instance. Read a snapshot without
+    // removing those references, since converters may share the same result.
+    fn values(&self, py: Python<'_>) -> PyResult<Cow<'_, Self>> {
+        let Some(reference) = &self.python_values else {
+            return Ok(Cow::Borrowed(self));
+        };
+        let values = reference
+            .bind(py)
+            .upgrade()
+            .ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("missing result values"))?;
+        let mut view = self.clone();
+        view.python_values = None;
+        view.fixed = values.get_item("fixed")?.extract()?;
+        view.named = values.get_item("named")?.extract()?;
+        view.children = values
+            .get_item("children")?
+            .extract::<Option<ChildCaptures>>()?
+            .map(Box::new);
+        Ok(Cow::Owned(view))
+    }
+
+    /// Move every reachable result's references to its own Python instance
+    /// on PyPy, including user results which are not in the parser's child map.
+    pub(crate) fn share_values(
+        result: &Bound<'_, Self>,
+        storage: &Bound<'_, PyType>,
+    ) -> PyResult<()> {
+        let py = result.py();
+        let mut pending = vec![result.clone().into_any()];
+        let mut seen = HashSet::new();
+        while let Some(item) = pending.pop() {
+            if !seen.insert(item.as_ptr()) {
+                continue;
+            }
+            if let Ok(result) = item.cast::<Self>() {
+                let mut data = result.try_borrow_mut()?;
+                if data.python_values.is_some() {
+                    continue;
+                }
+                let values = storage.call0()?.cast_into::<PyDict>()?;
+                let reference = PyWeakrefReference::new(&values)?;
+                let fixed = PyList::empty(py);
+                for value in &data.fixed {
+                    fixed.append(value)?;
+                }
+                values.set_item("fixed", fixed)?;
+                values.set_item("named", &data.named)?;
+                values.set_item("children", data.children.as_deref())?;
+                result
+                    .getattr("__dict__")?
+                    .set_item("_formatparse_batch_values", &values)?;
+                data.python_values = Some(reference.unbind());
+                pending.extend(data.fixed.drain(..).map(|v| v.into_bound(py)));
+                pending.extend(data.named.drain().map(|(_, v)| v.into_bound(py)));
+                if let Some(children) = data.children.take() {
+                    pending.extend(children.into_values().map(|v| v.into_bound(py).into_any()));
+                }
+            } else if let Ok(dict) = item.cast_exact::<PyDict>() {
+                pending.extend(dict.values().iter());
+            } else if let Ok(list) = item.cast_exact::<PyList>() {
+                pending.extend(list.iter());
+            } else if let Ok(tuple) = item.cast_exact::<PyTuple>() {
+                pending.extend(tuple.iter());
+            }
+        }
+        Ok(())
     }
 
     // A deferred scan may need to save a result until an earlier match
@@ -156,6 +236,7 @@ impl ParseResult {
     ) -> Self {
         Self {
             pattern_name: None,
+            python_values: None,
             fixed,
             named,
             span,
@@ -172,6 +253,7 @@ impl ParseResult {
     ) -> Self {
         Self {
             pattern_name: None,
+            python_values: None,
             fixed,
             named,
             span,
@@ -182,7 +264,7 @@ impl ParseResult {
 
     pub(crate) fn with_children(mut self, children: ChildCaptures) -> Self {
         if !children.is_empty() {
-            self.children = Some(Arc::new(children));
+            self.children = Some(Box::new(children));
         }
         self
     }
@@ -214,6 +296,7 @@ impl ParseResult {
                     continue;
                 }
                 let (a, b) = (a.borrow(), b.borrow());
+                let (a, b) = (a.values(py)?, b.values(py)?);
                 if a.fixed.len() != b.fixed.len() || a.named.len() != b.named.len() {
                     return Ok(false);
                 }
@@ -254,6 +337,7 @@ impl ParseResult {
         offset: usize,
     ) -> PyResult<()> {
         let py = output.py();
+        let view = self.values(py)?;
         // A merged datetime may start before an alias but finish after it.
         // Visit spans in order of their final fragment so the last capture wins.
         let mut spans: Vec<_> = self.field_spans.primary(Occurrence::Last).collect();
@@ -265,7 +349,7 @@ impl ParseResult {
                 PyTuple::new(py, path.iter())?,
                 (offset + start, offset + end),
             )?;
-            if let Some(child) = self
+            if let Some(child) = view
                 .children
                 .as_ref()
                 .and_then(|children| children.get(key))
@@ -422,6 +506,36 @@ pub(crate) fn normalize_python_results_spans(
 
 #[pymethods]
 impl ParseResult {
+    // A converter can return another ParseResult, including one shared with
+    // the caller. Let the GC follow each native edge without moving values
+    // out of an object which may still be in use.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.pattern_name)?;
+        visit.call(&self.python_values)?;
+        for value in self.fixed.iter().chain(self.named.values()) {
+            visit.call(value)?;
+        }
+        if let Some(children) = &self.children {
+            for child in children.values() {
+                visit.call(child)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.pattern_name = None;
+        self.python_values = None;
+        self.fixed.clear();
+        self.named.clear();
+        self.children = None;
+    }
+
+    #[getter]
+    fn named<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        (&self.values(py)?.named).into_pyobject(py)
+    }
+
     #[new]
     #[pyo3(signature = (fixed, named, span=None))]
     fn new_py(
@@ -435,7 +549,8 @@ impl ParseResult {
     #[getter]
     fn fixed(&self) -> PyResult<Py<PyAny>> {
         Python::attach(|py| {
-            let items: Vec<_> = self.fixed.iter().map(|obj| obj.bind(py)).collect();
+            let view = self.values(py)?;
+            let items: Vec<_> = view.fixed.iter().map(|obj| obj.bind(py)).collect();
             let tuple = PyTuple::new(py, items)?;
             Ok(tuple.into())
         })
@@ -457,25 +572,26 @@ impl ParseResult {
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        self.format_display(py)
+        self.values(py)?.format_display(py)
     }
 
     fn __str__(&self, py: Python<'_>) -> PyResult<String> {
-        self.format_display(py)
+        self.values(py)?.format_display(py)
     }
 
     fn __getitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         Python::attach(|py| {
+            let view = self.values(py)?;
             // Try to extract as slice first
             if let Ok(slice) = key.cast::<PySlice>() {
-                let len = self.fixed.len() as isize;
+                let len = view.fixed.len() as isize;
                 let indices = slice.indices(len)?;
 
                 let mut result = Vec::new();
                 let mut idx = indices.start;
                 for _ in 0..indices.slicelength {
-                    if idx >= 0 && (idx as usize) < self.fixed.len() {
-                        result.push(self.fixed[idx as usize].bind(py));
+                    if idx >= 0 && (idx as usize) < view.fixed.len() {
+                        result.push(view.fixed[idx as usize].bind(py));
                     }
                     idx += indices.step;
                 }
@@ -483,11 +599,11 @@ impl ParseResult {
                 let tuple = PyTuple::new(py, result)?;
                 Ok(tuple.into())
             } else if let Some(idx) = positional_index(key)? {
-                self.fixed_at(idx)
+                view.fixed_at(idx)
                     .map(|obj| obj.clone_ref(py))
                     .ok_or_else(|| PyIndexError::new_err("Index out of range"))
             } else if let Ok(name) = key.extract::<String>() {
-                self.named
+                view.named
                     .get(&name)
                     .map(|obj| obj.clone_ref(py))
                     .ok_or_else(|| {
@@ -503,11 +619,12 @@ impl ParseResult {
     }
 
     fn __contains__(&self, key: &Bound<'_, PyAny>) -> PyResult<bool> {
-        Python::attach(|_py| {
+        Python::attach(|py| {
+            let view = self.values(py)?;
             if let Ok(Some(idx)) = positional_index(key) {
-                Ok(self.fixed_at(idx).is_some())
+                Ok(view.fixed_at(idx).is_some())
             } else if let Ok(name) = key.extract::<String>() {
-                Ok(self.named.contains_key(&name))
+                Ok(view.named.contains_key(&name))
             } else {
                 Ok(false)
             }
