@@ -166,9 +166,6 @@ impl FormatParser {
                 continue;
             };
             let equal = match (&fields.nested_parsers[first], &fields.nested_parsers[next]) {
-                // Only bracket insertion compares child results by their
-                // contents. Flat insertion compares distinct result objects.
-                (Some(_), Some(_)) if !fields.has_nested_dict_fields[next] => false,
                 (Some(left), Some(right)) => {
                     nested_equal((left, a), (right, b), case_sensitive, converters)?
                 }

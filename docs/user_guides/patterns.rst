@@ -248,6 +248,17 @@ closes the outer field.
    >>> r.named["outer"].named["inner"]
    42
 
+When the outer name repeats, the inner positional and named values must
+match after conversion. Their source spans may differ.
+
+.. doctest::
+
+   >>> pattern = "{a:{v:d}} / {a:{v:d}}"
+   >>> parse(pattern, "042 / 42")["a"]["v"]
+   42
+   >>> parse(pattern, "42 / 43") is None
+   True
+
 Format Specifiers
 -----------------
 

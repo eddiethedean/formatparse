@@ -191,7 +191,7 @@ impl Match {
                         // Check for repeated field names - values must match
                         if let Some(existing_value) = named.get(original_name.as_str()) {
                             let builtin = builtin_float(spec, converters);
-                            if !crate::parser::matching::repeated_equal(
+                            if !ParseResult::capture_values_equal(
                                 py,
                                 existing_value,
                                 &converted,
