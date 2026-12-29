@@ -270,6 +270,35 @@ def test_repeated_nested_literals_agree_with_parsing(name, case_sensitive):
             assert child.named == {"x": 1, "y": 2}
 
 
+@pytest.mark.parametrize(
+    "case_sensitive, expected",
+    [
+        (False, {"x": "one", "y": "twoIDthree"}),
+        (True, {"x": "oneidtwo", "y": "three"}),
+    ],
+)
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_repeated_nested_ambiguous_delimiter(case_sensitive, expected, evaluate):
+    pattern = "{a:{x}ID{y}}|{a:{x}ID{y}}!"
+    row = "oneidtwoIDthree|oneidtwoIDthree!"
+    parser = fp.compile(pattern)
+    assert parser.is_match(row, case_sensitive=case_sensitive)
+    assert parser.count_matches(row, case_sensitive=case_sensitive) == 1
+
+    options = {"case_sensitive": case_sensitive, "evaluate_result": evaluate}
+    (scanned,) = parser.findall_iter(row, **options)
+    (found,) = fp.findall(pattern, row, **options)
+    for result in (
+        parser.parse(row, **options),
+        parser.search(row, **options),
+        scanned,
+        found,
+    ):
+        if not evaluate:
+            result = result.evaluate_result()
+        assert result["a"].named == expected
+
+
 def test_nested_constraints_inherit_case_sensitivity():
     parser = fp.compile("{x:{a:d}ID{a:d}}")
     rows = ["1id1", "1ID1", "1id2"]
