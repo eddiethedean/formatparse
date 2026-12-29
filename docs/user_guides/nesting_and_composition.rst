@@ -105,7 +105,8 @@ Composition with ``composed_type``
 
 Use :func:`~formatparse.composed_type` to wrap a compiled :class:`~formatparse.FormatParser`
 and pass it in ``extra_types`` so one field is parsed by the child parser and returns a
-nested :class:`~formatparse.ParseResult`.
+nested :class:`~formatparse.ParseResult`. The child parser inherits the parent's
+``case_sensitive`` setting and uses its own converters.
 
 .. code-block:: python
 

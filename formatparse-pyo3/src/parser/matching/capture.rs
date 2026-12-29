@@ -119,7 +119,7 @@ impl super::CapturedMatchContext<'_> {
             if is_composed(converter)? {
                 let parser = converter.getattr("_parser")?;
                 let child = state
-                    .parse_composed(parser.cast::<FormatParser>()?, text, self.evaluation)
+                    .parse_composed(parser.cast::<FormatParser>()?, text, self)
                     .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?;
                 let Some(child) = child else {
                     // ComposedType.__call__ rejects a mismatched child.

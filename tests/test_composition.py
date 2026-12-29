@@ -35,6 +35,38 @@ def test_composed_log_line_nested_parse_result():
     assert inner.named["day"] == 15
 
 
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_composed_nested_repeats_inherit_case_sensitivity(api, evaluate):
+    child = compile("{a:{x}ID{y}}|{a:{x}ID{y}}!")
+    types = {"Child": composed_type(child)}
+
+    def capture(row, case_sensitive):
+        result = api(
+            "{wrapped:Child}",
+            row,
+            extra_types=types,
+            case_sensitive=case_sensitive,
+            evaluate_result=evaluate,
+        )
+        if api in (findall, findall_iter):
+            (result,) = result
+        if not evaluate:
+            result = result.evaluate_result()
+        return result["wrapped"]["a"].named
+
+    row = "oneidtwoIDthree|oneidtwoIDthree!"
+    assert capture(row, True) == {"x": "oneidtwo", "y": "three"}
+    assert capture(row, False) == {"x": "one", "y": "twoIDthree"}
+
+    # Only the first delimiter differs in case. In strict mode this changes
+    # the split point, so the two children no longer have equal values.
+    mixed = "oneidtwoIDthree|oneIDtwoIDthree!"
+    assert capture(mixed, False) == {"x": "one", "y": "twoIDthree"}
+    with pytest.raises(ValueError, match="Composed sub-parser did not match"):
+        capture(mixed, True)
+
+
 def test_composed_type_exposes_pattern_and_group_count():
     ts = compile("{a:d}")
     c = composed_type(ts)
