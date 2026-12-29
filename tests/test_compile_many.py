@@ -114,6 +114,33 @@ def test_pattern_name_preserves_original_key():
     _assert_collected(create_cycle())
 
 
+def test_enum_mapping_keeps_typed_key() -> None:
+    class Event(str, Enum):
+        LOGIN = "login"
+
+    patterns: dict[Event, str] = {Event.LOGIN: "Login {user}"}
+    result = fp.compile_many(patterns).parse("Login Lee")
+    assert result is not None and result.pattern_name is Event.LOGIN
+
+
+def test_key_caching_latest_result_is_collectible():
+    class Name(str):
+        pass
+
+    def create_cycle():
+        key = Name("log")
+        parser = fp.compile_many({"skip": "skip", key: "雪{item:{n:d}} {}"})
+        key.latest = parser.parse("雪42 ok")
+        assert isinstance(key.latest, fp.ParseResult)
+        assert key.latest.pattern_name is key
+        assert key.latest["item"]["n"] == 42
+        assert key.latest.path_spans[("item", "n")] == (1, 3)
+        assert key.latest.fixed == ("ok",)
+        return weakref.ref(key)
+
+    _assert_collected(create_cycle())
+
+
 def test_nested_case_and_path_spans():
     parser = fp.compile_many({"weight": "雪{item:{n:d}KG {kind:w}}", "other": "{}"})
     result = parser.parse("雪42kg ice")
@@ -211,6 +238,28 @@ def test_composed_converter_owner_is_collectible(depth):
             result = result["item"]
         assert result["value"] == 255
         assert leaf.parse("ff")["value"] == 255
+        return weakref.ref(owner)
+
+    _assert_collected(create_cycle())
+
+
+def test_manual_regex_composition_does_not_keep_child_converters_alive():
+    class Decoder:
+        @fp.with_pattern("[a-f0-9]+")
+        def convert(self, text):
+            return int(text, 16)
+
+    def create_cycle():
+        owner = Decoder()
+        child = fp.compile("{n:Hex}", {"Hex": owner.convert})
+
+        @fp.with_pattern(child.regex_subpattern, child.regex_capturing_group_count)
+        def token(text):
+            return text.upper()
+
+        owner.parser = fp.compile_many({"hex": "{v:Token}"}, {"Token": token})
+        assert owner.parser.parse("ff")["v"] == "FF"
+        assert child.parse("ff")["n"] == 255
         return weakref.ref(owner)
 
     _assert_collected(create_cycle())

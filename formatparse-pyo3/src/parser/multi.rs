@@ -141,9 +141,9 @@ impl MultiFormatParser {
             else {
                 return Ok(None);
             };
-            let result = result.into_bound(py).cast_into::<ParseResult>()?.unbind();
-            result.borrow_mut(py).pattern_name = Some(names.as_any().get_item(index)?.extract()?);
-            Ok(Some(result))
+            let result = result.into_bound(py).cast_into::<ParseResult>()?;
+            let name = names.as_any().get_item(index)?.cast_into::<PyString>()?;
+            ParseResult::with_pattern_name(result, name).map(Some)
         };
 
         if let Some(result) = try_entry(0)? {

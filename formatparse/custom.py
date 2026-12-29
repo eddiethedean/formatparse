@@ -69,17 +69,31 @@ def with_pattern(
     return decorator
 
 
+class _Composition:
+    """Keep the child and its live bindings together, including on shallow copies."""
+
+    __slots__ = ("converters", "parser")
+
+    def __init__(self, parser: FormatParser) -> None:
+        self.parser, self.converters = parser._for_composition()
+
+    def __reduce__(self) -> tuple[type[_Composition], tuple[FormatParser]]:
+        # Match FormatParser's pattern-only pickle contract. In particular,
+        # converter functions and their owners need not be pickleable.
+        return type(self), (self.parser,)
+
+
 class ComposedType:
     """Wrap a compiled :class:`FormatParser` for use as one ``extra_types`` converter.
 
     Instances expose ``pattern`` and ``regex_group_count`` for the parent's regex
     builder (GitHub issue #7). Prefer constructing via :func:`composed_type`.
 
-    Pickling a parent :class:`FormatParser` still does not restore ``extra_types``;
-    rebuild composed mappings after unpickling.
+    Pickling this wrapper or a parent :class:`FormatParser` omits converter
+    bindings. Rebuild composed mappings after unpickling.
     """
 
-    __slots__ = ("_child", "_converters", "pattern", "regex_group_count")
+    __slots__ = ("_binding", "pattern", "regex_group_count")
     _mismatch_message = (
         "Composed sub-parser did not match the captured text; the child "
         "pattern must accept the substring matched by the parent field."
@@ -87,25 +101,23 @@ class ComposedType:
 
     def __init__(self, parser: FormatParser) -> None:
         self._parser = parser
-        # The regex fragment also carries a parser reference. Both paths must
-        # use the child whose converter mapping is visible to Python's GC.
         self.pattern = self._parser.regex_subpattern
         self.regex_group_count = parser.regex_capturing_group_count
 
     @property
     def _parser(self) -> FormatParser:
-        return self._child
+        return self._binding.parser
 
     @_parser.setter
     def _parser(self, parser: FormatParser) -> None:
-        self._child, self._converters = parser._for_composition()
+        self._binding = _Composition(parser)
 
     @property
     def _formatparse_composed_parser(self) -> FormatParser:
         return self._parser
 
     def __call__(self, text: str) -> ParseResult:
-        result = self._parser.parse(text, extra_types=self._converters)
+        result = self._parser.parse(text, extra_types=self._binding.converters)
         if result is None:
             raise ValueError(self._mismatch_message)
         return result

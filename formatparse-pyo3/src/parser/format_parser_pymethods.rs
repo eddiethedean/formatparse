@@ -371,9 +371,12 @@ impl FormatParser {
             }
             Err(error) => return Err(error),
         };
+        // A manually embedded regex only needs the compiled layout. Retaining
+        // its bound converters here can hide a cycle from Python's collector.
+        let (layout, _) = Self::_for_composition(slf)?;
         Ok(custom
             .getattr("_RegexSubpattern")?
-            .call1((pattern, slf))?
+            .call1((pattern, layout))?
             .unbind())
     }
 

@@ -86,6 +86,21 @@ class Match:
 _MultiFormatParser: type
 
 
+class _NamedParseResult(globals()["ParseResult"]):
+    """Keep a str subclass that may point back to this result visible to GC."""
+
+    __slots__ = ("_name",)
+
+    def __new__(cls, name):
+        result = super().__new__(cls, (), {})
+        result._name = name
+        return result
+
+    @property
+    def pattern_name(self):
+        return self._name
+
+
 class MultiFormatParser:
     """Compiled named formats in priority order. Build with ``formatparse.compile_many``."""
 

@@ -10,6 +10,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    TypeVar,
     Union,
     overload,
 )
@@ -96,8 +97,11 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
         raise
 
 
+_PatternName = TypeVar("_PatternName", bound=str)
+
+
 def compile_many(
-    patterns: Mapping[str, str], extra_types: Optional[ExtraTypes] = None
+    patterns: Mapping[_PatternName, str], extra_types: Optional[ExtraTypes] = None
 ) -> MultiFormatParser:
     """Compile named formats for repeated whole-string parsing.
 

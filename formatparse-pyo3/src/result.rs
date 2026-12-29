@@ -4,7 +4,8 @@ use crate::unicode_offsets::{
 };
 use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyString, PyTuple};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyString, PyTuple, PyType};
 use pyo3::IntoPyObjectExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -49,10 +50,10 @@ fn positional_index(key: &Bound<'_, PyAny>) -> PyResult<Option<isize>> {
         .map_err(|_| PyIndexError::new_err("Index out of range"))
 }
 
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, subclass)]
 pub struct ParseResult {
     #[pyo3(get)]
-    pub(crate) pattern_name: Option<Py<PyString>>,
+    pattern_name: Option<Py<PyString>>,
     fixed: Vec<Py<PyAny>>,
     #[pyo3(get)]
     pub named: HashMap<String, Py<PyAny>>,
@@ -92,6 +93,23 @@ fn repr_trunc(s: &str, max_chars: usize) -> String {
 }
 
 impl ParseResult {
+    pub(crate) fn with_pattern_name<'py>(
+        result: Bound<'py, Self>,
+        name: Bound<'py, PyString>,
+    ) -> PyResult<Py<Self>> {
+        if name.is_exact_instance_of::<PyString>() {
+            result.borrow_mut().pattern_name = Some(name.unbind());
+            return Ok(result.unbind());
+        }
+        // PyPy cannot trace a native reference back to a key that caches this
+        // result. Move the captures and spans into a subclass with a Python slot.
+        static NAMED: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+        let class = NAMED.import(result.py(), "_formatparse", "_NamedParseResult")?;
+        let named = class.call1((name,))?.cast_into::<Self>()?;
+        std::mem::swap(&mut *result.borrow_mut(), &mut *named.try_borrow_mut()?);
+        Ok(named.unbind())
+    }
+
     // A deferred scan may need to save a result until an earlier match
     // is requested. Keep converter outputs in Python containers during
     // that interval so the GC can see cycles through the owning match.

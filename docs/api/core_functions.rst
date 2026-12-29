@@ -98,14 +98,18 @@ the error code as an integer and treats unrecognized lines as text.
    True
 
 The result keeps the original mapping key, including string-valued enum members.
+For keys that subclass ``str``, the parser returns a subclass of
+:class:`~formatparse.ParseResult` so Python can collect cycles between the key
+and its result. Use ``isinstance`` to check the result type.
 
 .. doctest::
 
    >>> from enum import Enum
    >>> class Event(str, Enum):
    ...     LOGIN = "login"
-   >>> logins = fp.compile_many({Event.LOGIN: "Login {user}"})
-   >>> logins.parse("Login Lee").pattern_name is Event.LOGIN
+   >>> patterns = {Event.LOGIN: "Login {user}"}
+   >>> login = fp.compile_many(patterns).parse("Login Lee")
+   >>> isinstance(login, fp.ParseResult) and login.pattern_name is Event.LOGIN
    True
 
 Reuse the compiled parser across records. Building the regex sets takes

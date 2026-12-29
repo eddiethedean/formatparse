@@ -493,6 +493,7 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         None,
     )?;
     m.add("Match", m.getattr("Match")?)?;
+    m.add("_NamedParseResult", m.getattr("_NamedParseResult")?)?;
     m.add("MultiFormatParser", m.getattr("MultiFormatParser")?)?;
     m.add_class::<Results>()?;
     m.add("FindallIter", m.getattr("FindallIter")?)?;
