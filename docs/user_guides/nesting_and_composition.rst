@@ -14,6 +14,8 @@ When the substring after ``:`` in a field is a **balanced** nested brace pattern
 example ``{outer:{inner:d}}``), the inner pattern is compiled and matched as part of the
 outer capture, then parsed again. Nested groups appear as :class:`~formatparse.ParseResult`
 objects under ``ParseResult.named``. Maximum nesting depth when compiling is **10**.
+Nested patterns inherit the outer call's ``case_sensitive`` setting at every
+depth, including when you defer evaluation.
 
 .. code-block:: python
 

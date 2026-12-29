@@ -139,6 +139,7 @@ impl FindallIter {
             }
             let ctx = CapturedMatchContext {
                 pattern: &self.parser.pattern,
+                case_sensitive: self.case_sensitive,
                 fields: &self.parser.fields,
                 py,
                 custom_converters: extra_types.as_ref().unwrap_or(&self.extra_types),

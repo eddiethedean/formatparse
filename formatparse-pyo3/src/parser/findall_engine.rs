@@ -72,6 +72,7 @@ pub(crate) fn findall_matches(
         let empty = HashMap::new();
         let ctx = CapturedMatchContext {
             pattern: &parser.pattern,
+            case_sensitive,
             fields: &parser.fields,
             py,
             custom_converters: extra_types.unwrap_or(&empty),

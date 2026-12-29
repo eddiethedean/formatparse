@@ -231,6 +231,45 @@ def test_repeated_nested_values(child, valid, invalid):
     assert parser.count_matches(f"{good} {bad} {good}") == 2
 
 
+@pytest.mark.parametrize("name", ["a", "a[b]"])
+@pytest.mark.parametrize("case_sensitive", [False, True])
+def test_repeated_nested_literals_agree_with_parsing(name, case_sensitive):
+    field = "{" + name + ":{x:d}ID{y:d}}"
+    parser = fp.compile(field + "|" + field)
+    mixed, exact, unequal = "1id2|1ID2", "1ID2|1ID2", "1ID2|1ID3"
+    rows = [mixed, exact, unequal]
+    expected = [not case_sensitive, True, False]
+    options = {"case_sensitive": case_sensitive}
+    assert parser.match_mask(rows, **options) == expected
+    for row, matches in zip(rows, expected):
+        assert parser.is_match(row, **options) is matches
+        assert parser.count_matches(row, **options) == int(matches)
+        eager = parser.parse(row, **options)
+        deferred = parser.parse(row, evaluate_result=False, **options)
+        scanned = list(parser.findall_iter(row, **options))
+        assert len(scanned) == int(matches)
+        if not matches:
+            assert eager is None
+            if row == mixed:
+                assert deferred is None
+            elif name == "a":
+                with pytest.raises(ValueError, match="Repeated name"):
+                    deferred.evaluate_result()
+            else:
+                assert deferred.evaluate_result() is None
+            continue
+
+        (pending,) = parser.findall_iter(row, evaluate_result=False, **options)
+        for result in (
+            eager,
+            deferred.evaluate_result(),
+            scanned[0],
+            pending.evaluate_result(),
+        ):
+            child = result["a"] if name == "a" else result["a"]["b"]
+            assert child.named == {"x": 1, "y": 2}
+
+
 def test_nested_constraints_inherit_case_sensitivity():
     parser = fp.compile("{x:{a:d}ID{a:d}}")
     rows = ["1id1", "1ID1", "1id2"]

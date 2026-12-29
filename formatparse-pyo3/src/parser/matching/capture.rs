@@ -98,7 +98,7 @@ impl super::CapturedMatchContext<'_> {
         };
         if let Some(parser) = &self.fields.nested_parsers[i] {
             let Some(child) = parser
-                .parse_nested_capture(py, text, converters, self.evaluation)
+                .parse_nested_capture(text, self)
                 .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?
             else {
                 return Ok(None);

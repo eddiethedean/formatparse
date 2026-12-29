@@ -347,6 +347,7 @@ impl FormatParser {
             let empty = HashMap::new();
             let ctx = CapturedMatchContext {
                 pattern: &self.pattern,
+                case_sensitive,
                 fields: &self.fields,
                 py,
                 custom_converters: extra_types.as_ref().unwrap_or(&empty),
@@ -479,21 +480,21 @@ impl FormatParser {
     /// Parse one capture slice with this parser's pattern (nested fields, issue #12).
     pub(crate) fn parse_nested_capture(
         &self,
-        py: Python<'_>,
         slice: &str,
-        custom_converters: &HashMap<String, Py<PyAny>>,
-        evaluation: &Evaluation,
+        ctx: &CapturedMatchContext<'_>,
     ) -> PyResult<Option<Py<ParseResult>>> {
+        let py = ctx.py;
         let mut merged = HashMap::new();
         if let Some(ref stored) = self.stored_extra_types {
             for (k, v) in stored {
                 merged.insert(k.clone(), v.clone_ref(py));
             }
         }
-        for (k, v) in custom_converters {
+        for (k, v) in ctx.custom_converters {
             merged.insert(k.clone(), v.clone_ref(py));
         }
-        let opt = self.parse_with_evaluation(slice, true, Some(&merged), evaluation)?;
+        let opt =
+            self.parse_with_evaluation(slice, ctx.case_sensitive, Some(&merged), ctx.evaluation)?;
         let Some(obj) = opt else {
             return Ok(None);
         };
