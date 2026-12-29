@@ -79,7 +79,7 @@ class ComposedType:
     rebuild composed mappings after unpickling.
     """
 
-    __slots__ = ("_parser", "pattern", "regex_group_count")
+    __slots__ = ("_child", "_converters", "pattern", "regex_group_count")
     _mismatch_message = (
         "Composed sub-parser did not match the captured text; the child "
         "pattern must accept the substring matched by the parent field."
@@ -87,15 +87,25 @@ class ComposedType:
 
     def __init__(self, parser: FormatParser) -> None:
         self._parser = parser
-        self.pattern = parser.regex_subpattern
+        # The regex fragment also carries a parser reference. Both paths must
+        # use the child whose converter mapping is visible to Python's GC.
+        self.pattern = self._parser.regex_subpattern
         self.regex_group_count = parser.regex_capturing_group_count
+
+    @property
+    def _parser(self) -> FormatParser:
+        return self._child
+
+    @_parser.setter
+    def _parser(self, parser: FormatParser) -> None:
+        self._child, self._converters = parser._for_composition()
 
     @property
     def _formatparse_composed_parser(self) -> FormatParser:
         return self._parser
 
     def __call__(self, text: str) -> ParseResult:
-        result = self._parser.parse(text)
+        result = self._parser.parse(text, extra_types=self._converters)
         if result is None:
             raise ValueError(self._mismatch_message)
         return result

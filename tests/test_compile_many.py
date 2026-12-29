@@ -3,6 +3,7 @@
 import gc
 import weakref
 from collections import UserDict
+from enum import Enum
 
 import pytest
 
@@ -84,6 +85,35 @@ def test_empty_mapping_and_snapshot():
     assert result.spans == {"pattern_name": (2, 3), 0: (4, 6)}
 
 
+def _assert_collected(ref):
+    for _ in range(5):
+        gc.collect()
+        if ref() is None:
+            break
+    assert ref() is None
+
+
+def test_pattern_name_preserves_original_key():
+    class Event(str, Enum):
+        LOG = "log"
+        ERROR = "error"
+
+    class Name(str):
+        pass
+
+    def create_cycle():
+        key = Name("other")
+        patterns = {Event.LOG: "LOG", Event.ERROR: "ERROR", key: "{}"}
+        parser = fp.compile_many(patterns)
+        assert parser.parse("LOG").pattern_name is Event.LOG
+        assert parser.parse("ERROR").pattern_name is Event.ERROR
+        assert parser.parse("anything").pattern_name is key
+        key.parser = parser
+        return weakref.ref(key)
+
+    _assert_collected(create_cycle())
+
+
 def test_nested_case_and_path_spans():
     parser = fp.compile_many({"weight": "雪{item:{n:d}KG {kind:w}}", "other": "{}"})
     result = parser.parse("雪42kg ice")
@@ -155,12 +185,48 @@ def test_bound_converter_owner_is_collectible(direct):
         assert owner.parser.parse("ff")["item"]["value"] == 255
         return weakref.ref(owner)
 
-    ref = create_cycle()
-    for _ in range(5):
-        gc.collect()
-        if ref() is None:
-            break
-    assert ref() is None
+    _assert_collected(create_cycle())
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_composed_converter_owner_is_collectible(depth):
+    class Decoder:
+        @fp.with_pattern("[a-f0-9]+")
+        def convert(self, text):
+            return int(text, 16)
+
+    def create_cycle():
+        owner = Decoder()
+        leaf = child = fp.compile("{value:Hex}", {"Hex": owner.convert})
+        assert fp.composed_type(leaf)("ff")["value"] == 255
+        for _ in range(depth - 1):
+            child = fp.compile("{item:Child}", {"Child": fp.composed_type(child)})
+        owner.parser = fp.compile_many(
+            {"skip": "skip", "hex": "{item:Child}", "other": "{}"},
+            {"Child": fp.composed_type(child)},
+        )
+        result = owner.parser.parse("ff")
+        assert result.pattern_name == "hex"
+        for _ in range(depth):
+            result = result["item"]
+        assert result["value"] == 255
+        assert leaf.parse("ff")["value"] == 255
+        return weakref.ref(owner)
+
+    _assert_collected(create_cycle())
+
+
+def test_shared_converter_rechecks_metadata_after_rejection():
+    @fp.with_pattern("[xy]")
+    def token(value):
+        token.pattern = "x/y"
+        return value
+
+    parser = fp.compile_many(
+        {"skip": "skip", "same": "{t:T}/{t:T}", "next": "{t:T}", "other": "{}"},
+        {"T": token},
+    )
+    assert parser.parse("x/y").pattern_name == "next"
 
 
 def test_per_entry_converter_snapshots():

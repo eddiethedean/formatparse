@@ -1,17 +1,17 @@
 //! Ordered whole-string dispatch. A set match only nominates a parser.
+use super::format_parser::Converters;
 use super::format_parser_pymethods::validate_input;
 use super::FormatParser;
 use crate::pattern_cache::uses_time_locale;
 use crate::ParseResult;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString};
+use pyo3::types::{PyDict, PyList, PyString};
 use regex::RegexSet;
-
-type Entry = (Py<PyString>, FormatParser);
 
 #[pyclass(name = "_MultiFormatParser", module = "_formatparse", frozen)]
 pub struct MultiFormatParser {
-    entries: Vec<Entry>,
+    entries: Vec<FormatParser>,
+    shared_converters: bool,
     sensitive: Option<RegexSet>,
     insensitive: Option<RegexSet>,
 }
@@ -21,13 +21,13 @@ pub struct MultiFormatParser {
 // can change after compilation, even during a previous candidate's conversion.
 const FALLBACK: &str = r"\A";
 
-fn candidate_set(entries: &[Entry], case_sensitive: bool) -> Option<RegexSet> {
+fn candidate_set(entries: &[FormatParser], case_sensitive: bool) -> Option<RegexSet> {
     if entries.len() < 2 {
         return None;
     }
     let mut expressions: Vec<_> = entries
         .iter()
-        .map(|(_, parser)| {
+        .map(|parser| {
             if parser.optional.is_some()
                 || parser
                     .stored_extra_types
@@ -61,23 +61,43 @@ fn candidate_set(entries: &[Entry], case_sensitive: bool) -> Option<RegexSet> {
     }
 }
 
+// Direct construction can supply different converters with identical regexes.
+// Compare by identity without invoking Python equality or inspecting metadata.
+fn share_converters(entries: &[FormatParser]) -> bool {
+    let Some(first) = entries.first().and_then(|p| p.stored_extra_types.as_ref()) else {
+        return false;
+    };
+    entries[1..].iter().all(|parser| {
+        let Some(types) = &parser.stored_extra_types else {
+            return false;
+        };
+        types.len() == first.len()
+            && first
+                .iter()
+                .all(|(key, value)| types.get(key).is_some_and(|v| v.is(value)))
+    })
+}
+
 #[pymethods]
 impl MultiFormatParser {
     #[new]
-    fn new(mut entries: Vec<Entry>, converters: &Bound<'_, PyDict>) -> PyResult<Self> {
+    fn new(mut entries: Vec<FormatParser>, converters: &Bound<'_, PyDict>) -> PyResult<Self> {
         // Try the first parser directly. Later suffix patterns can require
         // scanning the entire record even when the first prefix already wins.
         let tail = entries.get(1..).unwrap_or_default();
         let sensitive = candidate_set(tail, true);
         let insensitive = candidate_set(tail, false);
-        // Build the sets before moving each live mapping to the Python owner.
-        for (index, (_, parser)) in entries.iter_mut().enumerate() {
+        let shared_converters = share_converters(&entries);
+        for (index, parser) in entries.iter_mut().enumerate() {
             if let Some(types) = parser.stored_extra_types.take() {
-                converters.set_item(index, types)?;
+                if !shared_converters || index == 0 {
+                    converters.set_item(index, types)?;
+                }
             }
         }
         Ok(Self {
             entries,
+            shared_converters,
             sensitive,
             insensitive,
         })
@@ -88,6 +108,7 @@ impl MultiFormatParser {
         py: Python<'_>,
         string: &Bound<'_, PyString>,
         case_sensitive: bool,
+        names: &Bound<'_, PyList>,
         converters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Option<Py<ParseResult>>> {
         if self.entries.is_empty() {
@@ -96,19 +117,32 @@ impl MultiFormatParser {
         let text = string.to_cow()?;
         let string = text.as_ref();
         validate_input(string)?;
+        // Extract shared bindings once per record. parse_validated still reads
+        // live converter metadata for each candidate.
+        let (shared, per_entry) = match converters {
+            Some(maps) if self.shared_converters => (
+                Some(maps.as_any().get_item(0)?.extract::<Converters>()?),
+                None,
+            ),
+            _ => (None, converters),
+        };
         let try_entry = |index: usize| -> PyResult<Option<Py<ParseResult>>> {
-            let (name, parser) = &self.entries[index];
-            let types = match converters {
+            let parser = &self.entries[index];
+            let types = match per_entry {
                 Some(maps) => maps.get_item(index)?.map(|m| m.extract()).transpose()?,
                 None => None,
             };
-            let Some(result) =
-                parser.parse_validated(string, case_sensitive, types.as_ref(), true)?
+            let Some(result) = parser.parse_validated(
+                string,
+                case_sensitive,
+                shared.as_ref().or(types.as_ref()),
+                true,
+            )?
             else {
                 return Ok(None);
             };
             let result = result.into_bound(py).cast_into::<ParseResult>()?.unbind();
-            result.borrow_mut(py).pattern_name = Some(name.clone_ref(py));
+            result.borrow_mut(py).pattern_name = Some(names.as_any().get_item(index)?.extract()?);
             Ok(Some(result))
         };
 
@@ -154,12 +188,7 @@ mod tests {
                 "{id:d}/{note?}",
             ]
             .into_iter()
-            .map(|pattern| {
-                (
-                    PyString::new(py, pattern).unbind(),
-                    FormatParser::new(pattern).unwrap(),
-                )
-            })
+            .map(|pattern| FormatParser::new(pattern).unwrap())
             .collect();
             let parser = MultiFormatParser::new(entries, &PyDict::new(py)).unwrap();
             let insensitive = parser.insensitive.unwrap();

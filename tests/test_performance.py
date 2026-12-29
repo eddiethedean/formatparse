@@ -20,6 +20,7 @@ from formatparse import (
     parse,
     parse_batch,
     search,
+    with_pattern,
 )
 
 
@@ -27,8 +28,8 @@ def _event_formats(size, prefix="EVT"):
     return {f"event{i}": f"{prefix}{i:02d} {{value:d}}" for i in range(size)}
 
 
-def _compile_loop(patterns):
-    return [(name, compile(pattern)) for name, pattern in patterns.items()]
+def _compile_loop(patterns, extra_types=None):
+    return [(name, compile(pattern, extra_types)) for name, pattern in patterns.items()]
 
 
 @pytest.mark.benchmark
@@ -46,13 +47,13 @@ def test_compile_many_construction(benchmark, size, builder):
     benchmark.pedantic(builder, setup=setup, rounds=10)
 
 
-def _benchmark_dispatch(benchmark, patterns, row, strategy):
+def _benchmark_dispatch(benchmark, patterns, row, strategy, extra_types=None):
     if strategy == "many":
-        parser = compile_many(patterns)
+        parser = compile_many(patterns, extra_types)
         result = benchmark(parser.parse, row)
         return (result.pattern_name if result is not None else None), result
 
-    parsers = _compile_loop(patterns)
+    parsers = _compile_loop(patterns, extra_types)
 
     def loop(text):
         for key, parser in parsers:
@@ -78,6 +79,28 @@ def test_compile_many_parse(benchmark, size, workload, strategy):
     else:
         assert name == f"event{index}"
         assert result.named == {"value": 42}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+@pytest.mark.parametrize("converter_count", [1, 8])
+@pytest.mark.parametrize("workload", ["miss", "last"])
+def test_compile_many_converters(benchmark, strategy, converter_count, workload):
+    @with_pattern("[0-9]+")
+    def number(text):
+        return int(text)
+
+    types = {f"Num{i}": number for i in range(converter_count)}
+    patterns = {
+        f"event{i}": f"EVT{i:02d} {{value:Num{i % converter_count}}}" for i in range(64)
+    }
+    row = "EVT99 42" if workload == "miss" else "EVT63 42"
+    name, result = _benchmark_dispatch(benchmark, patterns, row, strategy, types)
+    if workload == "miss":
+        assert name is result is None
+    else:
+        assert name == "event63"
+        assert result["value"] == 42
 
 
 @pytest.mark.benchmark

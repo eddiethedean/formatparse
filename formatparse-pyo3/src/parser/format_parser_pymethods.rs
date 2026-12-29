@@ -343,6 +343,17 @@ impl FormatParser {
         list.into_py_any(py)
     }
 
+    /// Keep the converter bindings on the Python ComposedType, where the GC
+    /// can follow cycles. The caller's parser must retain its own bindings.
+    fn _for_composition(slf: PyRef<'_, Self>) -> PyResult<(Py<Self>, Option<Converters>)> {
+        if slf.stored_extra_types.is_none() {
+            return Ok((slf.into(), None));
+        }
+        let mut child = (*slf).clone();
+        let types = child.stored_extra_types.take();
+        Ok((Py::new(slf.py(), child)?, types))
+    }
+
     /// Raw regex body for this pattern (no ``^``/``$``, no ``(?s)`` prefix).
     ///
     /// Intended for **composition** (GitHub issue #7): embed this string as a custom
