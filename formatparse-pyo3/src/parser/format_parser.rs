@@ -151,29 +151,26 @@ impl FormatParser {
             )));
         }
 
-        let nested_parsers: Vec<Option<Arc<FormatParser>>> = Python::attach(|py| -> PyResult<_> {
+        let nested_parsers = {
             let mut out = Vec::with_capacity(field_specs.len());
             for spec in &field_specs {
                 if matches!(spec.field_type, FieldType::Nested) {
                     let sub = spec.nested_subpattern.as_ref().ok_or_else(|| {
                         PyValueError::new_err("internal error: nested field missing subpattern")
                     })?;
-                    let cloned_et = extra_types.as_ref().map(|m| {
-                        m.iter()
-                            .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                            .collect::<HashMap<_, _>>()
-                    });
+                    // Nested fields receive the parent's converters at evaluation
+                    // time. A second copy here would outlive the root's snapshot.
                     out.push(Some(Arc::new(Self::from_source(
                         Self::source_for_pattern(&source, sub.clone()),
-                        cloned_et,
+                        None,
                         group_counts,
                     )?)));
                 } else {
                     out.push(None);
                 }
             }
-            Ok(out)
-        })?;
+            out
+        };
         // A nested or composed pattern can reuse a name from its parent.
         // Regex name lookup would then select the last group of that name.
         // Count each field wrapper and its inner groups once, at compile time.

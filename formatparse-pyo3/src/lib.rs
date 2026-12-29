@@ -484,6 +484,7 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extract_format, m)?)?;
     m.add_class::<ParseResult>()?;
     m.add_class::<FormatParser>()?;
+    m.add_class::<parser::MultiFormatParser>()?;
     m.add_class::<Format>()?;
     m.add_class::<FixedTzOffset>()?;
     py.run(
@@ -492,6 +493,8 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         None,
     )?;
     m.add("Match", m.getattr("Match")?)?;
+    m.add("_NamedParseResult", m.getattr("_NamedParseResult")?)?;
+    m.add("MultiFormatParser", m.getattr("MultiFormatParser")?)?;
     m.add_class::<Results>()?;
     m.add("FindallIter", m.getattr("FindallIter")?)?;
     Ok(())

@@ -1,7 +1,7 @@
 Native types reference
 ======================
 
-``ParseResult``, ``FormatParser``, ``FindallIter``, and ``Results`` are implemented in
+``ParseResult``, ``FormatParser``, ``MultiFormatParser``, ``FindallIter``, and ``Results`` are implemented in
 Rust (``_formatparse``). When the extension is built, :doc:`classes` and
 :doc:`types_and_iterators` autoclass pages include live members. This page documents
 the public surface for readers and for stubbed doc builds.
@@ -11,6 +11,9 @@ See also :repo:`_formatparse.pyi` for type-checker stubs.
 ParseResult
 -----------
 
+- **pattern_name** — The winning key for :func:`~formatparse.compile_many`,
+  or ``None`` for ordinary results. A captured field named ``pattern_name``
+  remains accessible through ``result["pattern_name"]``.
 - **named** — ``dict[str, Any]``: named field values (read-only mapping).
 - **fixed** — ``tuple[Any, ...]``: positional field values (read-only).
 - **span** — ``tuple[int, int]``: ``(start, end)`` character indices of the full match.

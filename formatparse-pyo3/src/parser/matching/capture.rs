@@ -117,9 +117,16 @@ impl super::CapturedMatchContext<'_> {
         };
         if let (Evaluation::Eager(state), Some(converter)) = (self.evaluation, converter) {
             if is_composed(converter)? {
-                let parser = converter.getattr("_parser")?;
+                let binding = converter.getattr("_binding")?;
+                let parser = binding.getattr("parser")?;
+                let bindings = binding.getattr("converters")?.extract::<Option<_>>()?;
                 let child = state
-                    .parse_composed(parser.cast::<FormatParser>()?, text, self)
+                    .parse_composed(
+                        parser.cast::<FormatParser>()?,
+                        bindings.as_ref(),
+                        text,
+                        self,
+                    )
                     .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?;
                 let Some(child) = child else {
                     // ComposedType.__call__ rejects a mismatched child.

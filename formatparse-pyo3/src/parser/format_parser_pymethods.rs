@@ -34,7 +34,7 @@ pub(crate) fn merge_call_extra_types(
     Ok(Some(merged))
 }
 
-fn validate_input(string: &str) -> PyResult<()> {
+pub(super) fn validate_input(string: &str) -> PyResult<()> {
     validate_input_length(string).map_err(PyValueError::new_err)?;
     if string.contains('\0') {
         return Err(PyValueError::new_err("Input string contains null byte"));
@@ -149,6 +149,18 @@ impl FormatParser {
             parser.parse_with_evaluation(string, case_sensitive, converters, evaluation)?;
         crate::result::normalize_optional_python_result_spans(result, string)
     }
+
+    pub(super) fn parse_validated(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        converters: Option<&Converters>,
+        evaluate_result: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let evaluation = Evaluation::new(evaluate_result, converters)?;
+        self.parse_compiled(string, case_sensitive, converters, &evaluation)
+            .map_err(|err| evaluation.annotate(err, string, Some(0)))
+    }
 }
 
 fn field_type_validation_tag(spec: &FieldSpec) -> String {
@@ -229,9 +241,7 @@ impl FormatParser {
     ) -> PyResult<Option<Py<PyAny>>> {
         validate_input(string)?;
         self.with_converters(extra_types, |converters| {
-            let evaluation = Evaluation::new(evaluate_result, converters)?;
-            self.parse_compiled(string, case_sensitive, converters, &evaluation)
-                .map_err(|err| evaluation.annotate(err, string, Some(0)))
+            self.parse_validated(string, case_sensitive, converters, evaluate_result)
         })
     }
 
@@ -333,6 +343,17 @@ impl FormatParser {
         list.into_py_any(py)
     }
 
+    /// Keep the converter bindings on the Python ComposedType, where the GC
+    /// can follow cycles. The caller's parser must retain its own bindings.
+    fn _for_composition(slf: PyRef<'_, Self>) -> PyResult<(Py<Self>, Option<Converters>)> {
+        if slf.stored_extra_types.is_none() {
+            return Ok((slf.into(), None));
+        }
+        let mut child = (*slf).clone();
+        let types = child.stored_extra_types.take();
+        Ok((Py::new(slf.py(), child)?, types))
+    }
+
     /// Raw regex body for this pattern (no ``^``/``$``, no ``(?s)`` prefix).
     ///
     /// Intended for **composition** (GitHub issue #7): embed this string as a custom
@@ -350,9 +371,12 @@ impl FormatParser {
             }
             Err(error) => return Err(error),
         };
+        // A manually embedded regex only needs the compiled layout. Retaining
+        // its bound converters here can hide a cycle from Python's collector.
+        let (layout, _) = Self::_for_composition(slf)?;
         Ok(custom
             .getattr("_RegexSubpattern")?
-            .call1((pattern, slf))?
+            .call1((pattern, layout))?
             .unbind())
     }
 

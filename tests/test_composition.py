@@ -1,5 +1,6 @@
 """Composition MVP: embed compiled parsers via extra_types (GitHub issue #7)."""
 
+import copy
 import pickle
 from datetime import timedelta
 
@@ -16,6 +17,18 @@ from formatparse import (
     search,
     with_pattern,
 )
+
+
+def test_composed_pickle_omits_local_converter_but_copy_keeps_it():
+    @with_pattern("[0-9]+")
+    def increment(text):
+        return int(text) + 1
+
+    converter = composed_type(compile("{n:d}", {"d": increment}))
+    restored = pickle.loads(pickle.dumps(converter))
+    assert restored("41")["n"] == 41
+    assert converter("41")["n"] == 42
+    assert copy.copy(converter)("41")["n"] == 42
 
 
 def test_composed_log_line_nested_parse_result():

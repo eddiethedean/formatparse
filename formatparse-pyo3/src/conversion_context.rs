@@ -11,6 +11,7 @@ use pyo3::exceptions::{PyException, PyMemoryError, PyRecursionError};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct ConversionState {
@@ -32,6 +33,7 @@ impl ConversionState {
     pub(crate) fn parse_composed(
         &self,
         parser: &Bound<'_, FormatParser>,
+        converters: Option<&HashMap<String, Py<PyAny>>>,
         text: &str,
         ctx: &CapturedMatchContext<'_>,
     ) -> PyResult<Option<Py<PyAny>>> {
@@ -40,12 +42,7 @@ impl ConversionState {
         }
         let child = parser.try_borrow()?;
         self.active.borrow_mut().push(parser.clone().unbind());
-        let result = child.parse_compiled(
-            text,
-            ctx.case_sensitive,
-            child.stored_extra_types.as_ref(),
-            ctx.evaluation,
-        );
+        let result = child.parse_compiled(text, ctx.case_sensitive, converters, ctx.evaluation);
         self.active.borrow_mut().pop();
         result
     }

@@ -7,6 +7,7 @@ Run without benchmarks: pytest tests/test_performance.py --benchmark-skip
 
 import copy
 import pickle
+from itertools import count
 
 import pytest
 
@@ -14,11 +15,103 @@ from formatparse import (
     BatchConversionError,
     BidirectionalPattern,
     compile,
+    compile_many,
     findall,
     parse,
     parse_batch,
     search,
+    with_pattern,
 )
+
+
+def _event_formats(size, prefix="EVT"):
+    return {f"event{i}": f"{prefix}{i:02d} {{value:d}}" for i in range(size)}
+
+
+def _compile_loop(patterns, extra_types=None):
+    return [(name, compile(pattern, extra_types)) for name, pattern in patterns.items()]
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1, 4, 16, 64])
+@pytest.mark.parametrize("builder", [compile_many, _compile_loop])
+def test_compile_many_construction(benchmark, size, builder):
+    # Give both builders fresh cache keys, outside the timed section.
+    prefix = "M" if builder is compile_many else "L"
+    prefixes = count()
+
+    def setup():
+        patterns = _event_formats(size, f"{prefix}-{size}-{next(prefixes)}-")
+        return (patterns,), {}
+
+    benchmark.pedantic(builder, setup=setup, rounds=10)
+
+
+def _benchmark_dispatch(benchmark, patterns, row, strategy, extra_types=None):
+    if strategy == "many":
+        parser = compile_many(patterns, extra_types)
+        result = benchmark(parser.parse, row)
+        return (result.pattern_name if result is not None else None), result
+
+    parsers = _compile_loop(patterns, extra_types)
+
+    def loop(text):
+        for key, parser in parsers:
+            match = parser.parse(text)
+            if match is not None:
+                return key, match
+        return None, None
+
+    return benchmark(loop, row)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1, 4, 16, 64])
+@pytest.mark.parametrize("workload", ["first", "last", "miss"])
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+def test_compile_many_parse(benchmark, size, workload, strategy):
+    patterns = _event_formats(size)
+    index = {"first": 0, "last": size - 1, "miss": 99}[workload]
+    row = f"EVT{index:02d} 42"
+    name, result = _benchmark_dispatch(benchmark, patterns, row, strategy)
+    if workload == "miss":
+        assert name is result is None
+    else:
+        assert name == f"event{index}"
+        assert result.named == {"value": 42}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+@pytest.mark.parametrize("converter_count", [1, 8])
+@pytest.mark.parametrize("workload", ["miss", "last"])
+def test_compile_many_converters(benchmark, strategy, converter_count, workload):
+    @with_pattern("[0-9]+")
+    def number(text):
+        return int(text)
+
+    types = {f"Num{i}": number for i in range(converter_count)}
+    patterns = {
+        f"event{i}": f"EVT{i:02d} {{value:Num{i % converter_count}}}" for i in range(64)
+    }
+    row = "EVT99 42" if workload == "miss" else "EVT63 42"
+    name, result = _benchmark_dispatch(benchmark, patterns, row, strategy, types)
+    if workload == "miss":
+        assert name is result is None
+    else:
+        assert name == "event63"
+        assert result["value"] == 42
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+def test_compile_many_long_first_hit(benchmark, strategy):
+    patterns = {"log": "LOG {msg}"}
+    patterns.update({f"end{i}": f"{{msg}} END{i}" for i in range(63)})
+    message = "x" * 100_000
+    name, result = _benchmark_dispatch(benchmark, patterns, "LOG " + message, strategy)
+    assert name == "log"
+    assert result["msg"] == message
 
 
 @pytest.mark.benchmark
