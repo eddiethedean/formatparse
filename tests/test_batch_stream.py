@@ -211,6 +211,7 @@ def test_stream_raises_after_successful_prefix(workers, failure):
 def test_stream_compiles_once_for_multiple_chunks():
     class Converter:
         reads = 0
+        regex_group_count = 0
 
         @property
         def pattern(self):
@@ -235,6 +236,72 @@ def test_invalid_arguments(stream):
     for value in (-1, 0):
         with pytest.raises(ValueError, match="workers"):
             fp.parse_batch("{}", [], stream=stream, workers=value)
-    for value in (True, 1.5, "2"):
-        with pytest.raises(TypeError, match="workers"):
-            fp.parse_batch("{}", [], stream=stream, workers=value)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("workers", [True, 1.5, "2"])
+def test_invalid_worker_type(stream, workers):
+    with pytest.raises(TypeError, match="workers"):
+        fp.parse_batch("{}", [], stream=stream, workers=workers)
+
+
+@pytest.mark.parametrize("collect_errors", [False, True])
+@pytest.mark.parametrize("origin", ["source", "converter"])
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        KeyboardInterrupt,
+        SystemExit,
+        GeneratorExit,
+        MemoryError,
+        RecursionError,
+        fp.OptionalFieldLimitError,
+    ],
+)
+def test_parallel_stream_propagates_interrupts_and_limits_immediately(
+    error_type, origin, collect_errors
+):
+    failure = error_type("abort")
+    calls = []
+
+    def rows():
+        yield "first"
+        if origin == "source":
+            raise failure
+        yield "second"
+
+    @fp.with_pattern(".+")
+    def convert(text):
+        calls.append(text)
+        if origin == "source":
+            raise ValueError("would mask the source error")
+        if text == "second":
+            raise failure
+        return text
+
+    stream = fp.parse_batch(
+        "{:Item}",
+        rows(),
+        {"Item": convert},
+        stream=True,
+        workers=2,
+        collect_errors=collect_errors,
+    )
+    with pytest.raises(error_type) as raised:
+        next(stream)
+    assert raised.value is failure
+    assert calls == ([] if origin == "source" else ["first", "second"])
+    assert list(stream) == []
+
+
+@pytest.mark.parametrize("collect_errors", [False, True])
+def test_dynamic_collection_keeps_eager_results(collect_errors: bool) -> None:
+    # The boolean isn't a Literal here. Type checkers must still allow .fixed
+    # after excluding mismatches and collected conversion errors.
+    rows = ["1", "miss"]
+    eager = fp.parse_batch("{:d}", rows, collect_errors=collect_errors)
+    streamed = fp.parse_batch("{:d}", rows, stream=True, collect_errors=collect_errors)
+    for batch in (eager, streamed):
+        for result in batch:
+            if result is not None and not isinstance(result, fp.BatchConversionError):
+                assert result.fixed == (1,)

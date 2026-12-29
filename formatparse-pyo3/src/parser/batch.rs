@@ -4,6 +4,7 @@ use super::format_parser::Converters;
 use super::format_parser_pymethods::validate_input;
 use super::matching::LayoutMatch;
 use super::FormatParser;
+use crate::error::is_recoverable;
 use crate::match_rs::Evaluation;
 use crate::pattern_cache::get_or_create_normalized_parser;
 use crate::pattern_normalize::prepare_compiled_pattern;
@@ -79,6 +80,8 @@ impl BatchParser {
                 Ok(s)
             }) {
                 Ok(row) => rows.push(row),
+                // Never run buffered callbacks after the source was interrupted.
+                Err(err) if !is_recoverable(py, &err) => return Err(err),
                 Err(err) => {
                     input_error = Some(err);
                     break;
@@ -87,17 +90,18 @@ impl BatchParser {
         }
         let evaluation = Evaluation::new(self.evaluate_result, extra_types.as_ref())?;
         let mut out = Vec::with_capacity(rows.len());
-        let failure = self
-            .append(
-                py,
-                &rows,
-                start,
-                extra_types.as_ref(),
-                &evaluation,
-                &mut out,
-            )
-            .err()
-            .or(input_error);
+        let failure = match self.append(
+            py,
+            &rows,
+            start,
+            extra_types.as_ref(),
+            &evaluation,
+            &mut out,
+        ) {
+            Ok(()) => input_error,
+            Err(err) if is_recoverable(py, &err) => Some(err),
+            Err(err) => return Err(err),
+        };
         Ok((
             evaluation.result_list(py, out)?,
             failure.map(|err| err.into_value(py)),

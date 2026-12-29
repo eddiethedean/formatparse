@@ -336,11 +336,12 @@ class ValidatedParser:
 
 _BatchResults = List[Optional[ParseResult]]
 _BatchMatches = List[Optional[Match]]
-_BatchOutcomes = List[Union[ParseResult, BatchConversionError, None]]
-_BatchList = Union[_BatchResults, _BatchMatches, _BatchOutcomes]
-_BatchStream = Generator[
-    Union[ParseResult, Match, BatchConversionError, None], None, None
-]
+_BatchOutcome = Union[ParseResult, BatchConversionError, None]
+_BatchOutcomes = List[_BatchOutcome]
+_EagerBatchList = Union[_BatchResults, _BatchOutcomes]
+_EagerBatchStream = Generator[_BatchOutcome, None, None]
+_BatchList = Union[_EagerBatchList, _BatchMatches]
+_BatchStream = Generator[Union[_BatchOutcome, Match], None, None]
 
 
 def _stream_batch(
@@ -421,6 +422,20 @@ def parse_batch(
     strings: Iterable[str],
     extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
+    evaluate_result: Literal[True] = True,
+    *,
+    collect_errors: bool = False,
+    stream: Literal[False] = False,
+    workers: int = 1,
+) -> _EagerBatchList: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
     collect_errors: bool = False,
@@ -468,7 +483,21 @@ def parse_batch(
     collect_errors: Literal[True],
     stream: Literal[True],
     workers: int = 1,
-) -> Generator[Union[ParseResult, BatchConversionError, None], None, None]: ...
+) -> _EagerBatchStream: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: Literal[True] = True,
+    *,
+    collect_errors: bool = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> _EagerBatchStream: ...
 
 
 @overload
@@ -514,9 +543,10 @@ def parse_batch(
 
     The default returns a list and validates all input before conversion.
     With ``stream=True``, iteration starts on the first ``next()``. Each record
-    yields a result or ``None`` for a mismatch. A failing record raises after
-    all earlier results have been yielded. Close the generator when stopping
-    early to release workers and discard any buffered results.
+    yields a result or ``None`` for a mismatch. Ordinary record errors raise
+    after earlier results have been yielded. Interrupts and resource limits
+    propagate immediately, even during read-ahead. Close the generator when
+    stopping early to release workers and discard any buffered results.
 
     By default, the first conversion exception stops the batch. With
     ``collect_errors=True``, a :class:`BatchConversionError` replaces the

@@ -97,6 +97,11 @@ With ``collect_errors=True``, conversion failures become outcomes and
 iteration continues. Their indexes count from zero across the entire input.
 Errors from the source, validation and pattern compilation still propagate.
 
+Interrupts such as ``KeyboardInterrupt`` and ``SystemExit``, along with
+``MemoryError``, ``RecursionError`` and :class:`formatparse.OptionalFieldLimitError`,
+stop iteration immediately. If one occurs during read-ahead or conversion,
+the stream discards any buffered results and releases its workers.
+
 .. autoclass:: formatparse.BatchConversionError
    :members:
    :inherited-members:

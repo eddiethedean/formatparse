@@ -239,7 +239,7 @@ impl OptionalFields {
                     Ok(value) => value,
                     Err(err)
                         if matches!(scalar, ConvertedScalar::Decimal(_))
-                            && crate::conversion_context::is_conversion_error(ctx.py, &err) =>
+                            && crate::error::is_recoverable(ctx.py, &err) =>
                     {
                         // A deferred match can still override F. Its chosen layout
                         // will be checked again when the caller evaluates it.

@@ -1,5 +1,16 @@
+use crate::parser::optional::OptionalFieldLimitError;
 use formatparse_core::error::FormatParseError;
+use pyo3::exceptions::{PyException, PyMemoryError, PyRecursionError};
 use pyo3::prelude::*;
+
+/// Interrupts and resource limits must propagate immediately, even while
+/// collecting conversion errors or reading ahead in a batch.
+pub(crate) fn is_recoverable(py: Python<'_>, err: &PyErr) -> bool {
+    err.is_instance_of::<PyException>(py)
+        && !err.is_instance_of::<PyMemoryError>(py)
+        && !err.is_instance_of::<PyRecursionError>(py)
+        && !err.is_instance_of::<OptionalFieldLimitError>(py)
+}
 
 /// Convert a formatparse-core error to a PyO3 error.
 ///
