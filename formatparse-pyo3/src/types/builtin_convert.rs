@@ -46,46 +46,32 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
         }
     }
 
-    let trimmed = trimmed_str.as_str();
-    let (is_negative, num_str) = if let Some(rest) = trimmed.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, trimmed)
-    };
     // Decimal fields accept padding between the sign and the digits.
-    let num_str = num_str.trim_start_matches([' ', '\t']);
-
-    let v = if num_str.starts_with("0x") || num_str.starts_with("0X") {
-        i64::from_str_radix(&num_str[2..], 16).map(|n| if is_negative { -n } else { n })
-    } else if num_str.starts_with("0o") || num_str.starts_with("0O") {
-        i64::from_str_radix(&num_str[2..], 8).map(|n| if is_negative { -n } else { n })
-    } else if num_str.starts_with("0b") || num_str.starts_with("0B") {
-        let result = if spec.original_type_char == Some('x') || spec.original_type_char == Some('X')
-        {
-            if num_str == "0B" || num_str == "0b" {
-                i64::from_str_radix("B", 16)
-            } else if num_str.len() > 2 {
-                i64::from_str_radix(&num_str[1..], 16)
-            } else {
-                i64::from_str_radix(&num_str[2..], 2)
-            }
-        } else {
-            i64::from_str_radix(&num_str[2..], 2)
-        };
-        result.map(|n| if is_negative { -n } else { n })
+    let sign_len = usize::from(trimmed_str.starts_with(['-', '+']));
+    let body = trimmed_str[sign_len..].trim_start_matches([' ', '\t']);
+    let (digits, radix) = if body.starts_with("0x") || body.starts_with("0X") {
+        (&body[2..], 16)
+    } else if body.starts_with("0o") || body.starts_with("0O") {
+        (&body[2..], 8)
+    } else if matches!(spec.original_type_char, Some('x' | 'X')) {
+        // In a hex field, the B in 0B is a digit.
+        (body, 16)
+    } else if body.starts_with("0b") || body.starts_with("0B") {
+        (&body[2..], 2)
     } else {
-        match spec.original_type_char {
-            Some('b') => i64::from_str_radix(num_str, 2),
-            Some('o') => i64::from_str_radix(num_str, 8),
-            Some('x') | Some('X') => i64::from_str_radix(num_str, 16),
-            _ => num_str.parse::<i64>(),
-        }
-        .map(|n| if is_negative { -n } else { n })
+        let radix = match spec.original_type_char {
+            Some('b') => 2,
+            Some('o') => 8,
+            _ => 10,
+        };
+        (body, radix)
     };
 
-    v.map_err(|_| format!("Could not convert '{}' to integer", value))
+    // Keep the sign when parsing. The magnitude of i64::MIN exceeds i64::MAX.
+    let digit_start = trimmed_str.len() - digits.len();
+    trimmed_str.replace_range(sign_len..digit_start, "");
+    i64::from_str_radix(&trimmed_str, radix)
+        .map_err(|_| format!("Could not convert '{}' to integer", value))
 }
 
 // The outer regex already enforced case sensitivity. Use the captured
