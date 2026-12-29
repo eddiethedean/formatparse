@@ -52,6 +52,8 @@ _FORMATPARSE_EXPORTS = (
     "findall_iter",
     "compile",
     "ParseResult",
+    "Match",
+    "_BatchParser",
     "FormatParser",
     "MultiFormatParser",
     "FindallIter",
@@ -72,6 +74,8 @@ except ImportError:
     for _name in _FORMATPARSE_EXPORTS:
         if _name in (
             "ParseResult",
+            "Match",
+            "_BatchParser",
             "FormatParser",
             "MultiFormatParser",
             "FindallIter",

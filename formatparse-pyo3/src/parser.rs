@@ -6,6 +6,7 @@
 //! - `matching`: Executes regex matches and extracts values
 //! - `format_parser`: Main FormatParser struct and Format class
 
+pub(crate) mod batch;
 pub mod optional;
 pub mod pattern;
 // regex module is in formatparse-core

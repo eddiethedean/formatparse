@@ -36,6 +36,67 @@ parse_batch
 
 .. autofunction:: formatparse.parse_batch
 
+Streaming and parallel batches
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Each string is a complete record. This example uses ``closing`` to release
+workers even if you break out of the loop early.
+
+.. code-block:: python
+
+   from contextlib import closing
+   from formatparse import parse_batch
+
+   with open("events.log", encoding="utf-8") as lines:
+       records = (line.rstrip("\r\n") for line in lines)
+       with closing(parse_batch("ID: {:d}", records, stream=True, workers=4)) as results:
+           for result in results:
+               if result is not None:
+                   print(result.fixed[0])
+
+By default the call snapshots and validates the entire input and returns
+a list. Use ``workers=4`` alone to keep that behavior with parallel matching.
+Use ``stream=True`` alone to read one record per request, which works well
+with a live source. The first ``next()`` resolves the pattern, snapshots
+the converters and starts reading the iterable.
+
+With both options enabled, the generator waits for up to 64 records or
+the end of the input before yielding. It finishes one chunk before reading
+the next. At most 64 rows are in flight, even when a worker is slow or
+the consumer pauses. Closing the generator discards buffered results
+and releases its worker pool. The caller owns the input iterator.
+
+Workers run the full-pattern regex with the GIL released. Shorter optional
+layouts and all conversions run sequentially on the calling thread, in
+input order. This includes Python callbacks, which may run ahead within
+the current chunk. With ``evaluate_result=False``, conversion waits until
+you call ``evaluate_result()`` on a match. See :doc:`../user_guides/performance`
+for the costs of starting workers.
+
+Errors in a batch
+~~~~~~~~~~~~~~~~~
+
+A stream yields earlier rows before raising an input, matching or conversion
+error at the failing row, then stops. For example, an invalid date in the
+second record still lets you read the first result.
+
+.. doctest::
+
+   >>> import formatparse as fp
+   >>> dates = fp.parse_batch("{day:ti}", ["2024-01-01", "2024-02-31"],
+   ...                        stream=True, workers=2)
+   >>> next(dates)["day"].day
+   1
+   >>> try:
+   ...     next(dates)
+   ... except ValueError as exc:
+   ...     print(exc.formatparse_context.field)
+   day
+
+With ``collect_errors=True``, conversion failures become outcomes and
+iteration continues. Their indexes count from zero across the entire input.
+Errors from the source, validation and pattern compilation still propagate.
+
 .. autoclass:: formatparse.BatchConversionError
    :members:
    :inherited-members:

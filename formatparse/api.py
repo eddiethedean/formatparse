@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import (
     Any,
+    Generator,
+    Iterable,
     Iterator,
     List,
     Literal,
@@ -12,14 +14,17 @@ from typing import (
     Sequence,
     TypeVar,
     Union,
+    cast,
     overload,
 )
 
 from ._native import (
     FormatParser,
+    Match,
     MultiFormatParser,
     ParseResult,
     Results,
+    _BatchParser,
     _compile,
     _findall,
     _findall_iter,
@@ -330,60 +335,188 @@ class ValidatedParser:
 
 
 _BatchResults = List[Optional[ParseResult]]
+_BatchMatches = List[Optional[Match]]
 _BatchOutcomes = List[Union[ParseResult, BatchConversionError, None]]
+_BatchList = Union[_BatchResults, _BatchMatches, _BatchOutcomes]
+_BatchStream = Generator[
+    Union[ParseResult, Match, BatchConversionError, None], None, None
+]
+
+
+def _stream_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes],
+    case_sensitive: bool,
+    evaluate_result: bool,
+    collect_errors: bool,
+    workers: int,
+) -> _BatchStream:
+    # Keep converters visible to Python's GC even when one owns the stream.
+    converters = None if extra_types is None else dict(extra_types)
+    batch = _BatchParser(
+        pattern, converters, case_sensitive, evaluate_result, collect_errors, workers
+    )
+    try:
+        source = iter(strings)
+        start = 0
+        while True:
+            results, error, done = batch.read_chunk(source, start, converters)
+            yield from results
+            if error is not None:
+                raise error
+            if done:
+                return
+            start += len(results)
+            del results
+    finally:
+        batch.close()
 
 
 @overload
 def parse_batch(
     pattern: str,
-    strings: Sequence[str],
+    strings: Iterable[str],
     extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
-    evaluate_result: bool = True,
+    evaluate_result: Literal[True] = True,
     *,
     collect_errors: Literal[False] = False,
+    stream: Literal[False] = False,
+    workers: int = 1,
 ) -> _BatchResults: ...
 
 
 @overload
 def parse_batch(
     pattern: str,
-    strings: Sequence[str],
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: Literal[False] = ...,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: Literal[False] = False,
+    workers: int = 1,
+) -> _BatchMatches: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
     extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
     collect_errors: Literal[True],
+    stream: Literal[False] = False,
+    workers: int = 1,
 ) -> _BatchOutcomes: ...
 
 
 @overload
 def parse_batch(
     pattern: str,
-    strings: Sequence[str],
-    extra_types: Optional[ExtraTypes] = None,
-    case_sensitive: bool = False,
-    evaluate_result: bool = True,
-    *,
-    collect_errors: bool,
-) -> Union[_BatchResults, _BatchOutcomes]: ...
-
-
-def parse_batch(
-    pattern: str,
-    strings: Sequence[str],
+    strings: Iterable[str],
     extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
     collect_errors: bool = False,
-) -> Union[_BatchResults, _BatchOutcomes]:
-    """Parse many strings with the same pattern (compile once, sequential apply).
+    stream: Literal[False] = False,
+    workers: int = 1,
+) -> _BatchList: ...
 
-    This is intended for workloads that apply one pattern to many strings: the
-    compiled regex is resolved once (same LRU cache as :func:`parse` /
-    :func:`compile`) and each string is parsed in order. Non-matches appear as
-    ``None`` at the corresponding index.
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: Literal[True] = True,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> Generator[Optional[ParseResult], None, None]: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: Literal[False] = ...,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> Generator[Optional[Match], None, None]: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: Literal[True],
+    stream: Literal[True],
+    workers: int = 1,
+) -> Generator[Union[ParseResult, BatchConversionError, None], None, None]: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: bool = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> _BatchStream: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: bool = False,
+    stream: bool,
+    workers: int = 1,
+) -> Union[_BatchList, _BatchStream]: ...
+
+
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: bool = False,
+    stream: bool = False,
+    workers: int = 1,
+) -> Union[_BatchList, _BatchStream]:
+    """Parse complete records in input order with one compiled pattern.
+
+    The default returns a list and validates all input before conversion.
+    With ``stream=True``, iteration starts on the first ``next()``. Each record
+    yields a result or ``None`` for a mismatch. A failing record raises after
+    all earlier results have been yielded. Close the generator when stopping
+    early to release workers and discard any buffered results.
 
     By default, the first conversion exception stops the batch. With
     ``collect_errors=True``, a :class:`BatchConversionError` replaces the
@@ -392,14 +525,20 @@ def parse_batch(
     compilation errors and resource limits still abort the batch.
 
     :param pattern: Format specification pattern
-    :param strings: Sequence of strings to parse (e.g. list or tuple)
+    :param strings: Iterable of strings, one complete record per string
     :param extra_types: Same as :func:`parse`
     :param case_sensitive: Same as :func:`parse`
     :param evaluate_result: Same as :func:`parse`
-    :param collect_errors: Return conversion failures in the result list.
+    :param collect_errors: Return conversion failures alongside results.
         Requires ``evaluate_result=True``.
-    :returns: One result, mismatch or collected error per input, in order.
-    :raises ValueError: If collecting errors with deferred evaluation.
+    :param stream: Return a generator instead of a list.
+    :param workers: Positive integer limiting native matching threads. The
+        default (1) reads one record at a time when streaming. Larger values
+        process up to 64 records at once with at most 64 workers. Converters
+        always run sequentially on the calling thread.
+    :returns: A list or generator of results, deferred matches (when
+        ``evaluate_result=False``), mismatches or collected errors.
+    :raises ValueError: For nonpositive workers or collecting errors with deferred evaluation.
     :raises PatternParseMismatch: For malformed patterns such as a missing
         closing brace when collecting errors. The default mode returns a
         list of ``None`` for these patterns, like :func:`parse`.
@@ -412,19 +551,35 @@ def parse_batch(
         >>> out[2] is None
         True
     """
-    # The binding snapshots the rows before it calls any converters. Only
-    # exact built-ins can skip list(): subclasses may override iteration.
-    if type(strings) is not list and type(strings) is not tuple:
-        if isinstance(strings, (str, bytes)):
-            raise TypeError("expected a sequence of strings, not a single str")
-        strings = list(strings)
+    builtin_rows = type(strings) is list or type(strings) is tuple
+    if not builtin_rows and isinstance(strings, (str, bytes)):
+        raise TypeError("expected a sequence of strings, not a single str")
+    if not isinstance(workers, int) or isinstance(workers, bool):
+        raise TypeError("workers must be an integer")
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    if stream:
+        if collect_errors and not evaluate_result:
+            raise ValueError("collect_errors requires evaluate_result=True")
+        return _stream_batch(
+            pattern,
+            strings,
+            extra_types,
+            case_sensitive,
+            evaluate_result,
+            collect_errors,
+            workers,
+        )
+    # Only exact built-ins can skip list(): subclasses may override iteration.
+    rows = cast("Sequence[str]", strings) if builtin_rows else list(strings)
     return _parse_batch(
         pattern,
-        strings,
+        rows,
         extra_types,
         case_sensitive,
         evaluate_result,
         collect_errors=collect_errors,
+        workers=workers,
     )
 
 

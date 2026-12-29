@@ -4,7 +4,7 @@
 
 use pyo3::exceptions::PyNotImplementedError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
@@ -85,84 +85,6 @@ fn parse(
             Err(e)
         }),
     }
-}
-
-/// Parse many strings with the same pattern, compiling the pattern once.
-///
-/// Each input string uses the same semantics as `parse` (including
-/// `extra_types`, `case_sensitive`, and `evaluate_result`). Non-matches
-/// become Python `None` at that index in the returned list.
-#[pyfunction]
-#[pyo3(signature = (pattern, strings, extra_types=None, case_sensitive=false, evaluate_result=true, *, collect_errors=false))]
-fn parse_batch(
-    pattern: &str,
-    strings: Vec<String>,
-    extra_types: Option<HashMap<String, Py<PyAny>>>,
-    case_sensitive: bool,
-    evaluate_result: bool,
-    collect_errors: bool,
-) -> PyResult<Py<PyAny>> {
-    if collect_errors && !evaluate_result {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "collect_errors requires evaluate_result=True",
-        ));
-    }
-    for s in &strings {
-        formatparse_core::validate_input_length(s)
-            .map_err(pyo3::exceptions::PyValueError::new_err)?;
-        if s.contains('\0') {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "Input string contains null byte",
-            ));
-        }
-    }
-
-    let extra_types_cloned = Python::attach(|py| -> Option<HashMap<String, Py<PyAny>>> {
-        extra_types.as_ref().map(|et| {
-            et.iter()
-                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                .collect()
-        })
-    });
-
-    let parser = match get_or_create_parser(pattern, extra_types_cloned) {
-        Ok(p) => p,
-        Err(e) => {
-            return Python::attach(|py| -> PyResult<Py<PyAny>> {
-                if e.is_instance_of::<PyNotImplementedError>(py) {
-                    return Err(e);
-                }
-                if !collect_errors && e.is_instance_of::<crate::error::PatternParseMismatch>(py) {
-                    let none_obj = py.None().into_py_any(py)?;
-                    let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
-                    for _ in 0..strings.len() {
-                        out.push(none_obj.clone_ref(py));
-                    }
-                    let items: Vec<_> = out.iter().map(|o| o.bind(py)).collect();
-                    return PyList::new(py, items)?.into_py_any(py);
-                }
-                Err(e)
-            });
-        }
-    };
-
-    Python::attach(|py| -> PyResult<Py<PyAny>> {
-        let mut out: Vec<Py<PyAny>> = Vec::with_capacity(strings.len());
-        let evaluation = match_rs::Evaluation::new(evaluate_result, extra_types.as_ref())?;
-        for (index, s) in strings.iter().enumerate() {
-            match parser.parse_with_evaluation(s, case_sensitive, extra_types.as_ref(), &evaluation)
-            {
-                Ok(Some(obj)) => {
-                    crate::result::normalize_python_result_spans(obj.bind(py), s)?;
-                    out.push(obj);
-                }
-                Ok(None) => out.push(py.None()),
-                Err(err) if collect_errors => out.push(evaluation.batch_error(py, index, s, err)?),
-                Err(err) => return Err(evaluation.annotate(err, s, Some(0))),
-            }
-        }
-        evaluation.result_list(py, out)
-    })
 }
 
 /// Search for a pattern in a string
@@ -476,7 +398,8 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<crate::error::PatternParseMismatch>(),
     )?;
     m.add_function(wrap_pyfunction!(parse, m)?)?;
-    m.add_function(wrap_pyfunction!(parse_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(parser::batch::parse_batch, m)?)?;
+    m.add_class::<parser::batch::BatchParser>()?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     m.add_function(wrap_pyfunction!(findall, m)?)?;
     m.add_function(wrap_pyfunction!(findall_iter, m)?)?;

@@ -41,3 +41,54 @@ all-miss benchmark for 1, 8, 64 and 1,024 rows:
 .. code-block:: console
 
    $ python -m pytest tests/test_performance.py -k parse_batch_all_misses --benchmark-only
+
+Measuring streaming and worker overhead
+---------------------------------------
+
+Use a release build and run the following command from the repository root
+on macOS or Linux:
+
+.. code-block:: console
+
+   $ python -m scripts.benchmark_parse_batch
+
+The script consumes a generator with 75% matches. It times the entire batch
+including worker startup and result consumption, with a warm pattern cache.
+Each configuration runs in a fresh process. Peak resident memory (RSS)
+includes the interpreter, native allocations, worker threads and results.
+
+In one run on macOS arm64 with CPython 3.13, four workers increased throughput
+for long messages but slowed short batches. Streaming kept peak memory low
+when the consumer discarded each result. Each entry below shows median rows
+per second and peak RSS in MiB. Message lengths are in ASCII characters.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Rows
+     - Length
+     - List, 1 worker
+     - List, 4 workers
+     - Stream, 1 worker
+     - Stream, 4 workers
+   * - 8
+     - 32
+     - 1,289k / 26.3
+     - 135k / 26.8
+     - 1,085k / 26.1
+     - 146k / 26.8
+   * - 100,000
+     - 32
+     - 1,243k / 97.9
+     - 999k / 99.3
+     - 1,077k / 26.3
+     - 940k / 26.7
+   * - 10,000
+     - 8,192
+     - 26.5k / 267.1
+     - 77.6k / 268.3
+     - 27.3k / 26.4
+     - 91.2k / 28.1
+
+Only the initial regex match runs in parallel. For workloads dominated by
+conversion or by waiting for records, start with the default single worker.
