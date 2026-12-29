@@ -306,3 +306,13 @@ def test_to_list_clear_does_not_affect_partial_iteration():
     returned.clear()
     assert [result.fixed[0] for result in iterator] == [2]
     assert [result.fixed[0] for result in results] == [1, 2]
+
+
+def test_reentrant_iteration_during_slice_raises_runtime_error():
+    results = findall("{:d}", "1 2")
+    iterator = iter(results)
+    class Index:
+        def __index__(self):
+            return next(iterator).fixed[0]
+    with pytest.raises(RuntimeError, match="Already borrowed"):
+        _ = results[:Index()]

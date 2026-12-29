@@ -154,7 +154,7 @@ impl ResultsIterator {
         if self.cached_list.is_none() {
             let results = self.results.bind(py);
             // Convert all items in a single batch (one GIL block)
-            let list = results.borrow_mut().convert_all(py)?;
+            let list = results.try_borrow_mut()?.convert_all(py)?;
             self.cached_list = Some(list);
         }
 
