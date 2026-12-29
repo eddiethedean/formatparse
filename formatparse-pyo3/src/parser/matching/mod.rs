@@ -7,6 +7,7 @@ use std::sync::Arc;
 /// Pattern, field layout, and Python conversion context for [`match_with_captures`].
 pub struct CapturedMatchContext<'a> {
     pub pattern: &'a str,
+    pub case_sensitive: bool,
     pub fields: &'a Arc<CompiledFields>,
     pub py: Python<'a>,
     pub custom_converters: &'a HashMap<String, Py<PyAny>>,

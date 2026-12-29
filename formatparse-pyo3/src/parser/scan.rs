@@ -756,6 +756,7 @@ mod tests {
                 let parser = FormatParser::new(pattern).unwrap();
                 let ctx = CapturedMatchContext {
                     pattern,
+                    case_sensitive: false,
                     fields: &parser.fields,
                     py,
                     custom_converters: &HashMap::new(),

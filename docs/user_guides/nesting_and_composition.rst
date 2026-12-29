@@ -14,6 +14,8 @@ When the substring after ``:`` in a field is a **balanced** nested brace pattern
 example ``{outer:{inner:d}}``), the inner pattern is compiled and matched as part of the
 outer capture, then parsed again. Nested groups appear as :class:`~formatparse.ParseResult`
 objects under ``ParseResult.named``. Maximum nesting depth when compiling is **10**.
+Nested patterns inherit the outer call's ``case_sensitive`` setting at every
+depth, including when you defer evaluation.
 
 .. code-block:: python
 
@@ -103,7 +105,8 @@ Composition with ``composed_type``
 
 Use :func:`~formatparse.composed_type` to wrap a compiled :class:`~formatparse.FormatParser`
 and pass it in ``extra_types`` so one field is parsed by the child parser and returns a
-nested :class:`~formatparse.ParseResult`.
+nested :class:`~formatparse.ParseResult`. The child parser inherits the parent's
+``case_sensitive`` setting and uses its own converters.
 
 .. code-block:: python
 

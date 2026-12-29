@@ -27,6 +27,21 @@ def test_nested_findall() -> None:
     assert matches[1].named["a"].named["b"] == 34
 
 
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_case_sensitivity_at_multiple_depths(evaluate: bool) -> None:
+    pattern = "{outer:{inner:{a:d}KG{b:d}}}"
+    text = "1kg2 3KG4"
+    for case_sensitive, expected in [(False, [1, 3]), (True, [3])]:
+        options = {"case_sensitive": case_sensitive, "evaluate_result": evaluate}
+        first = formatparse.search(pattern, text, **options)
+        matches = formatparse.findall(pattern, text, **options)
+        if not evaluate:
+            first = first.evaluate_result()
+            matches = [match.evaluate_result() for match in matches]
+        assert first["outer"]["inner"]["a"] == expected[0]
+        assert [r["outer"]["inner"]["a"] for r in matches] == expected
+
+
 def test_nested_max_depth_compile_error() -> None:
     # `MAX_NESTED_FORMAT_DEPTH` is 10: nested `parse_pattern` runs at depth 10 for `{leaf:d}`
     # only when there are ten wrappers (depths 0..9 inclusive, then leaf). An eleventh

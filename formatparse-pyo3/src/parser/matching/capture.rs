@@ -98,7 +98,7 @@ impl super::CapturedMatchContext<'_> {
         };
         if let Some(parser) = &self.fields.nested_parsers[i] {
             let Some(child) = parser
-                .parse_nested_capture(py, text, converters, self.evaluation)
+                .parse_nested_capture(text, self)
                 .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?
             else {
                 return Ok(None);
@@ -119,7 +119,7 @@ impl super::CapturedMatchContext<'_> {
             if is_composed(converter)? {
                 let parser = converter.getattr("_parser")?;
                 let child = state
-                    .parse_composed(parser.cast::<FormatParser>()?, text, self.evaluation)
+                    .parse_composed(parser.cast::<FormatParser>()?, text, self)
                     .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?;
                 let Some(child) = child else {
                     // ComposedType.__call__ rejects a mismatched child.

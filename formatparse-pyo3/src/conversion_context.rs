@@ -33,15 +33,19 @@ impl ConversionState {
         &self,
         parser: &Bound<'_, FormatParser>,
         text: &str,
-        evaluation: &Evaluation,
+        ctx: &CapturedMatchContext<'_>,
     ) -> PyResult<Option<Py<PyAny>>> {
         if self.active.borrow().iter().any(|p| parser.is(p)) {
             return Err(PyRecursionError::new_err("recursive composed parser"));
         }
         let child = parser.try_borrow()?;
         self.active.borrow_mut().push(parser.clone().unbind());
-        let result =
-            child.parse_compiled(text, false, child.stored_extra_types.as_ref(), evaluation);
+        let result = child.parse_compiled(
+            text,
+            ctx.case_sensitive,
+            child.stored_extra_types.as_ref(),
+            ctx.evaluation,
+        );
         self.active.borrow_mut().pop();
         result
     }

@@ -42,6 +42,7 @@ pub fn match_layout(
     let fields = ctx.fields;
     let selected = CapturedMatchContext {
         pattern: &ctx.original.pattern,
+        case_sensitive: ctx.case_sensitive,
         fields,
         py: ctx.py,
         custom_converters: ctx.custom_converters,
@@ -167,6 +168,7 @@ fn materialize<'a>(
     if let Some(captures) = saved {
         let raw = Match::new(MatchInit {
             pattern: ctx.pattern.to_owned(),
+            case_sensitive: ctx.case_sensitive,
             fields: fields.clone(),
             captures,
             span,
