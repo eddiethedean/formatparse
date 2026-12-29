@@ -53,6 +53,7 @@ _FORMATPARSE_EXPORTS = (
     "compile",
     "ParseResult",
     "FormatParser",
+    "MultiFormatParser",
     "FindallIter",
     "FixedTzOffset",
     "OptionalFieldLimitError",
@@ -72,6 +73,7 @@ except ImportError:
         if _name in (
             "ParseResult",
             "FormatParser",
+            "MultiFormatParser",
             "FindallIter",
             "FixedTzOffset",
             "OptionalFieldLimitError",

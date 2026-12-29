@@ -484,6 +484,7 @@ fn _formatparse(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extract_format, m)?)?;
     m.add_class::<ParseResult>()?;
     m.add_class::<FormatParser>()?;
+    m.add_class::<parser::MultiFormatParser>()?;
     m.add_class::<Format>()?;
     m.add_class::<FixedTzOffset>()?;
     py.run(

@@ -51,6 +51,8 @@ fn positional_index(key: &Bound<'_, PyAny>) -> PyResult<Option<isize>> {
 
 #[pyclass(from_py_object)]
 pub struct ParseResult {
+    #[pyo3(get)]
+    pub(crate) pattern_name: Option<Py<PyString>>,
     fixed: Vec<Py<PyAny>>,
     #[pyo3(get)]
     pub named: HashMap<String, Py<PyAny>>,
@@ -62,6 +64,7 @@ pub struct ParseResult {
 impl Clone for ParseResult {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
+            pattern_name: self.pattern_name.as_ref().map(|name| name.clone_ref(py)),
             fixed: self.fixed.iter().map(|obj| obj.clone_ref(py)).collect(),
             named: self
                 .named
@@ -134,6 +137,7 @@ impl ParseResult {
         span: (usize, usize),
     ) -> Self {
         Self {
+            pattern_name: None,
             fixed,
             named,
             span,
@@ -149,6 +153,7 @@ impl ParseResult {
         field_spans: FieldSpans,
     ) -> Self {
         Self {
+            pattern_name: None,
             fixed,
             named,
             span,

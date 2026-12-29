@@ -34,7 +34,7 @@ pub(crate) fn merge_call_extra_types(
     Ok(Some(merged))
 }
 
-fn validate_input(string: &str) -> PyResult<()> {
+pub(super) fn validate_input(string: &str) -> PyResult<()> {
     validate_input_length(string).map_err(PyValueError::new_err)?;
     if string.contains('\0') {
         return Err(PyValueError::new_err("Input string contains null byte"));
@@ -149,6 +149,20 @@ impl FormatParser {
             parser.parse_with_evaluation(string, case_sensitive, converters, evaluation)?;
         crate::result::normalize_optional_python_result_spans(result, string)
     }
+
+    pub(super) fn parse_validated(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        extra_types: Option<Converters>,
+        evaluate_result: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        self.with_converters(extra_types, |converters| {
+            let evaluation = Evaluation::new(evaluate_result, converters)?;
+            self.parse_compiled(string, case_sensitive, converters, &evaluation)
+                .map_err(|err| evaluation.annotate(err, string, Some(0)))
+        })
+    }
 }
 
 fn field_type_validation_tag(spec: &FieldSpec) -> String {
@@ -228,11 +242,7 @@ impl FormatParser {
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         validate_input(string)?;
-        self.with_converters(extra_types, |converters| {
-            let evaluation = Evaluation::new(evaluate_result, converters)?;
-            self.parse_compiled(string, case_sensitive, converters, &evaluation)
-                .map_err(|err| evaluation.annotate(err, string, Some(0)))
-        })
+        self.parse_validated(string, case_sensitive, extra_types, evaluate_result)
     }
 
     /// Return whether the entire string matches without evaluating field values.

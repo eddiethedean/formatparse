@@ -7,6 +7,7 @@ Run without benchmarks: pytest tests/test_performance.py --benchmark-skip
 
 import copy
 import pickle
+from itertools import count
 
 import pytest
 
@@ -14,11 +15,65 @@ from formatparse import (
     BatchConversionError,
     BidirectionalPattern,
     compile,
+    compile_many,
     findall,
     parse,
     parse_batch,
     search,
 )
+
+
+def _event_formats(size, prefix="EVT"):
+    return {f"event{i}": f"{prefix}{i:02d} {{value:d}}" for i in range(size)}
+
+
+def _compile_loop(patterns):
+    return [(name, compile(pattern)) for name, pattern in patterns.items()]
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1, 4, 16, 64])
+@pytest.mark.parametrize("builder", [compile_many, _compile_loop])
+def test_compile_many_construction(benchmark, size, builder):
+    # Give both builders fresh cache keys, outside the timed section.
+    prefix = "M" if builder is compile_many else "L"
+    prefixes = count()
+
+    def setup():
+        patterns = _event_formats(size, f"{prefix}-{size}-{next(prefixes)}-")
+        return (patterns,), {}
+
+    benchmark.pedantic(builder, setup=setup, rounds=10)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1, 4, 16, 64])
+@pytest.mark.parametrize("workload", ["first", "last", "miss"])
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+def test_compile_many_parse(benchmark, size, workload, strategy):
+    patterns = _event_formats(size)
+    index = {"first": 0, "last": size - 1, "miss": 99}[workload]
+    row = f"EVT{index:02d} 42"
+    if strategy == "many":
+        parser = compile_many(patterns)
+        result = benchmark(parser.parse, row)
+        name = result.pattern_name if result is not None else None
+    else:
+        parsers = _compile_loop(patterns)
+
+        def loop(text):
+            for key, parser in parsers:
+                match = parser.parse(text)
+                if match is not None:
+                    return key, match
+            return None, None
+
+        name, result = benchmark(loop, row)
+    if workload == "miss":
+        assert name is result is None
+    else:
+        assert name == f"event{index}"
+        assert result.named == {"value": 42}
 
 
 @pytest.mark.benchmark

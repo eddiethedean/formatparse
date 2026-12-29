@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterator, List, Literal, Optional, Sequence, Union, overload
+from typing import (
+    Any,
+    Iterator,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Union,
+    overload,
+)
 
 from ._native import (
     FormatParser,
+    MultiFormatParser,
     ParseResult,
     Results,
     _compile,
@@ -83,6 +94,36 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
         if "Repeated name" in str(e) and "mismatched types" in str(e):
             raise RepeatedNameError(str(e)) from e
         raise
+
+
+def compile_many(
+    patterns: Mapping[str, str], extra_types: Optional[ExtraTypes] = None
+) -> MultiFormatParser:
+    """Compile named formats for repeated whole-string parsing.
+
+    The mapping's iteration order sets priority. Call ``parse(string,
+    case_sensitive=False)`` on the returned parser to get the first successful
+    :class:`ParseResult`. Its ``pattern_name`` is the matching key. A mismatch
+    tries the next format, while a conversion error propagates immediately.
+    If no format matches, including when the mapping is empty, return ``None``.
+
+    :param patterns: Names mapped to format strings, in priority order.
+    :param extra_types: Custom converters shared by all formats, as in :func:`compile`.
+    :raises ValueError: If a format fails to compile. The message names the
+        failing entry and the original exception is available as ``__cause__``.
+    """
+    if not isinstance(patterns, Mapping):
+        raise TypeError("patterns must be a mapping of names to format strings")
+    entries = []
+    for name, pattern in patterns.items():
+        if not isinstance(name, str):
+            raise TypeError(f"Pattern name must be a string, got {name!r}")
+        try:
+            parser = compile(pattern, extra_types)
+        except Exception as exc:
+            raise ValueError(f"Cannot compile pattern {name!r}: {exc}") from exc
+        entries.append((name, parser))
+    return MultiFormatParser(entries)
 
 
 def parse(

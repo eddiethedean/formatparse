@@ -1,0 +1,147 @@
+"""Order and result parity with a loop over compiled formats (#250)."""
+
+from collections import UserDict
+
+import pytest
+
+import formatparse as fp
+
+
+@pytest.mark.parametrize("case_sensitive", [False, True])
+@pytest.mark.parametrize(
+    "patterns, rows",
+    [
+        (
+            {
+                "z": "User {name:w}",
+                "a": "ERROR {code:d}: {message}",
+                "end": "🚀 {} {:d}",
+            },
+            ["User Zoë", "user Zoë", "ERROR 404: Not found\n雪", "🚀 猫 24", "miss"],
+        ),
+        (
+            {"same": "{x:d}/{x:d}", "pair": "{:d}/{:d}", "other": "{text}"},
+            ["01/1", "1/2", "abc", ""],
+        ),
+        ({"any": "{text}", "specific": "id={id:d}"}, ["id=7", "", "text"]),
+        ({"one": "X", "two": "X"}, ["X", "x", "XY"]),
+        ({"upper": "Äpfel", "lower": "äpfel"}, ["äpfel", "ÄPFEL"]),
+        ({"literal": "X", "defaults": "{}{}"}, ["", "X", "ab"]),
+        (
+            {"first": "head", "optional": "{id:d}/{note?}", "last": "{text}"},
+            ["head", "7", "7/猫", "other"],
+        ),
+        (
+            {"first": "1px", "look": "{n:d(?=px)}", "last": "{:d}px", "other": "ok"},
+            ["1px", "2px", "3PX", "ok", "miss"],
+        ),
+        (
+            {"first": "1", "look": "{n:d(?!px)}", "last": "{:d}px", "any": "{}"},
+            ["1", "2", "2px", "miss"],
+        ),
+    ],
+)
+def test_ordered_loop(patterns, rows, case_sensitive):
+    parsers = [(key, fp.compile(pattern)) for key, pattern in patterns.items()]
+    many = fp.compile_many(UserDict(patterns))
+    for row in rows:
+        actual = many.parse(row, case_sensitive=case_sensitive)
+        for key, parser in parsers:
+            expected = parser.parse(row, case_sensitive=case_sensitive)
+            if expected is not None:
+                assert isinstance(actual, fp.ParseResult)
+                assert actual.pattern_name == key
+                assert expected.pattern_name is None
+                assert actual.named == expected.named
+                assert actual.fixed == expected.fixed
+                assert actual.span == expected.span
+                assert actual.spans == expected.spans
+                assert actual.path_spans == expected.path_spans
+                assert actual.spans_for("x") == expected.spans_for("x")
+                break
+        else:
+            assert actual is None
+
+
+def test_empty_mapping_and_snapshot():
+    assert fp.compile_many({}).parse("anything") is None
+    patterns = {"": "🚀 {pattern_name} {:d}"}
+    parser = fp.compile_many(patterns)
+    patterns.clear()
+    result = parser.parse("🚀 猫 42")
+    assert result.pattern_name == ""
+    assert result["pattern_name"] == "猫"
+    assert result[0] == 42
+    assert result.spans == {"pattern_name": (2, 3), 0: (4, 6)}
+
+
+def test_nested_case_and_path_spans():
+    parser = fp.compile_many({"weight": "雪{item:{n:d}KG {kind:w}}", "other": "{}"})
+    result = parser.parse("雪42kg ice")
+    assert result.pattern_name == "weight"
+    assert result["item"]["n"] == 42
+    assert result.path_spans[("item", "n")] == (1, 3)
+    assert parser.parse("雪42kg ice", case_sensitive=True).pattern_name == "other"
+
+
+def test_converter_order_and_errors():
+    calls = []
+    failure = LookupError("bad code")
+
+    @fp.with_pattern(r"\w+")
+    def convert(value):
+        calls.append(value)
+        if value == "bad":
+            raise failure
+        return value.upper()
+
+    parser = fp.compile_many(
+        {
+            "first": "雪 ok",
+            "convert": "雪 {v:Code}",
+            "again": "雪 {:Code}",
+            "any": "{}",
+        },
+        extra_types={"Code": convert},
+    )
+    assert parser.parse("雪 ok").pattern_name == "first"
+    assert not calls
+    assert parser.parse("雪 valid").named == {"v": "VALID"}
+    with pytest.raises(LookupError) as caught:
+        parser.parse("雪 bad")
+    assert caught.value is failure
+    assert failure.formatparse_context == fp.ConversionContext(("v",), "Code", (2, 5))
+    assert calls == ["valid", "bad"]
+
+
+def test_live_converter_metadata():
+    @fp.with_pattern("x")
+    def token(value):
+        return value
+
+    parser = fp.compile_many({"token": "{v:Token}", "other": "{}"}, {"Token": token})
+    token.pattern = "y"
+    assert parser.parse("y").pattern_name == "token"
+    assert parser.parse("x").pattern_name == "other"
+
+
+def test_builtin_error_precedes_catch_all():
+    parser = fp.compile_many({"date": "{day:ti}", "other": "{}"})
+    with pytest.raises(ValueError) as caught:
+        parser.parse("2024-02-31")
+    assert caught.value.formatparse_context.path == ("day",)
+
+
+def test_compilation_names_bad_entry_and_preserves_cause():
+    with pytest.raises(ValueError, match="'broken'") as caught:
+        fp.compile_many({"ok": "{}", "broken": "{v:d} {v:f}", "later": "{bad"})
+    assert isinstance(caught.value.__cause__, fp.RepeatedNameError)
+
+
+def test_invalid_arguments():
+    with pytest.raises(TypeError, match="mapping"):
+        fp.compile_many(["{}"])
+    with pytest.raises(TypeError, match="name"):
+        fp.compile_many({1: "{}"})
+    with pytest.raises(ValueError, match="null byte"):
+        fp.compile_many({"a": "a", "b": "b"}).parse("\0")

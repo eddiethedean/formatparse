@@ -15,10 +15,12 @@ pub mod format_parser;
 pub mod format_parser_pymethods;
 mod match_only;
 pub mod matching;
+mod multi;
 pub mod raw_match;
 pub(crate) mod scan;
 
 pub use findall_iter::FindallIter;
 pub use format_parser::FormatParser;
 pub use format_parser_pymethods::Format;
+pub use multi::MultiFormatParser;
 pub use pattern::parse_field_path;

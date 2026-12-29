@@ -70,6 +70,44 @@ compile
 
 .. autofunction:: formatparse.compile
 
+compile_many
+------------
+
+.. autofunction:: formatparse.compile_many
+
+Put specific formats before a catch-all. For example, this log parser keeps
+the error code as an integer and treats unrecognized lines as text.
+
+.. doctest::
+
+   >>> import formatparse as fp
+   >>> events = fp.compile_many({
+   ...     "login": "User {user} logged in from {ip}",
+   ...     "error": "ERROR {code:d}: {message}",
+   ...     "other": "{text}",
+   ... })
+   >>> event = events.parse("ERROR 404: Not found")
+   >>> event.pattern_name, event["code"], event["message"]
+   ('error', 404, 'Not found')
+   >>> events.parse("error 404: Not found", case_sensitive=True).pattern_name
+   'other'
+   >>> pairs = fp.compile_many({"equal": "{x:d}/{x:d}", "pair": "{:d}/{:d}"})
+   >>> pairs.parse("1/2").pattern_name
+   'pair'
+   >>> pairs.parse("unknown") is None
+   True
+
+Reuse the compiled parser across records. Building the regex sets takes
+extra time up front and can save work when late matches or misses are common.
+Rust's ``RegexSet`` selects candidates in one pass. Each candidate still has
+to satisfy the usual field checks, such as equality for repeated names.
+Unsupported regexes such as negative lookaheads, optional layouts and
+locale-dependent formats keep their place in the order and run directly.
+With custom converters the parser checks each format directly so changes
+to converter patterns take effect.
+
+For many records sharing one format, see :func:`formatparse.parse_batch`.
+
 with_pattern
 ------------
 

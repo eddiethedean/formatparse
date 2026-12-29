@@ -47,6 +47,19 @@ print(result.named["name"], result.named["age"])  # Alice 30
 
 More examples: [Getting Started](https://formatparse.readthedocs.io/en/latest/user_guides/getting_started.html).
 
+### Parse a log with several record formats
+
+[`compile_many`](https://formatparse.readthedocs.io/en/latest/api/core_functions.html#formatparse.compile_many) tries formats in mapping order. Put a catch-all last, or omit it to get `None` for unrecognized lines.
+
+```python
+from formatparse import compile_many
+
+events = compile_many({"error": "ERROR {code:d}: {message}", "other": "{text}"})
+event = events.parse("ERROR 404: Not found")
+assert event.pattern_name == "error"
+assert event.named == {"code": 404, "message": "Not found"}
+```
+
 ### Malformed patterns: `parse` vs `compile`
 
 For some invalid patterns (for example a missing `}` after a field), [`parse`](https://formatparse.readthedocs.io/en/latest/api/core_functions.html#formatparse.parse) returns `None` while [`compile`](https://formatparse.readthedocs.io/en/latest/api/core_functions.html#formatparse.compile) raises [`PatternParseMismatch`](https://formatparse.readthedocs.io/en/latest/api/exceptions.html#formatparse.PatternParseMismatch). See the [migration guide](https://formatparse.readthedocs.io/en/latest/user_guides/migration_from_parse.html).
