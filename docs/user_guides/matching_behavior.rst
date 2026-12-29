@@ -66,11 +66,20 @@ As in ``parse``, field order matters when paths overlap. A field such as
 ``a[b]`` can replace a scalar ``a`` with a dictionary. A later scalar
 cannot replace that dictionary.
 
-Repeated bracketed fields such as ``{r[i]:{n:d}}|{r[i]:{n:d}}`` compare
-the contents of their nested results. Thus ``01|1`` matches, and two
-nested NaN values compare unequal. Repeating a flat field such as
-``{r:{n:d}}`` compares distinct result objects and fails even for identical
-input. Nested literals follow the caller's ``case_sensitive`` setting.
+Repeated nested fields compare their child values, whether the field is
+written as ``{r:{n:d}}`` or ``{[r]:{n:d}}``. Both spellings can appear in the
+same pattern, in either order. Two nested NaN values compare unequal.
+Nested literals follow the caller's ``case_sensitive`` setting.
+
+.. doctest::
+
+   >>> parser = formatparse.compile("{a:{v:d}} / {a:{v:d}}")
+   >>> parser.is_match("042 / 42")
+   True
+   >>> parser.match_mask(["042 / 42", "042 / 43"])
+   [True, False]
+   >>> parser.count_matches("042 / 42, 042 / 43")
+   1
 
 Fields that require Python conversion, including custom types, compare
 the captured text exactly. If a custom converter would make different

@@ -24,6 +24,36 @@ def test_iso8601_basic():
     assert result.named["dt"] == datetime.fromisoformat("2023-12-25T10:30:00")
 
 
+@pytest.mark.parametrize(
+    ("pattern", "value"),
+    [
+        ("{t:ti}", "2024-01-15T10:30:٣٠"),
+        ("{t:ti}", "2024-01-15T10:30:00.١٢٣Z"),
+        ("{t:ti}", "2024-01-15T10:30:00.1２3+0100"),
+        ("{t:ti}", "2024-01-15T10:30:4５-01:00"),
+        ("{t:ti}", "2024-01-15T10:30:00.123456٧"),
+        ("{t:tt}", "10:30:٤٥"),
+        ("{t:ta}", "1/15/2024 10:30:4５ AM"),
+        ("{t:tg}", "15/1/2024 10:30:４5 PM"),
+    ],
+)
+def test_reject_non_ascii_seconds_and_fractions(pattern, value):
+    with pytest.raises(ValueError, match="second"):
+        parse(pattern, value)
+
+    match = parse(pattern, value, evaluate_result=False)
+    assert match is not None
+    with pytest.raises(ValueError, match="second"):
+        match.evaluate_result()
+
+
+def test_iso8601_optional_seconds_and_fraction_precision():
+    assert parse("{t:ti}", "2024-01-15T10:30")["t"] == datetime(2024, 1, 15, 10, 30)
+    assert parse("{t:ti}", "2024-01-15T10:30:45.1234567")["t"] == datetime(
+        2024, 1, 15, 10, 30, 45, 123456
+    )
+
+
 def test_iso8601_with_timezone_z():
     """Test ISO 8601 with Z timezone"""
     result = parse("{dt:ti}", "2023-12-25T10:30:00Z")

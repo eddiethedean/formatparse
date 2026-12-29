@@ -379,9 +379,13 @@ def test_nested_optional_alias_matches_required_only_child():
         ("{r[i]:{a:d}/{a[b]:d}}|{[r][i]:{a[b]:d}}", "1/2|2", True),
         ("{r[i]:{a:d}/{a[b]:d}}|{r[i]:{a:d}/{a[b]:d}}", "1/2|3/2", True),
         ("{r[i]:{a:d}/{a[b]:d}}|{r[i]:{a:d}/{a[b]:d}}", "1/2|1/3", False),
-        ("{r:{n:d}}|{r:{n:d}}", "1|1", False),
-        ("{[r]:{n:d}}|{r:{n:d}}", "01|1", False),
+        ("{r:{n:d}}|{r:{n:d}}", "1|1", True),
+        ("{r:{n:d}}|{r:{n:d}}", "01|1", True),
+        ("{r:{n:d}}|{r:{n:d}}", "01|2", False),
+        ("{[r]:{n:d}}|{r:{n:d}}", "01|1", True),
+        ("{[r]:{n:d}}|{r:{n:d}}", "01|2", False),
         ("{r:{n:d}}|{[r]:{n:d}}", "01|1", True),
+        ("{r:{n:d}}|{[r]:{n:d}}", "01|2", False),
     ],
 )
 def test_dictionary_and_flat_field_order(pattern, text, expected):

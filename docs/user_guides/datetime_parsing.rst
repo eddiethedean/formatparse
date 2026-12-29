@@ -24,6 +24,19 @@ Parse ISO 8601 datetime strings:
    >>> result.named['date'].day
    15
 
+In ``:ti``, ``:tt``, ``:ta`` and ``:tg``, omitted seconds default to zero.
+Use ASCII digits for seconds and for the fractional part of ``:ti``.
+Conversion raises ``ValueError`` for non-ASCII decimal digits in these
+components. ISO fractions are padded on the right or truncated to six
+digits after validation.
+
+.. doctest::
+
+   >>> parse("{t:ti}", "2024-01-15T10:30")["t"].second
+   0
+   >>> parse("{t:ti}", "2024-01-15T10:30:45.123")["t"].microsecond
+   123000
+
 HTTP Date Format (``:th``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

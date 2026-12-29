@@ -82,6 +82,32 @@ def test_interleaved_names_have_independent_spans():
     assert result.spans_for("b") == [(3, 6), (9, 12)]
 
 
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("child", ["{v:d}", "{:d}", "{inner:{v:d}}", "{row[k]:{v:d}}"])
+def test_repeated_nested_values_ignore_spelling_and_spans(child, deferred):
+    field = "{a:" + child + "}"
+    parser = fp.compile(field + " / " + field)
+    result = parser.parse("042 / 42", evaluate_result=not deferred)
+    if deferred:
+        result = result.evaluate_result()
+    assert result is not None
+    assert result.spans["a"] == (0, 3)
+    assert result.spans_for("a") == [(0, 3), (6, 8)]
+    assert result.path_spans[("a",)] == (6, 8)
+    if deferred:
+        with pytest.raises(ValueError, match="Repeated name"):
+            parser.parse("42 / 43", evaluate_result=False).evaluate_result()
+    else:
+        assert parser.parse("42 / 43") is None
+
+
+@pytest.mark.parametrize("scan", [fp.findall, fp.findall_iter])
+def test_repeated_nested_scan_skips_conflicts(scan):
+    pattern = "[{a:{v:d}} / {a:{v:d}}]"
+    text = "雪[42 / 43] [42 / 42] [007 / 7]"
+    assert [r["a"]["v"] for r in scan(pattern, text)] == [42, 7]
+
+
 def test_repeated_names_still_require_equal_values():
     parser = fp.compile("{x:d}|{x:d}")
     assert parser.parse("01|2") is None
