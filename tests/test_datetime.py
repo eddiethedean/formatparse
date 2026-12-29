@@ -892,6 +892,35 @@ def test_time_only_with_ampm():
     assert t.hour == 22  # 10 PM
 
 
+@pytest.mark.parametrize(
+    ("pattern", "value"),
+    [
+        ("{t:tt}", "00:30 AM"),
+        ("{t:tt}", "00:30 PM"),
+        ("{t:tt}", "13:00 AM"),
+        ("{t:tt}", "13:00 PM"),
+        ("{t:ta}", "1/15/2024 0:30 pm +01:00"),
+        ("{t:tg}", "15/1/2024 13:00:00 AM"),
+    ],
+)
+def test_reject_invalid_meridiem_hours(pattern, value):
+    with pytest.raises(ValueError, match="hour"):
+        parse(pattern, value)
+
+    match = parse(pattern, value, evaluate_result=False)
+    assert match is not None
+    with pytest.raises(ValueError, match="hour"):
+        match.evaluate_result()
+
+
+def test_meridiem_and_24_hour_boundaries():
+    assert parse("{t:tt}", "12:30 AM")["t"] == time(0, 30)
+    assert parse("{t:tt}", "12:30 PM")["t"] == time(12, 30)
+    assert parse("{t:tt}", "1:30 pm")["t"] == time(13, 30)
+    assert parse("{t:tt}", "00:30")["t"] == time(0, 30)
+    assert parse("{t:tt}", "13:00")["t"] == time(13)
+
+
 def test_time_only_with_timezone():
     """Test time only with timezone"""
     result = parse("{t:tt}", "10:30:00 PM -5:30")

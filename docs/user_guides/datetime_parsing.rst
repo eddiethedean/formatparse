@@ -37,6 +37,22 @@ digits after validation.
    >>> parse("{t:ti}", "2024-01-15T10:30:45.123")["t"].microsecond
    123000
 
+12-hour and 24-hour Times
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In ``:tt``, ``:ta`` and ``:tg``, an hour followed by ``AM`` or ``PM`` must be
+between 1 and 12. Conversion raises ``ValueError`` for times such as
+``13:00 AM`` and ``00:30 PM``. Without a suffix, hours range from 0 to 23.
+
+.. doctest::
+
+   >>> parse("{t:tt}", "12:30 AM")["t"].hour
+   0
+   >>> parse("{t:tt}", "12:30 PM")["t"].hour
+   12
+   >>> parse("{t:tt}", "13:00")["t"].hour
+   13
+
 HTTP Date Format (``:th``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
