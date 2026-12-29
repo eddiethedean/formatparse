@@ -71,6 +71,20 @@ def test_ordered_loop(patterns, rows, case_sensitive):
             assert actual is None
 
 
+def test_priority_follows_mapping_iteration_when_items_order_differs():
+    class Priority(dict):
+        def __iter__(self):
+            return iter(sorted(self.keys()))
+
+    patterns = Priority({"other": "{}", "date": "{day:ti}"})
+    parser = fp.compile_many(patterns)
+    assert parser.parse("2024-02-29").pattern_name == "date"
+    assert parser.parse("unknown").pattern_name == "other"
+    with pytest.raises(ValueError) as caught:
+        parser.parse("2024-02-31")
+    assert caught.value.formatparse_context.path == ("day",)
+
+
 def test_empty_mapping_and_snapshot():
     empty = fp.compile_many({})
     for row in ("anything", "\0", "\ud800", "x" * 10_000_001):

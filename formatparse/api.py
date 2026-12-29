@@ -119,9 +119,10 @@ def compile_many(
     if not isinstance(patterns, Mapping):
         raise TypeError("patterns must be a mapping of names to format strings")
     entries = []
-    for name, pattern in patterns.items():
+    for name in patterns:
         if not isinstance(name, str):
             raise TypeError(f"Pattern name must be a string, got {name!r}")
+        pattern = patterns[name]
         try:
             parser = compile(pattern, extra_types)
         except Exception as exc:
