@@ -342,6 +342,8 @@ _EagerBatchList = Union[_BatchResults, _BatchOutcomes]
 _EagerBatchStream = Generator[_BatchOutcome, None, None]
 _BatchList = Union[_EagerBatchList, _BatchMatches]
 _BatchStream = Generator[Union[_BatchOutcome, Match], None, None]
+_ResultStream = Generator[Optional[ParseResult], None, None]
+_MatchStream = Generator[Optional[Match], None, None]
 
 
 def _stream_batch(
@@ -363,12 +365,18 @@ def _stream_batch(
         start = 0
         while True:
             results, error, done = batch.read_chunk(source, start, converters)
-            yield from results
+            start += len(results)
+            if converters and evaluate_result:
+                # Custom eager results arrive in reverse order. Pop before
+                # yielding so the stream never retains a restored result.
+                while results:
+                    yield batch.restore(results.pop())
+            else:
+                yield from results
             if error is not None:
                 raise error
             if done:
                 return
-            start += len(results)
             del results
     finally:
         batch.close()
@@ -394,12 +402,113 @@ def parse_batch(
     strings: Iterable[str],
     extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
-    evaluate_result: Literal[False] = ...,
+    evaluate_result: Literal[True] = True,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> _ResultStream: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: Literal[True] = True,
+    *,
+    collect_errors: Literal[False] = False,
+    stream: bool,
+    workers: int = 1,
+) -> Union[_BatchResults, _ResultStream]: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes],
+    case_sensitive: bool,
+    evaluate_result: Literal[False],
     *,
     collect_errors: Literal[False] = False,
     stream: Literal[False] = False,
     workers: int = 1,
 ) -> _BatchMatches: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    *,
+    evaluate_result: Literal[False],
+    collect_errors: Literal[False] = False,
+    stream: Literal[False] = False,
+    workers: int = 1,
+) -> _BatchMatches: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes],
+    case_sensitive: bool,
+    evaluate_result: Literal[False],
+    *,
+    collect_errors: Literal[False] = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> _MatchStream: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    *,
+    evaluate_result: Literal[False],
+    collect_errors: Literal[False] = False,
+    stream: Literal[True],
+    workers: int = 1,
+) -> _MatchStream: ...
+
+
+# The literal stream modes above already cover the intersections with
+# the bool evaluate_result fallbacks. Require an explicit False here,
+# whether it is passed positionally or by keyword.
+@overload
+def parse_batch(  # type: ignore[overload-overlap]
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes],
+    case_sensitive: bool,
+    evaluate_result: Literal[False],
+    *,
+    collect_errors: Literal[False] = False,
+    stream: bool,
+    workers: int = 1,
+) -> Union[_BatchMatches, _MatchStream]: ...
+
+
+@overload
+def parse_batch(  # type: ignore[overload-overlap]
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    *,
+    evaluate_result: Literal[False],
+    collect_errors: Literal[False] = False,
+    stream: bool,
+    workers: int = 1,
+) -> Union[_BatchMatches, _MatchStream]: ...
 
 
 @overload
@@ -422,62 +531,6 @@ def parse_batch(
     strings: Iterable[str],
     extra_types: Optional[ExtraTypes] = None,
     case_sensitive: bool = False,
-    evaluate_result: Literal[True] = True,
-    *,
-    collect_errors: bool = False,
-    stream: Literal[False] = False,
-    workers: int = 1,
-) -> _EagerBatchList: ...
-
-
-@overload
-def parse_batch(
-    pattern: str,
-    strings: Iterable[str],
-    extra_types: Optional[ExtraTypes] = None,
-    case_sensitive: bool = False,
-    evaluate_result: bool = True,
-    *,
-    collect_errors: bool = False,
-    stream: Literal[False] = False,
-    workers: int = 1,
-) -> _BatchList: ...
-
-
-@overload
-def parse_batch(
-    pattern: str,
-    strings: Iterable[str],
-    extra_types: Optional[ExtraTypes] = None,
-    case_sensitive: bool = False,
-    evaluate_result: Literal[True] = True,
-    *,
-    collect_errors: Literal[False] = False,
-    stream: Literal[True],
-    workers: int = 1,
-) -> Generator[Optional[ParseResult], None, None]: ...
-
-
-@overload
-def parse_batch(
-    pattern: str,
-    strings: Iterable[str],
-    extra_types: Optional[ExtraTypes] = None,
-    case_sensitive: bool = False,
-    evaluate_result: Literal[False] = ...,
-    *,
-    collect_errors: Literal[False] = False,
-    stream: Literal[True],
-    workers: int = 1,
-) -> Generator[Optional[Match], None, None]: ...
-
-
-@overload
-def parse_batch(
-    pattern: str,
-    strings: Iterable[str],
-    extra_types: Optional[ExtraTypes] = None,
-    case_sensitive: bool = False,
     evaluate_result: bool = True,
     *,
     collect_errors: Literal[True],
@@ -495,9 +548,51 @@ def parse_batch(
     evaluate_result: Literal[True] = True,
     *,
     collect_errors: bool = False,
+    stream: Literal[False] = False,
+    workers: int = 1,
+) -> _EagerBatchList: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: Literal[True] = True,
+    *,
+    collect_errors: bool = False,
     stream: Literal[True],
     workers: int = 1,
 ) -> _EagerBatchStream: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: Literal[True] = True,
+    *,
+    collect_errors: bool = False,
+    stream: bool,
+    workers: int = 1,
+) -> Union[_EagerBatchList, _EagerBatchStream]: ...
+
+
+@overload
+def parse_batch(
+    pattern: str,
+    strings: Iterable[str],
+    extra_types: Optional[ExtraTypes] = None,
+    case_sensitive: bool = False,
+    evaluate_result: bool = True,
+    *,
+    collect_errors: bool = False,
+    stream: Literal[False] = False,
+    workers: int = 1,
+) -> _BatchList: ...
 
 
 @overload

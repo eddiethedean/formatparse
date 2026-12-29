@@ -1,6 +1,8 @@
 """Streaming and parallel whole-record batches (issue #249)."""
 
+import gc
 import threading
+import weakref
 
 import pytest
 
@@ -305,3 +307,62 @@ def test_dynamic_collection_keeps_eager_results(collect_errors: bool) -> None:
         for result in batch:
             if result is not None and not isinstance(result, fp.BatchConversionError):
                 assert result.fixed == (1,)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("kind", ["fixed", "named", "nested", "composed"])
+def test_abandoned_stream_releases_converter_owner(workers, kind):
+    class Reader:
+        @fp.with_pattern(r"\d+")
+        def decode(self, text):
+            return self
+
+    def abandon():
+        reader = Reader()
+        types: fp.ExtraTypes = {"Code": reader.decode}
+        pattern = {
+            "fixed": "{:Code}",
+            "named": "{item:Code}",
+            "nested": "{outer:{item:Code}}",
+            "composed": "{outer:Child}",
+        }[kind]
+        if kind == "composed":
+            types = {"Child": fp.composed_type(fp.compile("{item:Code}", types))}
+        reader.stream = fp.parse_batch(
+            pattern, map(str, range(128)), types, workers=workers, stream=True
+        )
+        # Exercise both the first result and a restored result, leaving
+        # unconsumed rows that point back to the reader in the parallel case.
+        for _ in range(2):
+            result = next(reader.stream)
+            if kind in ("nested", "composed"):
+                assert result.path_spans[("outer", "item")] == (0, 1)
+                result = result["outer"]
+            assert result[0 if kind == "fixed" else "item"] is reader
+        return weakref.ref(reader), weakref.ref(reader.stream)
+
+    owner, stream = abandon()
+    for _ in range(5):
+        gc.collect()
+        if owner() is None and stream() is None:
+            break
+    assert owner() is None
+    assert stream() is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_runtime_stream_flag_preserves_item_type(stream: bool) -> None:
+    rows = ["1", "miss"]
+    for result in fp.parse_batch("{:d}", rows, stream=stream):
+        if result is not None:
+            assert result.fixed == (1,)
+    positional = fp.parse_batch("{:d}", rows, None, False, False, stream=stream)
+    keyword = fp.parse_batch("{:d}", rows, stream=stream, evaluate_result=False)
+    for batch in (positional, keyword):
+        for match in batch:
+            if match is not None:
+                evaluated = match.evaluate_result()
+                assert evaluated is not None and evaluated.fixed == (1,)
+    for outcome in fp.parse_batch("{:d}", rows, stream=stream, collect_errors=True):
+        if outcome is not None and not isinstance(outcome, fp.BatchConversionError):
+            assert outcome.fixed == (1,)

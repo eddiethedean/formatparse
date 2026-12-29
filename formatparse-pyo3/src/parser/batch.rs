@@ -10,7 +10,7 @@ use crate::pattern_cache::get_or_create_normalized_parser;
 use crate::pattern_normalize::prepare_compiled_pattern;
 use pyo3::exceptions::{PyBaseException, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyIterator;
+use pyo3::types::{PyDict, PyIterator, PyList};
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::sync::Arc;
@@ -102,11 +102,46 @@ impl BatchParser {
             Err(err) if is_recoverable(py, &err) => Some(err),
             Err(err) => return Err(err),
         };
+        let results = if self.evaluate_result && extra_types.as_ref().is_some_and(|m| !m.is_empty())
+        {
+            // A converter can return the owner of this stream. Keep the values
+            // of pending results in Python containers (including on PyPy).
+            // The first row is popped before yielding, so it needs no parking.
+            let pending = PyList::empty(py);
+            for (index, item) in out.into_iter().enumerate().rev() {
+                if index != 0 {
+                    if let Ok(result) = item.bind(py).cast::<crate::ParseResult>() {
+                        let window = PyDict::new(py);
+                        result.borrow_mut().park_values(&window)?;
+                        window.set_item("result", item)?;
+                        pending.append(window)?;
+                        continue;
+                    }
+                }
+                pending.append(item)?;
+            }
+            pending.into()
+        } else {
+            evaluation.result_list(py, out)?
+        };
         Ok((
-            evaluation.result_list(py, out)?,
+            results,
             failure.map(|err| err.into_value(py)),
             rows.len() < limit,
         ))
+    }
+
+    #[staticmethod]
+    fn restore(item: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let Ok(window) = item.cast::<PyDict>() else {
+            return Ok(item.unbind());
+        };
+        let result = window.call_method1("pop", ("result",))?;
+        result
+            .cast::<crate::ParseResult>()?
+            .borrow_mut()
+            .restore_values(window)?;
+        Ok(result.unbind())
     }
 
     fn close(&mut self) {
