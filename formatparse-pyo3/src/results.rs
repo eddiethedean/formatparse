@@ -118,7 +118,10 @@ impl Results {
     /// Name matches the `parse` library Python API (`results.to_list()`).
     #[allow(clippy::wrong_self_convention)] // `to_*` + `&mut self` is required by pymethods / API parity
     fn to_list(&mut self, py: Python) -> PyResult<Py<PyAny>> {
-        self.convert_all(py)
+        let cached = self.convert_all(py)?;
+        let cached_list = cached.bind(py).cast::<PyList>()?;
+        // Return a shallow copy so callers cannot mutate the iteration cache.
+        PyList::new(py, cached_list.iter())?.into_py_any(py)
     }
 
     /// String representation
@@ -151,8 +154,8 @@ impl ResultsIterator {
         if self.cached_list.is_none() {
             let results = self.results.bind(py);
             // Convert all items in a single batch (one GIL block)
-            let list = results.call_method0("to_list")?;
-            self.cached_list = Some(list.into_py_any(py)?);
+            let list = results.borrow_mut().convert_all(py)?;
+            self.cached_list = Some(list);
         }
 
         // Now iterate over the cached list (no FFI overhead)
