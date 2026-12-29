@@ -65,7 +65,12 @@ pub fn parse_rfc2822_datetime(py: Python, value: &str) -> PyResult<Py<PyAny>> {
                 .parse()
                 .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid second"))?;
 
-            let tzinfo = parse_timezone(py, offset.as_str())?;
+            let tzinfo = if offset.as_str() == "-0000" {
+                // RFC 2822: UTC time with an unknown local timezone.
+                py.None()
+            } else {
+                parse_timezone(py, offset.as_str())?
+            };
 
             let dt = datetime_class.call1((year, month, day, hour, minute, second, 0, tzinfo))?;
             if let Some(weekday) = caps.get(1) {

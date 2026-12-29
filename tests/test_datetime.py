@@ -3,6 +3,7 @@
 import copy
 import pickle
 from datetime import date, datetime, time, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 import pytest
 
@@ -186,6 +187,19 @@ def test_rfc2822_rejects_mismatched_weekday(value):
     assert match is not None
     with pytest.raises(ValueError, match="weekday"):
         match.evaluate_result()
+
+
+@pytest.mark.parametrize("prefix", ["Mon, ", ""])
+@pytest.mark.parametrize("zone", ["-0000", "+0000", "-0530", "+0530"])
+def test_rfc2822_unknown_local_zone(prefix, zone):
+    value = f"{prefix}15 Jan 2024 10:30:00 {zone}"
+    expected = parsedate_to_datetime(value)
+    result = parse("{dt:te}", value)
+    assert result is not None
+    assert result["dt"] == expected
+    match = parse("{dt:te}", value, evaluate_result=False)
+    assert match is not None
+    assert match.evaluate_result()["dt"] == expected
 
 
 def test_rfc2822_no_timezone():
