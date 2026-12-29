@@ -129,6 +129,30 @@ def parse(
     case_sensitive: bool = False,
     evaluate_result: bool = True,
 ) -> ParseResult | None: ...
+
+class _BatchParser:
+    def __init__(
+        self,
+        pattern: str,
+        extra_types: Mapping[str, Any] | None,
+        case_sensitive: bool,
+        evaluate_result: bool,
+        collect_errors: bool,
+        workers: int,
+    ) -> None: ...
+    def read_chunk(
+        self,
+        source: Iterator[str],
+        start: int,
+        extra_types: Mapping[str, Any] | None,
+        storage: type | None,
+    ) -> tuple[
+        list[Any],
+        BaseException | None,
+        bool,
+    ]: ...
+    def close(self) -> None: ...
+
 def parse_batch(
     pattern: str,
     strings: Sequence[str],
@@ -137,7 +161,12 @@ def parse_batch(
     evaluate_result: bool = True,
     *,
     collect_errors: bool = False,
-) -> list[ParseResult | BatchConversionError | None]: ...
+    workers: int = 1,
+) -> (
+    list[ParseResult | None]
+    | list[Match | None]
+    | list[ParseResult | BatchConversionError | None]
+): ...
 def search(
     pattern: str,
     string: str,

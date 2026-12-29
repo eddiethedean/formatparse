@@ -382,7 +382,20 @@ impl FormatParser {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluation: &Evaluation,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if let Some(matched) = self.capture_layout(string, case_sensitive)? {
+        let matched = self.capture_layout(string, case_sensitive)?;
+        self.finish_parse(string, matched, case_sensitive, extra_types, evaluation)
+    }
+
+    /// Finish a full-pattern attempt, including any shorter optional layouts.
+    pub(super) fn finish_parse(
+        &self,
+        string: &str,
+        matched: Option<LayoutMatch<'_>>,
+        case_sensitive: bool,
+        extra_types: Option<&Converters>,
+        evaluation: &Evaluation,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if let Some(matched) = matched {
             if let Some(result) = self.evaluate_layout(
                 self,
                 string,

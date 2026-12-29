@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `parse_batch` accepts one-pass iterables with `stream=True` and can match records in parallel with `workers=N`. Both options preserve input order (#249).
+
 ### Changed
 
 - `parse_batch` skips an intermediate copy of list and tuple inputs, reducing overhead for small batches and peak Python memory for large batches (#237).
