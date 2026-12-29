@@ -104,6 +104,15 @@ pub fn parse_timezone(py: Python, tz_str: &str) -> PyResult<Py<PyAny>> {
     create_fixed_tz(py, if sign == "-" { -total } else { total }, tz_str)
 }
 
+/// Only an omitted seconds field defaults to zero.
+pub fn extract_seconds(cap: Option<regex::Match>) -> PyResult<u8> {
+    cap.map_or(Ok(0), |m| {
+        m.as_str()
+            .parse()
+            .map_err(|_| PyValueError::new_err("Invalid second"))
+    })
+}
+
 /// Parse time string with optional AM/PM indicator
 /// Returns (hour, minute, second) in 24-hour format
 pub fn parse_time_with_ampm(time_str: &str) -> Result<(u8, u8, u8), PyErr> {
@@ -124,10 +133,7 @@ pub fn parse_time_with_ampm(time_str: &str) -> Result<(u8, u8, u8), PyErr> {
                 caps.get(2).unwrap().as_str().parse().map_err(|_| {
                     PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute")
                 })?;
-            second = caps
-                .get(3)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
+            second = extract_seconds(caps.get(3))?;
             // 12 AM becomes 0 (midnight), other AM hours stay as-is
             if hour == 12 {
                 hour = 0;
@@ -146,10 +152,7 @@ pub fn parse_time_with_ampm(time_str: &str) -> Result<(u8, u8, u8), PyErr> {
                 caps.get(2).unwrap().as_str().parse().map_err(|_| {
                     PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute")
                 })?;
-            second = caps
-                .get(3)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
+            second = extract_seconds(caps.get(3))?;
             // 12 PM stays as 12 (noon), other PM hours add 12
             if hour != 12 {
                 hour += 12;
@@ -168,10 +171,7 @@ pub fn parse_time_with_ampm(time_str: &str) -> Result<(u8, u8, u8), PyErr> {
                 caps.get(2).unwrap().as_str().parse().map_err(|_| {
                     PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute")
                 })?;
-            second = caps
-                .get(3)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
+            second = extract_seconds(caps.get(3))?;
         }
     }
 
@@ -186,9 +186,8 @@ pub fn parse_microseconds(micros_str: &str) -> Result<u32, PyErr> {
 }
 
 /// Extract microseconds from a capture group, handling padding
-pub fn extract_microseconds(cap: Option<regex::Match>) -> u32 {
-    cap.map(|m| parse_microseconds(m.as_str()).unwrap_or(0))
-        .unwrap_or(0)
+pub fn extract_microseconds(cap: Option<regex::Match>) -> PyResult<u32> {
+    cap.map_or(Ok(0), |m| parse_microseconds(m.as_str()))
 }
 
 #[cfg(test)]
@@ -278,14 +277,14 @@ mod tests {
         let re = Regex::new(r"(\d+)").unwrap();
 
         let cap = re.captures("123456").and_then(|c| c.get(1));
-        let result = extract_microseconds(cap);
+        let result = extract_microseconds(cap).unwrap();
         assert_eq!(result, 123456);
 
         let cap = re.captures("123").and_then(|c| c.get(1));
-        let result = extract_microseconds(cap);
+        let result = extract_microseconds(cap).unwrap();
         assert_eq!(result, 123000); // Padded
 
-        let result = extract_microseconds(None);
+        let result = extract_microseconds(None).unwrap();
         assert_eq!(result, 0);
     }
 

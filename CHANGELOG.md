@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Repeated nested fields now compare their parsed values, allowing different spellings and source spans for the same value (#217).
 - RFC 2822 fields (`:te`) now raise `ValueError` when a supplied weekday disagrees with the local calendar date (#219).
+- The `:ti`, `:tt`, `:ta` and `:tg` converters now raise `ValueError` for non-ASCII decimal digits in seconds or ISO fractions. Omitted seconds still default to zero (#215).
 - `ParseResult.spans` and `field_spans` now report the first occurrence of a repeated field name, matching `parse` (#234). `spans_for` still returns all occurrences.
 - Reject malformed dictionary field names such as `{a[]}` and `{a[b]c}` at compile time to prevent silent changes to result keys (#223).
 - Uppercase `:F` now returns `decimal.Decimal` directly from the input, preserving significant digits and trailing zeros. Use `:f` for a Python `float`. Both types accept signed `nan` and `inf`.
