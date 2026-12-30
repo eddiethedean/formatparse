@@ -13,7 +13,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 struct CachedParser {
     time_locale: Option<String>,
@@ -121,6 +121,9 @@ pub(crate) struct FunctionPattern {
     // A function can acquire its first pattern after compilation.
     pattern: Option<Py<PyString>>,
     count: GroupCount,
+    // Deleting the pattern always selects the same default layout. Build
+    // it on demand without evicting a previously matched replacement.
+    fallback: OnceLock<Arc<FormatParser>>,
     replacement: Mutex<Option<Replacement>>,
 }
 
@@ -149,6 +152,7 @@ impl FunctionPattern {
                 .then(|| Self {
                     pattern: fragment.map(|s| PyString::new(py, s).unbind()),
                     count: parser.group_counts[name],
+                    fallback: OnceLock::new(),
                     replacement: Mutex::new(None),
                 })
         })
@@ -167,13 +171,36 @@ impl FunctionPattern {
             .getattr(pyo3::intern!(py, "__dict__"))?
             .cast_into::<PyDict>()?;
         let get = |key: &Bound<'py, PyString>| dict.get_item(key).ok().flatten();
-        let pattern = get(pyo3::intern!(py, "pattern"));
+        let size = dict.len();
+        let pattern = (size != 0)
+            .then(|| get(pyo3::intern!(py, "pattern")))
+            .flatten();
+        let Some(pattern) = pattern else {
+            // Group counts cannot affect the default layout, but reading
+            // them can invoke Python's __index__ even on a miss.
+            let count = if size == 0 {
+                GroupCount::Missing
+            } else {
+                GroupCount::from_value(get(pyo3::intern!(py, "regex_group_count")))
+            };
+            if self.pattern.is_none() {
+                return Ok(None);
+            }
+            if let Some(fallback) = self.fallback.get() {
+                return Ok(Some(Arc::clone(fallback)));
+            }
+            let metadata = ConverterMetadata {
+                pattern: None,
+                child: None,
+                count,
+            };
+            let fallback = Self::resolve(py, parser, name, metadata)?;
+            let _ = self.fallback.set(Arc::clone(&fallback));
+            return Ok(Some(fallback));
+        };
         // A str subclass may override equality or carry a composed parser.
-        let Some(pat) = pattern
-            .as_ref()
-            .and_then(|pat| pat.cast_exact::<PyString>().ok())
-        else {
-            let metadata = ConverterMetadata::from_attributes(py, pattern, get);
+        let Ok(pat) = pattern.cast_exact::<PyString>() else {
+            let metadata = ConverterMetadata::from_attributes(py, Some(pattern), get);
             if metadata.matches(name, parser) {
                 return Ok(None);
             }
@@ -181,7 +208,6 @@ impl FunctionPattern {
         };
         // With @with_pattern the only other attribute is often the
         // group count. Check for a composed parser only if a key remains.
-        let size = dict.len();
         let declared = (size > 1)
             .then(|| get(pyo3::intern!(py, "regex_group_count")))
             .flatten();
@@ -428,6 +454,31 @@ mod tests {
 
             converter.delattr("pattern").unwrap();
             assert!(refresh().is_none());
+        });
+    }
+
+    #[test]
+    fn deleted_pattern_reuses_default_layout_after_eviction_and_restoration() {
+        Python::initialize();
+        Python::attach(|py| {
+            let converter = py.eval(c"lambda text: text", None, None).unwrap();
+            converter.setattr("pattern", "[0-9]+").unwrap();
+            let types = Converters::from([("Number".into(), converter.clone().unbind())]);
+            let fmt = "{n:Number}";
+            let parser = get_or_create_normalized_parser(fmt, Some(&types)).unwrap();
+            let binding = FunctionPattern::new(&parser, &types).unwrap();
+            let refresh = || binding.refresh(py, &parser, &types).unwrap();
+
+            converter.delattr("pattern").unwrap();
+            let fallback = refresh().unwrap();
+            let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None);
+            lock_pattern_cache().unwrap().pop(&key);
+            assert!(Arc::ptr_eq(&fallback, &refresh().unwrap()));
+
+            converter.setattr("pattern", "[0-9]+").unwrap();
+            assert!(refresh().is_none());
+            converter.delattr("pattern").unwrap();
+            assert!(Arc::ptr_eq(&fallback, &refresh().unwrap()));
         });
     }
 }

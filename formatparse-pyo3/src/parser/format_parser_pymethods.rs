@@ -237,15 +237,21 @@ impl FormatParser {
     fn parse(
         &self,
         py: Python<'_>,
-        string: PyBackedStr,
+        string: &Bound<'_, PyString>,
         case_sensitive: bool,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        // On the Python 3.8 stable ABI, borrow the UTF-8 bytes from PyO3
-        // without making a second copy of the input in a Rust String.
-        let string = string.as_str();
-        validate_input(string)?;
+        // Empty input needs no UTF-8 conversion or validation. Still run
+        // the parser since a converter or an optional field can match it.
+        let utf8;
+        let string = if string.is(pyo3::intern!(py, "")) {
+            ""
+        } else {
+            utf8 = PyBackedStr::try_from(string.clone())?;
+            validate_input(utf8.as_str())?;
+            utf8.as_str()
+        };
         self.with_compiled(py, extra_types, |parser, converters| {
             let result =
                 parser.parse_internal(string, case_sensitive, converters, evaluate_result)?;

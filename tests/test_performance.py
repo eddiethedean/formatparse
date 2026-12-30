@@ -441,6 +441,25 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+def test_compiled_custom_converter_miss_after_deletion(benchmark, decorated):
+    """Measure repeated empty misses with the default custom field regex."""
+
+    def hex_number(value):
+        return int(value, 16)
+
+    if decorated:
+        with_pattern("[0-9]+")(hex_number)
+    else:
+        hex_number.pattern = "[0-9]+"
+    parser = compile("{n:HexNumber}", extra_types={"HexNumber": hex_number})
+    assert parser.parse("ff") is None
+    del hex_number.pattern
+    assert parser.parse("ff").named == {"n": 255}
+    assert benchmark(parser.parse, "") is None
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize("hits", [1, 9], ids=["miss-heavy", "hit-heavy"])
 @pytest.mark.parametrize(
     "method", ["is_match", "match_mask", "deferred_parse", "deferred_batch"]

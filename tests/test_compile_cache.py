@@ -348,6 +348,58 @@ def test_function_gains_and_loses_its_first_pattern(factory):
     assert parser.parse("éé").spans == {"v": (0, 2)}
 
 
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_deleting_original_pattern_distinguishes_missing_and_empty_regex(factory):
+    def token(text):
+        return text.upper()
+
+    token.pattern = "[0-9]+"
+    parser = factory("{v:Token}", {"Token": token})
+    assert parser.parse("abc") is None
+    del token.pattern
+    assert parser.parse("") is None
+    assert parser.parse("", evaluate_result=False) is None
+    assert parser.match_mask(["abc", "a b", ""]) == [True, False, False]
+    saved = parser.parse("éé", evaluate_result=False)
+
+    token.pattern = ""
+    assert parser.parse("").named == {"v": ""}
+    assert parser.parse("abc") is None
+    token.pattern = "[0-9]+"
+    assert parser.parse("abc") is None
+    assert parser.parse("42").named == {"v": "42"}
+    del token.pattern
+    assert parser.parse("abc").named == {"v": "ABC"}
+    assert parser.parse("") is None
+    result = saved.evaluate_result()
+    assert result.named == {"v": "ÉÉ"}
+    assert result.spans == {"v": (0, 2)}
+
+
+def test_deleted_pattern_reads_live_group_count_on_cached_misses():
+    class Count:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            return 1
+
+    @with_pattern("([0-9]+)", regex_group_count=1)
+    def token(text):
+        return text
+
+    parser = compile("{v:Token}", {"Token": token})
+    del token.pattern
+    token.regex_group_count = Count()
+    for reads in (1, 2):
+        assert parser.parse("") is None
+        assert token.regex_group_count.reads == reads
+    token.pattern = "[a-z]+"
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse("")
+    assert token.regex_group_count.reads == 3
+
+
 def test_replacement_revalidates_group_count_even_on_misses():
     @with_pattern("[0-9]+")
     def token(text):
