@@ -543,6 +543,32 @@ def test_compiled_custom_converter_long_hex_hit(benchmark):
         pytest.param("[a-z]+", ":end", "KKKKſ", "KKKKℿ", id="after-four-symbols"),
         pytest.param("[a-z]+", ":end", "ſKſKab", "ſKſKŪb", id="after-four-interior"),
         pytest.param("[a-z]+", ":end", "K" * 9, "K" * 8 + "ℿ", id="after-eight"),
+        pytest.param(
+            r"\w{1,8}", ":end", "α雪" * 4, "α雪" * 4 + "α", id="overlong-word-8"
+        ),
+        pytest.param(
+            r"\w{1,32}", ":end", "α雪" * 16, "α雪" * 16 + "α", id="overlong-word-32"
+        ),
+        pytest.param(
+            r"\d{1,32}", ":end", "٢३" * 16, "٢३" * 16 + "२", id="overlong-digits-32"
+        ),
+        pytest.param("[a-z]{1,64}", ":end", "K" * 64, "K" * 65, id="overlong-fold-64"),
+        pytest.param(
+            "[a-z]{1,256}", ":end", "K" * 256, "K" * 257, id="overlong-fold-256"
+        ),
+        pytest.param(r"\w+", ":end", "α雪" * 4, "α雪" * 4 + "!a", id="after-8-word"),
+        pytest.param(r"\w+", ":end", "α雪" * 6, "α雪" * 6 + "!a", id="after-12-word"),
+        pytest.param(r"\w+", ":end", "α雪" * 16, "α雪" * 16 + "!a", id="after-32-word"),
+        pytest.param(r"\w+", ":end", "α雪" * 32, "α雪" * 32 + "!a", id="after-64-word"),
+        pytest.param(r"\d+", ":end", "٢३" * 16, "٢३" * 16 + "x1", id="after-32-digits"),
+        pytest.param(r"\w+", ":end", "é" * 32, "é" * 32 + "×", id="after-32-shared"),
+        pytest.param(
+            r"\w+", ":end", "α雪" * 18, "α雪" * 16 + "×α雪α雪", id="after-32-interior"
+        ),
+        pytest.param(
+            "[a-z]+", ":end", "a" * 64 + "K", "a" * 64 + "Ūb", id="after-64-ascii"
+        ),
+        pytest.param("[a-z]+", ":end", "K" * 64, "K" * 64 + "ℿ", id="after-64-fold"),
         pytest.param("[a-z]{1,64}", ":end", "ab", "!" + "a" * 64, id="invalid-first"),
         pytest.param(
             "[a-z]{1,64}", ":end", "K", "!" + "K" * 63, id="invalid-first-wide"
@@ -632,21 +658,23 @@ def _benchmark_token_miss(
 
 @pytest.mark.benchmark
 @pytest.mark.parametrize(
-    "pattern, value",
+    "pattern, value, suffix",
     [
-        pytest.param(r"\w+", "é" * 32, id="word"),
-        pytest.param(r"\d+", "١٢" * 16, id="digits"),
+        pytest.param(r"\w+", "é" * 32, "", id="word"),
+        pytest.param(r"\d+", "١٢" * 16, "", id="digits"),
+        pytest.param(r"\w+", "α雪" * 16, ":end", id="mixed-word"),
+        pytest.param(r"\d+", "٢३" * 16, ":end", id="mixed-digits"),
     ],
 )
-def test_compiled_custom_converter_unicode_hit(benchmark, pattern, value):
+def test_compiled_custom_converter_unicode_hit(benchmark, pattern, value, suffix):
     """Measure the extra work on valid long Unicode fields."""
 
     @with_pattern("[!]+")
     def token(text):
         return text
 
-    parser = compile("code={v:Token}", {"Token": token})
-    row = "code=" + value
+    parser = compile("code={v:Token}" + suffix, {"Token": token})
+    row = "code=" + value + suffix
     assert parser.parse(row) is None
     token.pattern = pattern
     assert parser.parse(row).spans == {"v": (5, 37)}

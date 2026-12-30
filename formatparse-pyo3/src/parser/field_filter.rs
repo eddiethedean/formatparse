@@ -9,11 +9,15 @@ pub(super) struct FieldFilter {
     suffix: usize,
     minimum: usize,
     maximum: usize,
+    maximum_bytes: usize,
     allowed: [bool; 256],
     unicode: Box<[ClassUnicodeRange]>,
+    bmp: Box<[u64]>,
 }
 
 const SAMPLE: usize = 32;
+const START: usize = 2;
+const TAIL: usize = 6;
 
 impl FieldFilter {
     pub(super) fn compile(regex: &str) -> Option<Self> {
@@ -59,43 +63,50 @@ impl FieldFilter {
         }
         let ranges = class.ranges();
         let first = ranges.partition_point(|r| r.end().is_ascii());
+        let unicode = &ranges[first..];
         Some(Self {
+            bmp: bmp_bits(unicode),
             prefix,
             suffix,
             minimum: *lo,
             maximum: *hi,
+            // Ranges are sorted and include case folds. The last code point
+            // therefore gives the widest possible UTF-8 encoding.
+            maximum_bytes: hi.saturating_mul(ranges.last()?.end().len_utf8()),
             allowed,
-            unicode: ranges[first..].into(),
+            unicode: unicode.into(),
         })
     }
 
-    // A byte may belong to a different valid character. Check the sample
-    // while counting characters. Reuse the last range so a run of Arabic
-    // digits, for example, needs only one binary search.
-    fn rejects_unicode(&self, field: &str) -> bool {
-        let mut previous: Option<&ClassUnicodeRange> = None;
-        let mut chars = field.chars();
-        for (index, c) in chars.by_ref().take(SAMPLE).enumerate() {
-            if index == self.maximum {
-                return true;
-            }
-            if c.is_ascii() {
-                if !self.allowed[c as usize] {
-                    return true;
-                }
-            } else if !previous.is_some_and(|r| r.start() <= c && c <= r.end()) {
-                let i = self.unicode.partition_point(|r| r.end() < c);
-                previous = self.unicode.get(i);
-                if !previous.is_some_and(|r| r.start() <= c) {
-                    return true;
-                }
-            }
+    #[inline]
+    fn allows(&self, c: char) -> bool {
+        if c.is_ascii() {
+            return self.allowed[c as usize];
         }
-        // The sample covers all short bounds. For longer fields continue
-        // from the current character boundary without rescanning the prefix.
-        self.maximum >= SAMPLE
-            && field.len() > self.maximum
-            && chars.nth(self.maximum - SAMPLE).is_some()
+        let point = c as usize;
+        if let Some(word) = self.bmp.get(point / 64) {
+            return word & (1u64 << (point % 64)) != 0;
+        }
+        let i = self.unicode.partition_point(|r| r.end() < c);
+        self.unicode.get(i).is_some_and(|r| r.start() <= c)
+    }
+
+    // Check the ends independently of the length of the valid prefix.
+    // Bound expensive range lookups even when consecutive characters
+    // belong to different scripts.
+    fn rejects_unicode(&self, field: &str) -> bool {
+        let mut chars = field.chars();
+        // Reject invalid starts before counting a long bounded field.
+        if chars.by_ref().take(START).any(|c| !self.allows(c)) {
+            return true;
+        }
+        if field.len() > self.maximum && field.chars().count() > self.maximum {
+            return true;
+        }
+        if chars.by_ref().rev().take(TAIL).any(|c| !self.allows(c)) {
+            return true;
+        }
+        chars.take(SAMPLE - START).any(|c| !self.allows(c))
     }
 
     #[inline]
@@ -107,38 +118,63 @@ impl FieldFilter {
         if width < self.minimum {
             return true;
         }
-        // A multibyte fold (e.g. K matching k) can shift either boundary.
-        // Leave those rows to the full matcher. Bound the extra work on hits.
+        // A multibyte literal fold (e.g. K matching k) can shift the
+        // boundaries and make the field appear wider. Leave these rows
+        // to the regex before applying any upper bound.
         let end = bytes.len() - self.suffix;
         if !bytes[..self.prefix].is_ascii() || !bytes[end..].is_ascii() {
             return false;
         }
+        if width > self.maximum_bytes {
+            return true;
+        }
         let field = &input[self.prefix..end];
         let value = field.as_bytes();
-        // An ASCII prefix one byte past the bound proves the field is
-        // overlong. Check the first byte before scanning a large prefix.
         if width > self.maximum
-            && (self.unicode.is_empty()
-                || !self.allowed[value[0] as usize]
-                || value[..=self.maximum].is_ascii())
+            && (!self.allowed[value[0] as usize] || value[..=self.maximum].is_ascii())
         {
             return true;
         }
-        let sample = &value[..width.min(SAMPLE)];
-        if value.last().is_some_and(|&b| !self.allowed[b as usize]) {
+        let head = &value[..width.min(SAMPLE)];
+        // The last bytes also reveal whether any of the last few
+        // characters is non-ASCII, even after a long ASCII prefix.
+        let tail = &value[width.saturating_sub(TAIL)..];
+        if tail.iter().rev().any(|&b| !self.allowed[b as usize]) {
             return true;
         }
-        // On short fields the byte and length checks cost less than range
-        // lookups. On longer Unicode fields inspect characters first.
-        let ascii = sample.is_ascii();
-        if (ascii || width <= 16)
-            && (sample.iter().any(|&b| !self.allowed[b as usize])
-                || (width > self.maximum && field.chars().nth(self.maximum).is_some()))
-        {
-            return true;
+        if head.is_ascii() && tail.is_ascii() {
+            return head.iter().any(|&b| !self.allowed[b as usize])
+                || (width > self.maximum && field.chars().nth(self.maximum).is_some());
         }
-        !ascii && self.rejects_unicode(field)
+        self.rejects_unicode(field)
     }
+}
+
+// Large classes such as \w and \d span many scripts. Use at most 8 KiB
+// for constant-time membership in the Basic Multilingual Plane. Small
+// classes and supplementary characters use the sorted ranges directly.
+fn bmp_bits(ranges: &[ClassUnicodeRange]) -> Box<[u64]> {
+    if ranges.len() < 64 {
+        return Box::default();
+    }
+    let mut bits = Vec::new();
+    for r in ranges {
+        let start = r.start() as usize;
+        let end = (r.end() as usize).min(u16::MAX as usize);
+        if start > end {
+            break;
+        }
+        // Ranges are sorted. Grow through the last word of this range,
+        // merging any ranges that share a word.
+        bits.resize(end / 64 + 1, 0u64);
+        for (index, word) in bits.iter_mut().enumerate().skip(start / 64) {
+            let offset = index * 64;
+            let lo = start.saturating_sub(offset);
+            let hi = (end - offset).min(63);
+            *word |= (u64::MAX << lo) & (u64::MAX >> (63 - hi));
+        }
+    }
+    bits.into_boxed_slice()
 }
 
 fn literal_width(parts: &[Expr]) -> Option<usize> {
@@ -239,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_unicode_membership_and_bounds_in_the_same_scan() {
+    fn checks_unicode_membership_and_bounds() {
         for limit in [16, 17, 31, 32, 33, 64, 256] {
             let filter = FieldFilter::compile(&format!("code=([a-z]{{1,{limit}}}):end")).unwrap();
             let value = "K".repeat(limit);
@@ -248,6 +284,41 @@ mod tests {
             let tail = "K".repeat(limit - 2);
             for prefix in ["a!", "K!", "ŪK", "ła"] {
                 assert!(filter.rejects(&format!("code={prefix}{tail}:end")));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_late_misses_across_scripts_and_folded_literals() {
+        let words = FieldFilter::compile(r"code=(\w+):end").unwrap();
+        let digits = FieldFilter::compile(r"(\d{1,32})").unwrap();
+        let letters = FieldFilter::compile("([a-z]+)").unwrap();
+        for n in [4, 6, 16, 32, 128] {
+            let prefix = "α雪".repeat(n);
+            assert!(!words.rejects(&format!("code={prefix}:end")));
+            for tail in ["!a", "×α雪α雪", "🦦"] {
+                assert!(words.rejects(&format!("code={prefix}{tail}:end")));
+            }
+            assert!(letters.rejects(&format!("{}Ūb", "a".repeat(n))));
+        }
+        assert!(!digits.rejects(&"٢३".repeat(16)));
+        assert!(digits.rejects(&format!("{}२", "٢३".repeat(16))));
+        let folded = FieldFilter::compile("k([0-9]{1,2})s").unwrap();
+        assert!(!folded.rejects("K12ſ"));
+    }
+
+    #[test]
+    fn unicode_membership_agrees_with_ranges_at_word_and_plane_boundaries() {
+        for pattern in [r"(\w+)", r"(\d+)", r"(\W+)", r"([\p{L}\p{N}]+)"] {
+            let filter = FieldFilter::compile(pattern).unwrap();
+            assert!(!filter.bmp.is_empty());
+            for point in (128..=0x10000).chain([0x10400, 0x1d7ff, 0x10ffff]) {
+                let Some(c) = char::from_u32(point) else {
+                    continue;
+                };
+                let i = filter.unicode.partition_point(|r| r.end() < c);
+                let expected = filter.unicode.get(i).is_some_and(|r| r.start() <= c);
+                assert_eq!(filter.allows(c), expected, "{pattern} U+{point:04X}");
             }
         }
     }

@@ -39,19 +39,19 @@ rules out both ``"code=abcde"`` and ``"code=éé"`` for the format above.
 Repetition bounds count characters. For example, ``\d{2,4}`` can match
 ``"١٢٣٤"`` and reject ``"١٢٣٤٥"`` early.
 
-If the first 65 bytes of a field are ASCII, the parser can immediately
-reject it under ``[a-z]{1,64}``. If those bytes include a multibyte
-character, the parser counts characters up to the first one past the
-limit.
+For a bounded class, the parser also computes the largest possible
+UTF-8 byte length, including case folds. For example, ``[a-z]{1,64}``
+can match 64 Kelvin signs (``K``), each three bytes wide. It can reject
+65 of them from the byte length alone. If the byte count is inconclusive,
+the parser checks the character count when needed.
 
-The parser checks the last byte and samples the first 32 bytes of the
-field. If that sample contains Unicode, the parser checks up to 32
-characters against the allowed ranges. On long multibyte fields this
-lets it reject an invalid character before counting the rest. For
-example, ``[a-z]+`` can match ``"ſſſſK"`` under case-insensitive matching
-and reject ``"ſſſſŪ"`` even though each byte in ``"Ū"`` occurs in either
-``"ſ"`` or ``"K"``. The full regex confirms possible matches and handles
-more complex patterns.
+The parser samples the first 32 and last six bytes of the field. If either
+sample contains Unicode, it checks up to 32 leading and six trailing
+characters. This lets it reject ``"α雪" * 32 + "!a"`` under ``\w+``
+without scanning every valid character. Broad classes such as ``\w``
+and ``\d`` use a bitmap of at most 8 KiB per compiled filter to check
+characters in the Basic Multilingual Plane. The full regex confirms
+possible matches, including fields with an unchecked middle.
 
 CPython wheels use the Python 3.11 stable ABI, so PyO3 can borrow the
 input's UTF-8 representation without creating a temporary bytes object

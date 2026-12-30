@@ -533,6 +533,13 @@ def test_class_bounds_follow_the_active_converter(fmt, prefix, suffix):
         ("[a-z]+", "KKKKſ", "KKKKℿ"),
         ("[a-z]+", "ſKſKab", "ſKſKŪb"),
         ("[a-z]+", "K" * 9, "K" * 8 + "ℿ"),
+        (r"\w{1,32}", "α雪" * 16, "α雪" * 16 + "α"),
+        (r"\d{1,32}", "٢३" * 16, "٢३" * 16 + "२"),
+        (r"\w+", "α雪" * 32, "α雪" * 32 + "!a"),
+        (r"\w+", "α雪" * 16, "α雪" * 16 + "×α雪α雪"),
+        (r"\d+", "٢३" * 16, "٢३" * 16 + "x1"),
+        ("[a-z]+", "a" * 64 + "K", "a" * 64 + "Ūb"),
+        ("[a-z]{1,64}", "K" * 64, "K" * 65),
         ("[a-z]{1,32}", "ſ" + "a" * 31, "ł" + "a" * 31),
         ("[a-z]{1,32}", "K" * 32, "K!" + "K" * 30),
         ("[a-z]{1,32}", "aſ" + "K" * 30, "a!" + "K" * 30),
@@ -575,6 +582,19 @@ def test_class_filter_preserves_unicode_and_character_bounds(
     assert result.spans == {"v": (len(prefix), len(prefix) + len(valid))}
     if pattern == "[a-z]+":
         assert parser.parse(row, case_sensitive=True) is None
+
+
+def test_field_byte_limit_excludes_case_folded_literals():
+    @with_pattern("[0-9]{1,2}")
+    def number(text):
+        return int(text)
+
+    parser = compile("k{v:Token}s", {"Token": number})
+    result = parser.parse("K12ſ")
+    assert result.named == {"v": 12}
+    assert result.spans == {"v": (1, 3)}
+    assert parser.parse("K123ſ") is None
+    assert parser.parse("K12ſ", case_sensitive=True) is None
 
 
 def test_invalid_first_character_still_checks_the_entire_input_for_null_bytes():
