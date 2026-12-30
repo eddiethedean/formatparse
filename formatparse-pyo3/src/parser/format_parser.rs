@@ -123,14 +123,26 @@ fn check_literals(
     }
     let end = input.len() - suffix;
     let mut unicode = false;
-    for (actual, expected) in [
-        (&input[..prefix], &format[..prefix]),
-        (&input[end..], &format[format.len() - suffix..]),
+    for (actual, expected, from_end) in [
+        (&input[..prefix], &format[..prefix], false),
+        (&input[end..], &format[format.len() - suffix..], true),
     ] {
         if actual == expected || (!sensitive && actual.eq_ignore_ascii_case(expected)) {
             continue;
         }
         if sensitive || actual.is_ascii() {
+            return LiteralMatch::Mismatch;
+        }
+        // From the outside edge the bytes stay aligned up to the first
+        // multibyte character. An ASCII difference before it is conclusive.
+        let mut pairs = actual.iter().zip(expected);
+        let differs = |(a, b): &(&u8, &u8)| !a.eq_ignore_ascii_case(b);
+        let first = if from_end {
+            pairs.rfind(differs)
+        } else {
+            pairs.find(differs)
+        };
+        if first.is_some_and(|(byte, _)| byte.is_ascii()) {
             return LiteralMatch::Mismatch;
         }
         unicode = true;
@@ -801,6 +813,15 @@ mod tests {
         assert!(matches!(check("kkαsſ"), LiteralMatch::Unicode));
         assert!(matches!(check("Kkαss"), LiteralMatch::Unicode));
         assert!(matches!(check("KKαss"), LiteralMatch::Field(range) if range == (2..4)));
+    }
+
+    #[test]
+    fn ascii_typos_outside_a_unicode_fold_still_reject_the_row() {
+        let check = |input: &str| check_literals(b"aak{v}sbb", input.as_bytes(), 3, 3, false);
+        assert!(matches!(check("A!Kxsbb"), LiteralMatch::Mismatch));
+        assert!(matches!(check("aakxſ!B"), LiteralMatch::Mismatch));
+        assert!(matches!(check("aaKxſ!B"), LiteralMatch::Mismatch));
+        assert!(matches!(check("AaKxſbB"), LiteralMatch::Unicode));
     }
 
     #[test]

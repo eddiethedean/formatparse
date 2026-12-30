@@ -489,6 +489,30 @@ def test_compiled_long_literal_suffix_miss(benchmark, value, from_end):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("side", ["prefix", "suffix"])
+@pytest.mark.parametrize("distance", [2, 33], ids=["near-end", "outside-precheck"])
+def test_compiled_long_literal_folded_miss(benchmark, side, distance):
+    """Reject an ASCII typo between the outside edge and a Unicode fold."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "a" * 512
+    suffix = "b" * 512
+    if side == "prefix":
+        prefix = "a" * distance + "k" + "a" * (511 - distance)
+    else:
+        suffix = "b" * (511 - distance) + "s" + "b" * distance
+    parser = compile(prefix + "{v:Word}" + suffix, {"Word": word})
+    row = prefix.replace("k", "K") + "x" + suffix.replace("s", "ſ")
+    assert parser.parse(row).spans == {"v": (512, 513)}
+    index = distance - 1 if side == "prefix" else len(row) - distance
+    wrong = row[:index] + "!" + row[index + 1 :]
+    assert benchmark(parser.parse, wrong) is None
+
+
+@pytest.mark.benchmark
 def test_compile_long_literal_word(benchmark):
     """Use a fresh cache key each round to measure parser construction alone."""
 
