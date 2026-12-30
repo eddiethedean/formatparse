@@ -12,7 +12,7 @@ pub(super) struct FieldFilter {
     maximum_bytes: usize,
     allowed: [bool; 256],
     unicode: Box<[ClassUnicodeRange]>,
-    bmp: Box<[u64]>,
+    bitmap: Box<[u64]>,
 }
 
 const SAMPLE: usize = 32;
@@ -64,8 +64,12 @@ impl FieldFilter {
         let ranges = class.ranges();
         let first = ranges.partition_point(|r| r.end().is_ascii());
         let unicode = &ranges[first..];
+        let bitmap = class_bits(unicode);
+        // Keep ranges crossing the bitmap boundary for their uncovered tail.
+        let covered = bitmap.len() * 64;
+        let remaining = unicode.partition_point(|r| (r.end() as usize) < covered);
         Some(Self {
-            bmp: bmp_bits(unicode),
+            bitmap,
             prefix,
             suffix,
             minimum: *lo,
@@ -74,7 +78,7 @@ impl FieldFilter {
             // therefore gives the widest possible UTF-8 encoding.
             maximum_bytes: hi.saturating_mul(ranges.last()?.end().len_utf8()),
             allowed,
-            unicode: unicode.into(),
+            unicode: unicode[remaining..].into(),
         })
     }
 
@@ -84,7 +88,7 @@ impl FieldFilter {
             return self.allowed[c as usize];
         }
         let point = c as usize;
-        if let Some(word) = self.bmp.get(point / 64) {
+        if let Some(word) = self.bitmap.get(point / 64) {
             return word & (1u64 << (point % 64)) != 0;
         }
         // Characters outside the bitmap often occur in runs from one
@@ -158,17 +162,17 @@ impl FieldFilter {
     }
 }
 
-// Large classes such as \w and \d span many scripts. Use at most 8 KiB
-// for constant-time membership in the Basic Multilingual Plane. Small
-// classes and supplementary characters use the sorted ranges directly.
-fn bmp_bits(ranges: &[ClassUnicodeRange]) -> Box<[u64]> {
+// Cover the Basic Multilingual Plane and Supplementary Multilingual Plane
+// with at most 16 KiB, independent of how fragmented the class is. Small
+// classes and higher planes use sorted ranges.
+fn class_bits(ranges: &[ClassUnicodeRange]) -> Box<[u64]> {
     if ranges.len() < 64 {
         return Box::default();
     }
     let mut bits = Vec::new();
     for r in ranges {
         let start = r.start() as usize;
-        let end = (r.end() as usize).min(u16::MAX as usize);
+        let end = (r.end() as usize).min(0x1_FFFF);
         if start > end {
             break;
         }
@@ -209,7 +213,7 @@ fn character_class(pattern: &str, fold: bool) -> Option<ClassUnicode> {
 
 #[cfg(test)]
 mod tests {
-    use super::FieldFilter;
+    use super::{character_class, FieldFilter};
 
     #[test]
     fn checks_only_the_field_and_leaves_possible_matches_to_the_regex() {
@@ -316,25 +320,40 @@ mod tests {
     }
 
     #[test]
-    fn unicode_membership_agrees_with_ranges_at_word_and_plane_boundaries() {
-        for pattern in [r"(\w+)", r"(\d+)", r"(\W+)", r"([\p{L}\p{N}]+)"] {
-            let filter = FieldFilter::compile(pattern).unwrap();
-            assert!(!filter.bmp.is_empty());
+    fn unicode_membership_agrees_with_ranges_across_all_planes() {
+        for pattern in [r"\w", r"\d", r"\W", r"[\p{L}\p{N}]"] {
+            let filter = FieldFilter::compile(&format!("({pattern}+)")).unwrap();
+            assert!(filter.bitmap.len() * 64 > 0x10000);
             let mut last = None;
-            for point in (128..=0x10000).chain([
-                0x10400, 0x10401, 0x1d7ce, 0x1d7ff, 0x1d800, 0x10400, 0x10ffff,
-            ]) {
-                let Some(c) = char::from_u32(point) else {
-                    continue;
-                };
-                let i = filter.unicode.partition_point(|r| r.end() < c);
-                let expected = filter.unicode.get(i).is_some_and(|r| r.start() <= c);
-                assert_eq!(
-                    filter.allows(c, &mut last),
-                    expected,
-                    "{pattern} U+{point:04X}"
-                );
+            let mut class = character_class(pattern, false).unwrap();
+            class.union(&character_class(pattern, true).unwrap());
+            let mut ranges = class.ranges().iter().peekable();
+            for c in '\0'..=char::MAX {
+                while ranges.peek().is_some_and(|r| r.end() < c) {
+                    ranges.next();
+                }
+                let expected = ranges.peek().is_some_and(|r| r.start() <= c);
+                assert_eq!(filter.allows(c, &mut last), expected, "{pattern} {c:?}");
             }
+        }
+    }
+
+    #[test]
+    fn fragmented_classes_keep_bitmap_lookups_and_ranges_crossing_the_boundary() {
+        let extra: String = (0..512)
+            .map(|i| char::from_u32(0x20100 + i * 256).unwrap())
+            .collect();
+        let filter =
+            FieldFilter::compile(&format!(r"([α雪𐐀\x{{1FFFE}}-\x{{20001}}{extra}]+)")).unwrap();
+        assert_eq!(filter.bitmap.len() * 64, 0x20000);
+        assert_eq!(filter.unicode[0].start(), '\u{1fffe}');
+        assert!(!filter.rejects("α雪𐐀\u{1ffff}\u{20000}\u{20001}"));
+        assert!(filter.rejects("α雪𐐀\u{1fffd}"));
+        assert!(filter.rejects("α雪𐐀\u{20002}"));
+        for c in extra.chars() {
+            assert!(!filter.rejects(&c.to_string()));
+            let next = char::from_u32(c as u32 + 1).unwrap();
+            assert!(filter.rejects(&next.to_string()));
         }
     }
 

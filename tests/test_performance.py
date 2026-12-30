@@ -656,6 +656,55 @@ def _benchmark_token_miss(
     assert benchmark(parser.parse, prefix + miss + suffix) is None
 
 
+def _benchmark_middle_miss(benchmark, pattern, half):
+    _benchmark_token_miss(
+        benchmark, True, True, pattern, "code=", ":end", half * 2, half + "!" + half
+    )
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "half",
+    [
+        pytest.param("𐐀" * 8, id="repeated"),
+        pytest.param("𐐀𐐁" * 4, id="same-range"),
+        pytest.param("𐐀𐌰" * 4, id="deseret-gothic"),
+        pytest.param("𐐀𐌀" * 4, id="deseret-old-italic"),
+        pytest.param("𐐀𝟙" * 4, id="deseret-digit"),
+        pytest.param("𐐀𐌰𝟙𠀀" * 2, id="four-ranges"),
+        pytest.param("𠀀𰀀" * 4, id="planes-2-and-3"),
+        pytest.param("α雪" * 4, id="greek-han"),
+    ],
+)
+def test_compiled_custom_converter_short_word_miss(benchmark, half):
+    """Compare repeated and alternating ranges with a miss inside the sample."""
+    _benchmark_middle_miss(benchmark, r"\w+", half)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "pattern, half",
+    [
+        pytest.param(r"\w+", "雪" + "a" * 30, id="word-start"),
+        pytest.param(r"\w+", "a" * 15 + "雪" + "a" * 15, id="word-middle"),
+        pytest.param(r"\w+", "a" * 29 + "雪", id="word-end"),
+        pytest.param(r"\d+", "１" + "1" * 30, id="digits-start"),
+        pytest.param(r"\d+", "1" * 29 + "１", id="digits-end"),
+    ],
+)
+def test_compiled_custom_converter_mostly_ascii_miss(benchmark, pattern, half):
+    """A single wide character in each half sends ASCII runs through Unicode checks."""
+    _benchmark_middle_miss(benchmark, pattern, half)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("count", [252, 253, 255, 512])
+def test_compiled_custom_converter_fragmented_class_miss(benchmark, count):
+    """Adding distant singletons must keep Greek and Han lookups fast."""
+    extra = "".join(chr(0x20000 + i * 256) for i in range(count))
+    _benchmark_middle_miss(benchmark, f"[α雪{extra}]+", "α雪" * 4)
+
+
 @pytest.mark.benchmark
 @pytest.mark.parametrize(
     "pattern, value, suffix",
