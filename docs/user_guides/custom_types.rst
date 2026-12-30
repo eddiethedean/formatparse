@@ -39,10 +39,17 @@ a converter error).
 When parsing many rows with the same converters, pass the mapping to
 :func:`compile` once and reuse the parser. Each call to
 :meth:`FormatParser.parse` checks the current ``pattern`` and
-``regex_group_count`` before matching. For patterns independent of the
-time locale, unchanged converter metadata lets the parser reuse its regex
-without consulting the shared cache. Two parsers can share a compiled
-regex while calling different converter functions.
+``regex_group_count`` before matching. When these match the original
+settings and the format is independent of the time locale, the parser
+can reuse its regex without consulting the shared cache.
+
+If you change the pattern on a single Python converter function, the
+first call looks up or compiles the replacement. The parser remembers
+one replacement alongside its original regex for subsequent rows.
+This optimization applies to ordinary strings without a composed parser
+or a time locale dependency. Per-call overrides leave the saved replacement
+alone. Two parsers can share a compiled regex while calling different
+converter functions.
 
 Deferred conversion
 -------------------

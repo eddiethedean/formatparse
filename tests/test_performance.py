@@ -424,6 +424,20 @@ def test_compiled_custom_converter(benchmark, pattern, text, expected):
 
 
 @pytest.mark.benchmark
+def test_compiled_custom_converter_miss_after_mutation(benchmark):
+    """Measure repeated misses after the first lookup of a new pattern."""
+
+    def hex_number(value):
+        return int(value, 16)
+
+    hex_number.pattern = "[0-9]+"
+    parser = compile("{n:HexNumber}", extra_types={"HexNumber": hex_number})
+    hex_number.pattern = "[0-9a-f]+"
+    assert parser.parse("ff").named == {"n": 255}
+    assert benchmark(parser.parse, "bad-42 | Rome") is None
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize("hits", [1, 9], ids=["miss-heavy", "hit-heavy"])
 @pytest.mark.parametrize(
     "method", ["is_match", "match_mask", "deferred_parse", "deferred_batch"]

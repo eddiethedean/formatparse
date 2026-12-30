@@ -120,6 +120,15 @@ impl ConverterMetadata {
 pub(crate) struct FunctionPattern {
     pattern: Py<PyString>,
     count: GroupCount,
+    replacement: Mutex<Option<Replacement>>,
+}
+
+// Retain at most one replacement per binding. The shared parser owns only
+// regex metadata, so this cannot retain another caller's converter.
+struct Replacement {
+    pattern: Py<PyString>,
+    count: GroupCount,
+    parser: Arc<FormatParser>,
 }
 
 impl FunctionPattern {
@@ -139,6 +148,7 @@ impl FunctionPattern {
                 .then(|| Self {
                     pattern: PyString::new(py, fragment).unbind(),
                     count: parser.group_counts[name],
+                    replacement: Mutex::new(None),
                 })
         })
     }
@@ -158,31 +168,75 @@ impl FunctionPattern {
         let get = |key: &Bound<'py, PyString>| dict.get_item(key).ok().flatten();
         let pattern = get(pyo3::intern!(py, "pattern"));
         // A str subclass may override equality or carry a composed parser.
-        let metadata = if pattern.as_ref().is_some_and(|pat| {
-            pat.is_exact_instance_of::<PyString>() && pat.eq(self.pattern.bind(py)).unwrap_or(false)
-        }) {
-            // If pattern is the only attribute, neither optional key exists.
-            if self.count == GroupCount::Missing && dict.len() == 1 {
-                return Ok(None);
-            }
-            let child = get(pyo3::intern!(py, "_formatparse_composed_parser")).and_then(|obj| {
-                ConverterMetadata::composed_source(obj, &parser.source.custom_patterns[name])
-            });
-            let count = GroupCount::from_value(get(pyo3::intern!(py, "regex_group_count")));
-            if child.is_none() && count == self.count {
-                return Ok(None);
-            }
-            ConverterMetadata {
-                pattern: Some(parser.source.custom_patterns[name].clone()),
-                child,
-                count,
-            }
-        } else {
-            ConverterMetadata::from_attributes(py, pattern, get)
+        let Some(pat) = pattern
+            .as_ref()
+            .and_then(|pat| pat.cast_exact::<PyString>().ok())
+        else {
+            let metadata = ConverterMetadata::from_attributes(py, pattern, get);
+            return Self::resolve(py, parser, name, metadata).map(Some);
         };
+        // With @with_pattern the only other attribute is often the
+        // group count. Check for a composed parser only if a key remains.
+        let size = dict.len();
+        let declared = (size > 1)
+            .then(|| get(pyo3::intern!(py, "regex_group_count")))
+            .flatten();
+        if size > 1 + usize::from(declared.is_some()) {
+            if let Some(obj) = get(pyo3::intern!(py, "_formatparse_composed_parser")) {
+                let pattern = pat.extract::<String>().ok();
+                let metadata = ConverterMetadata {
+                    child: pattern
+                        .as_deref()
+                        .and_then(|s| ConverterMetadata::composed_source(obj, s)),
+                    pattern,
+                    count: GroupCount::from_value(declared),
+                };
+                return Self::resolve(py, parser, name, metadata).map(Some);
+            }
+        }
+        let count = GroupCount::from_value(declared);
+        if count == self.count && pat.as_any().eq(self.pattern.bind(py))? {
+            return Ok(None);
+        }
+        // Identity is sufficient for an immutable exact str. Never hold
+        // this lock during Python callbacks, compilation or matching.
+        {
+            let slot = self.replacement.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(last) = slot.as_ref() {
+                if count == last.count && pat.is(&last.pattern) {
+                    return Ok(Some(Arc::clone(&last.parser)));
+                }
+            }
+        }
+        let metadata = ConverterMetadata {
+            pattern: pat.extract::<String>().ok(),
+            child: None,
+            count,
+        };
+        let updated = Self::resolve(py, parser, name, metadata)?;
+        let replacement = Replacement {
+            pattern: pat.clone().unbind(),
+            count,
+            parser: Arc::clone(&updated),
+        };
+        let old = self
+            .replacement
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(replacement);
+        drop(old);
+        Ok(Some(updated))
+    }
+
+    fn resolve(
+        py: Python<'_>,
+        parser: &FormatParser,
+        name: &str,
+        metadata: ConverterMetadata,
+    ) -> PyResult<Arc<FormatParser>> {
         let mut snapshot = ConverterSnapshot::default();
         snapshot.insert(name, metadata);
-        lookup(py, &parser.pattern, snapshot).map(Some)
+        lookup(py, &parser.pattern, snapshot)
     }
 }
 

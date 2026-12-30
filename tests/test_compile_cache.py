@@ -293,3 +293,49 @@ def test_new_group_count_is_read_once_on_a_miss():
     with pytest.raises(IndexError, match="regex_group_count"):
         parser.parse("42")
     assert word.regex_group_count.reads == 1
+
+
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_compiled_parser_tracks_successive_pattern_changes(factory):
+    def token(text):
+        return text.upper()
+
+    token.pattern = "[0-9]+"
+    parser = factory("{v:Token}", {"Token": token})
+    token.pattern = "[a-z]+"
+    assert parser.parse("12") is None
+    assert parser.match_mask(["12", "ab"]) == [False, True]
+    assert parser.count_matches("12 ab cd") == 2
+    assert parser.parse("ab").named == {"v": "AB"}
+    saved = parser.parse("ab", evaluate_result=False)
+
+    @with_pattern("[a-z]+")
+    def override(text):
+        return text[::-1]
+
+    assert parser.parse("ab", extra_types={"Token": override}).named == {"v": "ba"}
+    assert parser.parse("ab").named == {"v": "AB"}
+    token.__dict__ = {"pattern": "é+"}
+    assert parser.parse("ab") is None
+    assert parser.parse("éé").spans == {"v": (0, 2)}
+    token.pattern = "[0-9]+"
+    assert not parser.is_match("éé")
+    assert parser.parse("12").named == {"v": "12"}
+    assert saved.evaluate_result().named == {"v": "AB"}
+
+
+def test_replacement_revalidates_group_count_even_on_misses():
+    @with_pattern("[0-9]+")
+    def token(text):
+        return text
+
+    parser = compile("{v:Token}", {"Token": token})
+    token.pattern = "([a-z]+)"
+    token.regex_group_count = 1
+    assert parser.parse("12") is None
+    assert parser.parse("ab").named == {"v": "ab"}
+    token.regex_group_count = 0
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse("12")
+    token.regex_group_count = 1
+    assert parser.parse("ab").spans == {"v": (0, 2)}
