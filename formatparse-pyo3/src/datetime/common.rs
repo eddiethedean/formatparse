@@ -113,6 +113,13 @@ pub fn extract_seconds(cap: Option<regex::Match>) -> PyResult<u8> {
     })
 }
 
+fn parse_meridiem_hour(text: &str) -> PyResult<u8> {
+    text.parse::<u8>()
+        .ok()
+        .filter(|hour| (1..=12).contains(hour))
+        .ok_or_else(|| PyValueError::new_err("Invalid hour: AM/PM requires an hour from 1 to 12"))
+}
+
 /// Parse time string with optional AM/PM indicator
 /// Returns (hour, minute, second) in 24-hour format
 pub fn parse_time_with_ampm(time_str: &str) -> Result<(u8, u8, u8), PyErr> {
@@ -123,12 +130,7 @@ pub fn parse_time_with_ampm(time_str: &str) -> Result<(u8, u8, u8), PyErr> {
     if let Some(ampm_idx) = time_str.to_uppercase().find("AM") {
         let time_part = &time_str[..ampm_idx].trim();
         if let Some(caps) = RE_TIME_24H.captures(time_part) {
-            hour = caps
-                .get(1)
-                .unwrap()
-                .as_str()
-                .parse()
-                .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid hour"))?;
+            hour = parse_meridiem_hour(&caps[1])?;
             minute =
                 caps.get(2).unwrap().as_str().parse().map_err(|_| {
                     PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute")
@@ -142,12 +144,7 @@ pub fn parse_time_with_ampm(time_str: &str) -> Result<(u8, u8, u8), PyErr> {
     } else if let Some(pm_idx) = time_str.to_uppercase().find("PM") {
         let time_part = &time_str[..pm_idx].trim();
         if let Some(caps) = RE_TIME_24H.captures(time_part) {
-            hour = caps
-                .get(1)
-                .unwrap()
-                .as_str()
-                .parse()
-                .map_err(|_| PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid hour"))?;
+            hour = parse_meridiem_hour(&caps[1])?;
             minute =
                 caps.get(2).unwrap().as_str().parse().map_err(|_| {
                     PyErr::new::<pyo3::exceptions::PyValueError, _>("Invalid minute")
