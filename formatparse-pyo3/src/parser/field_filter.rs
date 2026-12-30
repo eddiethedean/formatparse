@@ -11,7 +11,8 @@ pub(super) struct FieldFilter {
     maximum: usize,
     maximum_bytes: usize,
     allowed: [bool; 256],
-    unicode: UnicodeSet,
+    unicode: Box<[ClassUnicodeRange]>,
+    bitmap: Box<[u64]>,
 }
 
 const SAMPLE: usize = 32;
@@ -61,7 +62,14 @@ impl FieldFilter {
             }
         }
         let ranges = class.ranges();
+        let first = ranges.partition_point(|r| r.end().is_ascii());
+        let unicode = &ranges[first..];
+        let bitmap = class_bits(unicode);
+        // Keep ranges crossing the bitmap boundary for their uncovered tail.
+        let covered = bitmap.len() * 64;
+        let remaining = unicode.partition_point(|r| (r.end() as usize) < covered);
         Some(Self {
+            bitmap,
             prefix,
             suffix,
             minimum: *lo,
@@ -70,34 +78,36 @@ impl FieldFilter {
             // therefore gives the widest possible UTF-8 encoding.
             maximum_bytes: hi.saturating_mul(ranges.last()?.end().len_utf8()),
             allowed,
-            unicode: UnicodeSet::new(ranges),
+            unicode: unicode[remaining..].into(),
         })
     }
 
-    fn rejects_unicode(&self, field: &str) -> bool {
-        match &self.unicode {
-            UnicodeSet::Bitmap(bitmap) => self.rejects_sample(field, |c| !bitmap.contains(c)),
-            UnicodeSet::Ranges(ranges) => {
-                let mut last: Option<&ClassUnicodeRange> = None;
-                self.rejects_sample(field, |c| {
-                    if c.is_ascii() {
-                        return !self.allowed[c as usize];
-                    }
-                    // Reuse a range across both ends of the field.
-                    if last.is_some_and(|r| r.start() <= c && c <= r.end()) {
-                        return false;
-                    }
-                    let i = ranges.partition_point(|r| r.end() < c);
-                    last = ranges.get(i);
-                    last.is_none_or(|r| r.start() > c)
-                })
-            }
+    #[inline]
+    fn allows<'a>(&'a self, c: char, last: &mut Option<&'a ClassUnicodeRange>) -> bool {
+        if c.is_ascii() {
+            return self.allowed[c as usize];
         }
+        let point = c as usize;
+        if let Some(word) = self.bitmap.get(point / 64) {
+            return word & (1u64 << (point % 64)) != 0;
+        }
+        // Characters outside the bitmap often occur in runs from one
+        // script. Reuse its range across both ends of this field.
+        if last.is_some_and(|r| r.start() <= c && c <= r.end()) {
+            return true;
+        }
+        let i = self.unicode.partition_point(|r| r.end() < c);
+        *last = self.unicode.get(i);
+        last.is_some_and(|r| r.start() <= c)
     }
 
-    // Check both ends independently of the length of the valid prefix.
-    fn rejects_sample(&self, field: &str, mut invalid: impl FnMut(char) -> bool) -> bool {
+    // Check the ends independently of the length of the valid prefix.
+    // Bound expensive range lookups even when consecutive characters
+    // belong to different scripts.
+    fn rejects_unicode(&self, field: &str) -> bool {
         let mut chars = field.chars();
+        let mut last = None;
+        let mut invalid = |c| !self.allows(c, &mut last);
         // Reject invalid starts before counting a long bounded field.
         if chars.by_ref().take(START).any(&mut invalid) {
             return true;
@@ -152,77 +162,31 @@ impl FieldFilter {
     }
 }
 
-// Large classes such as \w span many scripts. Index all Unicode planes
-// in 256-code-point pages, sharing empty pages and fully covered pages.
-// One-byte indices bound the index to 4352 bytes and page data to 8 KiB.
-enum UnicodeSet {
-    Ranges(Box<[ClassUnicodeRange]>),
-    Bitmap(Bitmap),
-}
-
-struct Bitmap {
-    pages: Box<[u8]>,
-    bits: Box<[[u64; 4]]>,
-}
-
-impl UnicodeSet {
-    fn new(ranges: &[ClassUnicodeRange]) -> Self {
-        let first = ranges.partition_point(|r| r.end().is_ascii());
-        let non_ascii = &ranges[first..];
-        if non_ascii.len() >= 64 {
-            // Include ASCII so a mixed field needs only one lookup per character.
-            if let Some(bitmap) = Bitmap::new(ranges) {
-                return Self::Bitmap(bitmap);
-            }
+// Cover the Basic Multilingual Plane and Supplementary Multilingual Plane
+// with at most 16 KiB, independent of how fragmented the class is. Small
+// classes and higher planes use sorted ranges.
+fn class_bits(ranges: &[ClassUnicodeRange]) -> Box<[u64]> {
+    if ranges.len() < 64 {
+        return Box::default();
+    }
+    let mut bits = Vec::new();
+    for r in ranges {
+        let start = r.start() as usize;
+        let end = (r.end() as usize).min(0x1_FFFF);
+        if start > end {
+            break;
         }
-        Self::Ranges(non_ascii.into())
-    }
-}
-
-impl Bitmap {
-    fn new(ranges: &[ClassUnicodeRange]) -> Option<Self> {
-        let mut pages = vec![0; ranges.last()?.end() as usize / 256 + 1];
-        let mut bits = vec![[0; 4], [u64::MAX; 4]];
-        for r in ranges {
-            let start = r.start() as usize;
-            let end = r.end() as usize;
-            let covered = &mut pages[..=end / 256];
-            for (page, index) in covered.iter_mut().enumerate().skip(start / 256) {
-                let lo = start.saturating_sub(page * 256);
-                let hi = (end - page * 256).min(255);
-                if lo == 0 && hi == 255 {
-                    *index = 1;
-                    continue;
-                }
-                // Sorted, disjoint ranges can share a partial page.
-                if *index == 0 {
-                    // Fall back to ranges if the class needs too many partial pages.
-                    *index = u8::try_from(bits.len()).ok()?;
-                    bits.push([0; 4]);
-                }
-                let words = &mut bits[*index as usize][..=hi / 64];
-                for (i, word) in words.iter_mut().enumerate().skip(lo / 64) {
-                    let first = lo.saturating_sub(i * 64);
-                    let last = (hi - i * 64).min(63);
-                    *word |= (u64::MAX << first) & (u64::MAX >> (63 - last));
-                }
-            }
+        // Ranges are sorted. Grow through the last word of this range,
+        // merging any ranges that share a word.
+        bits.resize(end / 64 + 1, 0u64);
+        for (index, word) in bits.iter_mut().enumerate().skip(start / 64) {
+            let offset = index * 64;
+            let lo = start.saturating_sub(offset);
+            let hi = (end - offset).min(63);
+            *word |= (u64::MAX << lo) & (u64::MAX >> (63 - hi));
         }
-        Some(Self {
-            pages: pages.into(),
-            bits: bits.into(),
-        })
     }
-
-    #[inline]
-    fn contains(&self, c: char) -> bool {
-        let point = c as usize;
-        let Some(&page) = self.pages.get(point / 256) else {
-            return false;
-        };
-        let word = self.bits[page as usize][point / 64 % 4];
-        word & (1u64 << (point % 64)) != 0
-    }
+    bits.into_boxed_slice()
 }
 
 fn literal_width(parts: &[Expr]) -> Option<usize> {
@@ -249,7 +213,7 @@ fn character_class(pattern: &str, fold: bool) -> Option<ClassUnicode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{character_class, FieldFilter, UnicodeSet};
+    use super::{character_class, FieldFilter};
 
     #[test]
     fn checks_only_the_field_and_leaves_possible_matches_to_the_regex() {
@@ -356,12 +320,11 @@ mod tests {
     }
 
     #[test]
-    fn unicode_bitmap_agrees_with_ranges_across_all_planes() {
+    fn unicode_membership_agrees_with_ranges_across_all_planes() {
         for pattern in [r"\w", r"\d", r"\W", r"[\p{L}\p{N}]"] {
             let filter = FieldFilter::compile(&format!("({pattern}+)")).unwrap();
-            let UnicodeSet::Bitmap(bitmap) = filter.unicode else {
-                panic!("expected a bitmap for {pattern}");
-            };
+            assert!(filter.bitmap.len() * 64 > 0x10000);
+            let mut last = None;
             let mut class = character_class(pattern, false).unwrap();
             class.union(&character_class(pattern, true).unwrap());
             let mut ranges = class.ranges().iter().peekable();
@@ -370,27 +333,27 @@ mod tests {
                     ranges.next();
                 }
                 let expected = ranges.peek().is_some_and(|r| r.start() <= c);
-                assert_eq!(bitmap.contains(c), expected, "{pattern} {c:?}");
+                assert_eq!(filter.allows(c, &mut last), expected, "{pattern} {c:?}");
             }
         }
     }
 
     #[test]
-    fn fragmented_classes_fall_back_to_ranges_without_wrapping_page_indices() {
-        // Two indices are reserved for empty and full pages.
-        let mut chars: String = (0..254)
-            .map(|i| char::from_u32(0x20000 + i * 256 + i).unwrap())
+    fn fragmented_classes_keep_bitmap_lookups_and_ranges_crossing_the_boundary() {
+        let extra: String = (0..512)
+            .map(|i| char::from_u32(0x20100 + i * 256).unwrap())
             .collect();
-        let bitmap = FieldFilter::compile(&format!("([{chars}]+)")).unwrap();
-        chars.push('\u{2fefe}');
-        let fallback = FieldFilter::compile(&format!("([{chars}]+)")).unwrap();
-        assert!(matches!(bitmap.unicode, UnicodeSet::Bitmap(_)));
-        assert!(matches!(fallback.unicode, UnicodeSet::Ranges(_)));
-        for (i, c) in chars.chars().enumerate() {
-            assert_eq!(bitmap.rejects(&c.to_string()), i == 254);
-            assert!(!fallback.rejects(&c.to_string()));
+        let filter =
+            FieldFilter::compile(&format!(r"([α雪𐐀\x{{1FFFE}}-\x{{20001}}{extra}]+)")).unwrap();
+        assert_eq!(filter.bitmap.len() * 64, 0x20000);
+        assert_eq!(filter.unicode[0].start(), '\u{1fffe}');
+        assert!(!filter.rejects("α雪𐐀\u{1ffff}\u{20000}\u{20001}"));
+        assert!(filter.rejects("α雪𐐀\u{1fffd}"));
+        assert!(filter.rejects("α雪𐐀\u{20002}"));
+        for c in extra.chars() {
+            assert!(!filter.rejects(&c.to_string()));
             let next = char::from_u32(c as u32 + 1).unwrap();
-            assert!(fallback.rejects(&next.to_string()));
+            assert!(filter.rejects(&next.to_string()));
         }
     }
 
