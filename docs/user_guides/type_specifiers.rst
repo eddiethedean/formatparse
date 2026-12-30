@@ -26,6 +26,10 @@ See :doc:`patterns` for full syntax.
 - ``brace`` — literal ``{`` / ``}`` in captures
 - **Custom name** — key in ``extra_types`` (``@with_pattern``)
 
+Integer fields accept values from ``-9223372036854775808`` to
+``9223372036854775807`` inclusive. For example, ``{n:x}`` reads
+``-0x8000000000000000`` as the lower limit.
+
 Width, alignment (``<``, ``>``, ``^``), fill, and precision follow Python
 ``format()``-style rules where supported. See :doc:`patterns` and
 :doc:`datetime_parsing`.
