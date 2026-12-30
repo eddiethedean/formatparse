@@ -442,6 +442,29 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
 
 @pytest.mark.benchmark
 @pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+def test_compiled_custom_converter_prefix_miss(benchmark, decorated, changed):
+    """Reject a wrong prefix while the converter still has an explicit regex."""
+
+    def hex_number(value):
+        return int(value, 16)
+
+    initial = "[0-9]+" if changed else "[0-9a-f]+"
+    if decorated:
+        with_pattern(initial)(hex_number)
+    else:
+        hex_number.pattern = initial
+    parser = compile("code={n:HexNumber}", extra_types={"HexNumber": hex_number})
+    if changed:
+        assert parser.parse("code=ff") is None
+        hex_number.pattern = "[0-9a-f]+"
+    assert parser.parse("code=ff").named == {"n": 255}
+    assert parser.parse("code=zz") is None
+    assert benchmark(parser.parse, "bad-42 | Rome") is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
 @pytest.mark.parametrize(
     "pattern, hit, miss",
     [

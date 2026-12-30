@@ -30,7 +30,7 @@ To install from source, you'll need Rust and maturin:
 Requirements
 ------------
 
-- Python 3.8+
+- Python 3.11+
 - Rust 1.83+ (for building from source)
 - maturin (for building from source)
 

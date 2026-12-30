@@ -10,7 +10,7 @@ Quick setup
 -----------
 
 1. Fork and clone the repository.
-2. Create a virtual environment (Python 3.8+).
+2. Create a virtual environment (Python 3.11+).
 3. Install Rust 1.83+ from https://rustup.rs/
 4. Build the extension::
 

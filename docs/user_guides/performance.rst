@@ -32,12 +32,14 @@ The parser still validates the input and checks live converter metadata.
 
 The check uses up to 32 ASCII bytes at each end and leaves optional
 layouts, flexible whitespace and Unicode case folding to the matcher.
-You can measure repeated misses after deleting a converter's pattern with
-the following command.
+CPython wheels use the Python 3.11 stable ABI, so PyO3 can borrow the
+input's UTF-8 representation without creating a temporary bytes object
+for every row. You can benchmark prefix misses with the original regex
+and a replacement regex, or test both ends after deleting the pattern.
 
 .. code-block:: console
 
-   $ python -m pytest tests/test_performance.py -k compiled_custom_converter_miss_after_deletion --benchmark-only
+   $ python -m pytest tests/test_performance.py -k 'converter_prefix_miss or converter_miss_after_deletion' --benchmark-only
 
 Small batches
 -------------
