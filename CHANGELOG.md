@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `parse_batch` skips an intermediate copy of list and tuple inputs, reducing overhead for small batches and peak Python memory for large batches (#237).
-- Compiled parsers check live converter metadata on each call. With a single Python converter function, they reuse the compiled regex after you add, change or delete its pattern. Simple single-field custom patterns also skip capture allocation on hits and misses (#235).
+- Compiled parsers can reject rows with a mismatched literal prefix or suffix before running the regex. They still check live converter metadata and can reuse the compiled regex after you add, change or delete a single converter function's pattern (#235).
 
 ### Fixed
 

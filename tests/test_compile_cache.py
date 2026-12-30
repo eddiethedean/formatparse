@@ -415,3 +415,66 @@ def test_replacement_revalidates_group_count_even_on_misses():
         parser.parse("12")
     token.regex_group_count = 1
     assert parser.parse("ab").spans == {"v": (0, 2)}
+
+
+@pytest.mark.parametrize("miss", ["wrong=ff:end", "code=ff:bad", ""])
+def test_literal_miss_still_validates_live_converters(miss):
+    class Count:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            return 1
+
+    def token(text):
+        return text.upper()
+
+    token.pattern = "[0-9]+"
+    parser = compile("code={v:Token}:end", {"Token": token})
+    del token.pattern
+    assert parser.parse(miss) is None
+    token.regex_group_count = Count()
+    assert parser.parse(miss, evaluate_result=False) is None
+    assert token.regex_group_count.reads == 1
+    token.pattern = "[a-z]+"
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse(miss)
+    assert token.regex_group_count.reads == 2
+    token.regex_group_count = 0
+    assert parser.parse("CODE=ff:END").named == {"v": "FF"}
+    assert parser.parse("CODE=ff:end", case_sensitive=True) is None
+    assert parser.parse("code=ff:END", case_sensitive=True) is None
+
+    @with_pattern("(abc)")
+    def invalid(text):
+        return text
+
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse(miss, extra_types={"Token": invalid})
+    with pytest.raises(ValueError, match="null byte"):
+        parser.parse(miss + "\0")
+
+
+@pytest.mark.parametrize(
+    "fmt, text",
+    [
+        ("Key={v:Token}:keys", "Key=ff:Keyſ"),
+        ("code=  {v:Token}:end ", "code=\tff:end"),
+        ("x{{{v:Token}}}y", "x{ff}y"),
+        ("code={pre?}:{v:Token}:end", "code=ff:end"),
+    ],
+)
+def test_literal_checks_preserve_regex_and_optional_matches(fmt, text):
+    @with_pattern("[a-z]+")
+    def token(value):
+        return value.upper()
+
+    parser = compile(fmt, {"Token": token})
+    for keep_pattern in (True, False):
+        if not keep_pattern:
+            del token.pattern
+        result = parser.parse(text)
+        assert result.named == {"v": "FF"}
+        start = text.index("ff")
+        assert result.spans == {"v": (start, start + 2)}
+        assert result.span == (0, len(text))

@@ -35,6 +35,7 @@ pub(crate) fn merge_call_extra_types(
     Ok(Some(merged))
 }
 
+#[inline]
 pub(super) fn validate_input(string: &str) -> PyResult<()> {
     validate_input_length(string).map_err(PyValueError::new_err)?;
     if string.contains('\0') {
@@ -100,6 +101,9 @@ impl FormatParser {
         Ok(list)
     }
 
+    // Keep converter merging and the general match path out of the
+    // short path for a literal mismatch.
+    #[inline(never)]
     fn with_compiled<T>(
         &self,
         py: Python<'_>,
@@ -234,6 +238,7 @@ impl FormatParser {
     /// Merges ``extra_types`` from compile time with any ``extra_types`` passed here
     /// (call-time wins on duplicate keys).
     #[pyo3(signature = (string, case_sensitive=false, extra_types=None, evaluate_result=true))]
+    #[inline]
     fn parse(
         &self,
         py: Python<'_>,
@@ -252,7 +257,21 @@ impl FormatParser {
             validate_input(utf8.as_str())?;
             utf8.as_str()
         };
+        // A fixed literal can rule out the match, but a changed converter
+        // must still report invalid metadata, even on a rejected row.
+        let mismatch = self.literal_mismatch(string, case_sensitive);
+        if mismatch && extra_types.is_none() {
+            if let (Some(function), Some(types)) =
+                (&self.function_pattern, &self.stored_extra_types)
+            {
+                function.validate_miss(py, self, types)?;
+                return Ok(None);
+            }
+        }
         self.with_compiled(py, extra_types, |parser, converters| {
+            if mismatch {
+                return Ok(None);
+            }
             let result =
                 parser.parse_internal(string, case_sensitive, converters, evaluate_result)?;
             crate::result::normalize_optional_python_result_spans(result, string)

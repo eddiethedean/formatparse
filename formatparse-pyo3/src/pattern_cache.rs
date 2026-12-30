@@ -158,18 +158,66 @@ impl FunctionPattern {
         })
     }
 
-    pub(crate) fn refresh<'py>(
-        &self,
+    #[inline]
+    fn attributes<'py>(
         py: Python<'py>,
-        parser: &FormatParser,
-        types: &Converters,
-    ) -> PyResult<Option<Arc<FormatParser>>> {
-        // The function's entire __dict__ can be replaced between rows.
+        types: &'py Converters,
+    ) -> PyResult<(&'py str, Bound<'py, PyDict>)> {
+        // The entire function dictionary can be replaced between rows.
         let (name, converter) = types.iter().next().expect("bound function");
         let dict = converter
             .bind(py)
             .getattr(pyo3::intern!(py, "__dict__"))?
             .cast_into::<PyDict>()?;
+        Ok((name, dict))
+    }
+
+    #[inline(always)]
+    pub(crate) fn validate_miss(
+        &self,
+        py: Python<'_>,
+        parser: &FormatParser,
+        types: &Converters,
+    ) -> PyResult<()> {
+        let (name, dict) = Self::attributes(py, types)?;
+        if self.pattern.is_none() || self.fallback.get().is_some() {
+            // A lone group count leaves no room for a pattern. Preserve
+            // __index__ callbacks when the count is not an ordinary int.
+            match dict.len() {
+                0 => return Ok(()),
+                1 => {
+                    if let Ok(Some(declared)) =
+                        dict.get_item(pyo3::intern!(py, "regex_group_count"))
+                    {
+                        if !declared.is_exact_instance_of::<pyo3::types::PyInt>() {
+                            GroupCount::from_value(Some(declared));
+                        }
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.refresh_dict(parser, name, &dict).map(drop)
+    }
+
+    pub(crate) fn refresh(
+        &self,
+        py: Python<'_>,
+        parser: &FormatParser,
+        types: &Converters,
+    ) -> PyResult<Option<Arc<FormatParser>>> {
+        let (name, dict) = Self::attributes(py, types)?;
+        self.refresh_dict(parser, name, &dict)
+    }
+
+    fn refresh_dict<'py>(
+        &self,
+        parser: &FormatParser,
+        name: &str,
+        dict: &Bound<'py, PyDict>,
+    ) -> PyResult<Option<Arc<FormatParser>>> {
+        let py = dict.py();
         let get = |key: &Bound<'py, PyString>| dict.get_item(key).ok().flatten();
         let size = dict.len();
         let pattern = (size != 0)

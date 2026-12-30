@@ -50,6 +50,8 @@ pub(crate) struct CompiledFields {
     pub nested_parsers: Vec<Option<Arc<FormatParser>>>,
     pub field_count: usize,
     whole_input: bool,
+    prefix_len: usize,
+    suffix_len: usize,
 }
 
 #[pyclass(module = "_formatparse", from_py_object)]
@@ -312,8 +314,27 @@ impl FormatParser {
                 .strip_prefix('(')
                 .and_then(|s| s.strip_suffix(')'))
                 .is_some_and(|body| !body.contains(['(', ')']));
+        let optional = super::optional::OptionalFields::compile(&source.format)?.map(Arc::new);
+        // Bound the extra work on hits. Stop at escaped braces and leave
+        // flexible whitespace, Unicode literals and optional layouts to the regex.
+        const MAX_LITERAL_CHECK: usize = 32;
+        let (mut prefix_len, mut suffix_len) = (0, 0);
+        if optional.is_none() && field_count != 0 {
+            let fmt = &source.format;
+            if let Some((prefix, _)) = fmt.split_once(['{', '}']) {
+                let prefix = prefix.trim_end();
+                if prefix.is_ascii() {
+                    prefix_len = prefix.len().min(MAX_LITERAL_CHECK);
+                }
+            }
+            if let Some((_, suffix)) = fmt.rsplit_once(['{', '}']) {
+                if suffix.is_ascii() && suffix.trim_end() == suffix {
+                    suffix_len = suffix.len().min(MAX_LITERAL_CHECK);
+                }
+            }
+        }
         Ok(Self {
-            optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
+            optional,
             pattern: source.format.clone(),
             source,
             group_counts,
@@ -337,6 +358,8 @@ impl FormatParser {
                 nested_parsers,
                 field_count,
                 whole_input,
+                prefix_len,
+                suffix_len,
             }),
             name_mapping,
             function_pattern: None,
@@ -451,6 +474,37 @@ impl FormatParser {
             });
         }
         Ok(None)
+    }
+
+    #[inline]
+    pub(super) fn literal_mismatch(&self, string: &str, case_sensitive: bool) -> bool {
+        let input = string.as_bytes();
+        let format = self.pattern.as_bytes();
+        if self.fields.prefix_len == 0 && self.fields.suffix_len == 0 {
+            return false;
+        }
+        // Scan from each end so a multibyte case fold (e.g. K to k)
+        // reaches the regex engine before any misaligned byte comparison.
+        let differs = |a: u8, b: u8| a != b && (case_sensitive || !a.eq_ignore_ascii_case(&b));
+        let n = self.fields.prefix_len;
+        if input.len() < n {
+            return true;
+        }
+        for (&a, &b) in input.iter().zip(format).take(n) {
+            if differs(a, b) {
+                return case_sensitive || a.is_ascii();
+            }
+        }
+        let n = self.fields.suffix_len;
+        if input.len() < n {
+            return true;
+        }
+        for (&a, &b) in input.iter().rev().zip(format.iter().rev()).take(n) {
+            if differs(a, b) {
+                return case_sensitive || a.is_ascii();
+            }
+        }
+        false
     }
 
     pub(super) fn capture_layout<'t>(

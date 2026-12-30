@@ -442,8 +442,18 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
 
 @pytest.mark.benchmark
 @pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
-def test_compiled_custom_converter_miss_after_deletion(benchmark, decorated):
-    """Measure repeated empty misses with the default custom field regex."""
+@pytest.mark.parametrize(
+    "pattern, hit, miss",
+    [
+        pytest.param("{n:HexNumber}", "ff", "", id="empty"),
+        pytest.param("code={n:HexNumber}", "code=ff", "bad-42 | Rome", id="prefix"),
+        pytest.param("{n:HexNumber}:end", "ff:end", "bad-42", id="suffix"),
+    ],
+)
+def test_compiled_custom_converter_miss_after_deletion(
+    benchmark, decorated, pattern, hit, miss
+):
+    """Measure repeated misses with the default custom field regex."""
 
     def hex_number(value):
         return int(value, 16)
@@ -452,11 +462,11 @@ def test_compiled_custom_converter_miss_after_deletion(benchmark, decorated):
         with_pattern("[0-9]+")(hex_number)
     else:
         hex_number.pattern = "[0-9]+"
-    parser = compile("{n:HexNumber}", extra_types={"HexNumber": hex_number})
-    assert parser.parse("ff") is None
+    parser = compile(pattern, extra_types={"HexNumber": hex_number})
+    assert parser.parse(hit) is None
     del hex_number.pattern
-    assert parser.parse("ff").named == {"n": 255}
-    assert benchmark(parser.parse, "") is None
+    assert parser.parse(hit).named == {"n": 255}
+    assert benchmark(parser.parse, miss) is None
 
 
 @pytest.mark.benchmark

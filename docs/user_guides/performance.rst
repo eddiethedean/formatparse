@@ -21,6 +21,24 @@ When profiling your own app:
 - Use :func:`~formatparse.findall_iter` when you want incremental matches without building a
   full list up front.
 
+Literal prefixes and suffixes
+-----------------------------
+
+When many rows have the wrong prefix or suffix, include the fixed text
+in the format you pass to :func:`~formatparse.compile`. For example,
+``parser.parse`` can reject ``"other=ff"`` for ``"code={n:HexNumber}"``
+before running the regex. The same check works at the end of a row.
+The parser still validates the input and checks live converter metadata.
+
+The check uses up to 32 ASCII bytes at each end and leaves optional
+layouts, flexible whitespace and Unicode case folding to the matcher.
+You can measure repeated misses after deleting a converter's pattern with
+the following command.
+
+.. code-block:: console
+
+   $ python -m pytest tests/test_performance.py -k compiled_custom_converter_miss_after_deletion --benchmark-only
+
 Small batches
 -------------
 
