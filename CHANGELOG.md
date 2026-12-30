@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The `:tt`, `:ta` and `:tg` converters now raise `ValueError` for hours outside 1 through 12 when AM or PM is present (#184).
+- Signed integer fields accept the minimum 64-bit value in decimal, binary, octal and hexadecimal, including prefixed forms (#186).
 - Nested fields and parsers embedded with `composed_type` now respect `case_sensitive` during parsing, deferred evaluation and scans, including when a field repeats (#180, #276).
 - RFC 2822 `:te` timestamps with `-0000` now return a naive datetime to preserve unknown local timezone information (#221).
 - Repeated nested fields now compare their parsed values, allowing different spellings and source spans for the same value (#217).
