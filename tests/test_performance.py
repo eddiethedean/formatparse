@@ -658,6 +658,26 @@ def _benchmark_token_miss(
 
 @pytest.mark.benchmark
 @pytest.mark.parametrize(
+    "half",
+    [
+        pytest.param("𐐀" * 8, id="repeated"),
+        pytest.param("𐐀𐐁" * 4, id="same-range"),
+        pytest.param("𐐀𐌰" * 4, id="deseret-gothic"),
+        pytest.param("𐐀𐌀" * 4, id="deseret-old-italic"),
+        pytest.param("𐐀𝟙" * 4, id="deseret-digit"),
+        pytest.param("𐐀𐌰𝟙𠀀" * 2, id="four-ranges"),
+        pytest.param("α雪" * 4, id="greek-han"),
+    ],
+)
+def test_compiled_custom_converter_short_word_miss(benchmark, half):
+    """Compare repeated and alternating ranges with a miss inside the sample."""
+    _benchmark_token_miss(
+        benchmark, True, True, r"\w+", "code=", ":end", half * 2, half + "!" + half
+    )
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
     "pattern, value, suffix",
     [
         pytest.param(r"\w+", "é" * 32, "", id="word"),
