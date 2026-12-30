@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development uses Rust 1.101.0. Both libraries build on Rust 1.83 again after switching the parser caches to `hashlink`.
 - **Breaking change for Rust callers** (#247). The `build_regex`, `build_case_insensitive_regex`, and `build_search_regex` functions in `formatparse-core` now use `fancy_regex::Regex` from `fancy-regex` 0.22. Code that expects the 0.21 type will fail to compile. Update direct dependencies to `formatparse-core = "0.9"` and `fancy-regex = "0.22"` together. Python callers do not need to install these Rust dependencies.
 - `parse_batch` skips an intermediate copy of list and tuple inputs, reducing overhead for small batches and peak Python memory for large batches (#237).
-- Compiled parsers can reject mismatched literal prefixes and suffixes early. A single custom field with a repeated character class such as `[0-9a-f]{2,4}` can also reject overlong or non-ASCII values early, with or without surrounding literals. Parsers still check live converter metadata and can reuse the compiled regex after you add, change or delete a single converter function's pattern (#235).
+- Compiled parsers can reject mismatched literal prefixes and suffixes early. A single custom field with a repeated character class can also reject overlong Unicode values and disallowed characters early, including at the end of a standalone field. Parsers still check live converter metadata and can reuse the compiled regex after you add, change or delete a single converter function's pattern (#235).
 
 ### Added
 

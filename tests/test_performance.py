@@ -498,15 +498,59 @@ def test_compiled_custom_converter_prefix_miss(
         pytest.param("", "", "[0-9a-f]{2,4}", "deadbeef" * 4, id="bare-overlong"),
         pytest.param("code=", "", "[0-9a-f]+", "é", id="non-ascii"),
         pytest.param("", "", "[0-9a-f]+", "ＦＦ", id="bare-non-ascii"),
+        pytest.param("", "", "[0-9a-f]+", "a" * 32 + "!", id="bare-late"),
     ],
 )
 def test_compiled_custom_converter_class_miss(
     benchmark, decorated, changed, prefix, suffix, pattern, value
 ):
-    """Isolate excessive length and non-ASCII input with valid literals."""
+    """Measure length, non-ASCII and late failures in a hex field."""
     parser = _compiled_hex_parser(decorated, changed, prefix, suffix, pattern)
     miss = prefix + value + suffix
     assert benchmark(parser.parse, miss) is None
+
+
+@pytest.mark.benchmark
+def test_compiled_custom_converter_long_hex_hit(benchmark):
+    """Track the cost of checking a long standalone field on a successful match."""
+    parser = _compiled_hex_parser(True, True, "", "", "[0-9a-f]+")
+    value = "a" * 32
+    assert benchmark(parser.parse, value).named == {"n": int(value, 16)}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "pattern, suffix, hit, miss",
+    [
+        pytest.param(r"\d{2,4}", ":end", "١٢٣٤", "١٢٣٤٥", id="overlong-digits"),
+        pytest.param(r"\d{2,4}", ":end", "1٢3٤", "1٢3٤5", id="mixed-digits"),
+        pytest.param("[a-z]+", "", "Kſ", "é", id="folded-letters"),
+    ],
+)
+def test_compiled_custom_converter_unicode_miss(
+    benchmark, decorated, changed, pattern, suffix, hit, miss
+):
+    """Reject an impossible value even when the class admits some Unicode."""
+
+    def token(value):
+        return value
+
+    initial = "[!]+" if changed else pattern
+    if decorated:
+        with_pattern(initial)(token)
+    else:
+        token.pattern = initial
+    parser = compile("code={v:Token}" + suffix, extra_types={"Token": token})
+    valid = "code=" + hit + suffix
+    if changed:
+        assert parser.parse(valid) is None
+        token.pattern = pattern
+    result = parser.parse(valid)
+    assert result.named == {"v": hit}
+    assert result.spans == {"v": (5, 5 + len(hit))}
+    assert benchmark(parser.parse, "code=" + miss + suffix) is None
 
 
 @pytest.mark.benchmark

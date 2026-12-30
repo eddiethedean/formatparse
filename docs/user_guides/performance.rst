@@ -36,12 +36,15 @@ layouts, flexible whitespace and uncertain Unicode case folds to the matcher.
 A single custom field with a repeated character class can also fail early,
 with or without surrounding literals. For example, ``[0-9a-f]{2,4}``
 rules out both ``"code=abcde"`` and ``"code=éé"`` for the format above.
-The parser checks length bounds and inspects up to 32 bytes of the field
-for disallowed characters. It can reject non-ASCII input when the class
-stays ASCII-only under case folding. For Unicode classes, the bounds
-count characters, so a multibyte character can still match a single
-repetition. The full regex confirms possible matches and handles more
-complex patterns.
+Repetition bounds count characters. For example, ``\d{2,4}`` can match
+``"١٢٣٤"`` and reject ``"١٢٣٤٥"`` early.
+
+The parser also checks for bytes that cannot occur in the class, taking
+Unicode case folding into account. A standalone field uses the first four
+bytes and the last byte for this check. With surrounding literals, the
+parser checks up to 32 bytes at the start of the field. The full regex
+confirms possible matches, including characters that share a UTF-8 leading
+byte, and handles more complex patterns.
 
 CPython wheels use the Python 3.11 stable ABI, so PyO3 can borrow the
 input's UTF-8 representation without creating a temporary bytes object

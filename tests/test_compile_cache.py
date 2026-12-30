@@ -515,6 +515,39 @@ def test_class_bounds_follow_the_active_converter(fmt, prefix, suffix):
     assert result.spans == {"v": (len(prefix), len(prefix) + 2)}
 
 
+@pytest.mark.parametrize(
+    "pattern, valid, invalid",
+    [
+        (r"\d{2,4}", "١٢٣٤", "١٢٣٤٥"),
+        (r"\d{2,4}", "1٢3４", "1٢3４5"),
+        ("[a-z]+", "Kſ", "é"),
+        ("[a-z]+", "Kſ", "ł"),
+        ("[🧩-🧫]+", "🧩🧫", "🧬"),
+        ("[0-9a-f]+", "f" * 32, "f" * 32 + "!"),
+        ("[0-9a-f]+", "f" * 32, "f" * 16 + "!" + "f" * 16),
+    ],
+)
+@pytest.mark.parametrize("prefix, suffix", [("", ""), ("code=", ":end")])
+def test_class_filter_preserves_unicode_and_defers_ambiguous_bytes(
+    pattern, valid, invalid, prefix, suffix
+):
+    @with_pattern("[!]+")
+    def token(text):
+        return text
+
+    parser = compile(prefix + "{v:Token}" + suffix, {"Token": token})
+    row = prefix + valid + suffix
+    assert parser.parse(row) is None
+    token.pattern = pattern
+    assert parser.parse(prefix + invalid + suffix) is None
+    assert parser.parse(prefix + invalid + suffix, evaluate_result=False) is None
+    result = parser.parse(row, evaluate_result=False).evaluate_result()
+    assert result.named == {"v": valid}
+    assert result.spans == {"v": (len(prefix), len(prefix) + len(valid))}
+    if pattern == "[a-z]+":
+        assert parser.parse(row, case_sensitive=True) is None
+
+
 @pytest.mark.parametrize("miss", ["wrong=ff:end", "code=ff:bad", ""])
 def test_literal_miss_still_validates_live_converters(miss):
     class Count:

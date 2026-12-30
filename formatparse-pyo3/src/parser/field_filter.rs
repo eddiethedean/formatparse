@@ -1,6 +1,6 @@
 //! Reject impossible values before the full matcher allocates captures.
 use fancy_regex::Expr;
-use regex_syntax::hir::{Class, HirKind};
+use regex_syntax::hir::{Class, ClassUnicode, HirKind};
 
 /// One repeated character class with optional fixed ASCII literals. This filter
 /// never accepts a match, so the regex still determines captures and spans.
@@ -10,7 +10,7 @@ pub(super) struct FieldFilter {
     minimum: usize,
     maximum: usize,
     ascii_only: bool,
-    allowed: u128,
+    allowed: [u64; 4],
 }
 
 impl FieldFilter {
@@ -32,18 +32,38 @@ impl FieldFilter {
         let Expr::Delegate { inner, .. } = child.as_ref() else {
             return None;
         };
-        // Case folding can remove characters from a negated class as well
-        // as add them to a positive one (including non-ASCII folds).
-        let (plain, plain_ascii) = class_mask(inner, false)?;
-        let (folded, folded_ascii) = class_mask(inner, true)?;
+        let prefix = literal_width(&parts[..index])?;
+        let suffix = literal_width(&parts[index + 1..])?;
+        // Folding can add characters (including K and ſ) or remove them
+        // from negated classes. Keep every possible match in either mode.
+        let mut class = character_class(inner, false)?;
+        class.union(&character_class(inner, true)?);
+        let mut allowed = [0; 4];
+        // UTF-8 leading bytes are monotonic in code point order. Characters
+        // sharing a leading byte still need the regex to distinguish them.
+        let lead = |c: char| c.encode_utf8(&mut [0; 4]).as_bytes()[0];
+        for range in class.ranges() {
+            for b in lead(range.start())..=lead(range.end()) {
+                allowed[usize::from(b >> 6)] |= 1 << (b & 63);
+            }
+        }
+        if !class.is_ascii() {
+            // Any continuation byte may follow a permitted leading byte.
+            allowed[2] = u64::MAX;
+        }
         Some(Self {
-            prefix: literal_width(&parts[..index])?,
-            suffix: literal_width(&parts[index + 1..])?,
+            prefix,
+            suffix,
             minimum: *lo,
             maximum: *hi,
-            ascii_only: plain_ascii && folded_ascii,
-            allowed: plain | folded,
+            ascii_only: class.is_ascii(),
+            allowed,
         })
+    }
+
+    #[inline]
+    fn excludes(&self, byte: u8) -> bool {
+        self.allowed[usize::from(byte >> 6)] & (1 << (byte & 63)) == 0
     }
 
     #[inline]
@@ -61,20 +81,20 @@ impl FieldFilter {
         if !bytes[..self.prefix].is_ascii() || !bytes[end..].is_ascii() {
             return false;
         }
-        let value = &bytes[self.prefix..end];
-        // Repetition bounds count characters. An ASCII-only class cannot
-        // match a wider value. Otherwise require proof of maximum + 1
-        // characters before rejecting on length alone.
-        if width > self.maximum && (self.ascii_only || value[..=self.maximum].is_ascii()) {
+        let value = &input[self.prefix..end];
+        // ASCII boundaries ensure this slice contains complete characters.
+        // For Unicode, stop counting as soon as the upper bound is exceeded.
+        if width > self.maximum && (self.ascii_only || value.chars().nth(self.maximum).is_some()) {
             return true;
         }
-        value.iter().take(32).any(|&c| {
-            if c.is_ascii() {
-                self.allowed & (1 << c) == 0
-            } else {
-                self.ascii_only
-            }
-        })
+        let bytes = value.as_bytes();
+        // The standalone boolean matcher is cheap. Check the last byte for
+        // late misses and only a short prefix to limit duplicate work on hits.
+        if self.prefix == 0 && self.suffix == 0 {
+            return bytes.last().is_some_and(|&b| self.excludes(b))
+                || bytes.iter().take(4).any(|&b| self.excludes(b));
+        }
+        bytes.iter().take(32).any(|&b| self.excludes(b))
     }
 }
 
@@ -88,22 +108,16 @@ fn literal_width(parts: &[Expr]) -> Option<usize> {
         .sum()
 }
 
-fn class_mask(pattern: &str, fold: bool) -> Option<(u128, bool)> {
+fn character_class(pattern: &str, fold: bool) -> Option<ClassUnicode> {
     let hir = regex_syntax::ParserBuilder::new()
         .case_insensitive(fold)
         .build()
         .parse(pattern)
         .ok()?;
-    let HirKind::Class(Class::Unicode(class)) = hir.kind() else {
-        return None;
-    };
-    let mut mask = 0;
-    for range in class.ranges() {
-        for c in range.start() as u32..=(range.end() as u32).min(127) {
-            mask |= 1u128 << c;
-        }
+    match hir.into_kind() {
+        HirKind::Class(Class::Unicode(class)) => Some(class),
+        _ => None,
     }
-    Some((mask, class.is_ascii()))
 }
 
 #[cfg(test)]
@@ -138,6 +152,32 @@ mod tests {
         let bare = FieldFilter::compile("([0-9a-f]+)").unwrap();
         assert!(bare.rejects("ＦＦ"));
         assert!(!bare.rejects("ff"));
+    }
+
+    #[test]
+    fn rejects_overlong_unicode_and_impossible_utf8_leading_bytes() {
+        let digits = FieldFilter::compile(r"code=(\d{2,4}):end").unwrap();
+        for value in ["١٢٣٤٥", "１２３４５", "1٢3٤5"] {
+            assert!(digits.rejects(&format!("code={value}:end")));
+        }
+        for value in ["١٢", "１２３４", "1٢3٤"] {
+            assert!(!digits.rejects(&format!("code={value}:end")));
+        }
+        let letters = FieldFilter::compile("code=([a-z]+)").unwrap();
+        assert!(letters.rejects("code=é"));
+        assert!(!letters.rejects("code=Kſ"));
+        // The same UTF-8 leading byte as ſ. The regex decides this case.
+        assert!(!letters.rejects("code=ł"));
+    }
+
+    #[test]
+    fn standalone_checks_both_ends_and_allows_empty_repetitions() {
+        let filter = FieldFilter::compile("([0-9a-f]*)").unwrap();
+        let hex = "a".repeat(32);
+        assert!(!filter.rejects(""));
+        assert!(!filter.rejects(&hex));
+        assert!(filter.rejects(&format!("{hex}!")));
+        assert!(filter.rejects(&format!("!{hex}")));
     }
 
     #[test]
