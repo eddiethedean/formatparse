@@ -460,6 +460,8 @@ def test_compiled_long_literals(benchmark, length, field, value, wrong_suffix):
     prefix, suffix = "a" * length, "b" * length
     types = {"T": token} if field == "T" else None
     parser = compile(prefix + "{v:" + field + "}" + suffix, extra_types=types)
+    # Warm the field regex before pytest-benchmark calibrates the loop.
+    assert parser.parse(prefix + "1" + suffix).spans == {"v": (length, length + 1)}
     row = prefix + value + ("!" + suffix[1:] if wrong_suffix else suffix)
     result = benchmark(parser.parse, row)
     if wrong_suffix or value == "!":
@@ -467,6 +469,40 @@ def test_compiled_long_literals(benchmark, length, field, value, wrong_suffix):
     else:
         assert result.named == {"v": 1 if field == "d" else "1"}
         assert result.spans == {"v": (length, length + 1)}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("value", ["x", "α"], ids=["ascii", "unicode"])
+@pytest.mark.parametrize("from_end", [2, 33], ids=["near-end", "outside-precheck"])
+def test_compiled_long_literal_suffix_miss(benchmark, value, from_end):
+    """A Unicode field should not force a full regex scan for an ASCII typo."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix, suffix = "a" * 512, "b" * 512
+    parser = compile(prefix + "{v:Word}" + suffix, {"Word": word})
+    assert parser.parse(prefix + value + suffix).spans == {"v": (512, 513)}
+    wrong = suffix[:-from_end] + "!" + suffix[1 - from_end :]
+    assert benchmark(parser.parse, prefix + value + wrong) is None
+
+
+@pytest.mark.benchmark
+def test_compile_long_literal_word(benchmark):
+    """Use a fresh cache key each round to measure parser construction alone."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    keys = count()
+
+    def setup():
+        prefix = f"{next(keys):064d}"
+        return (prefix + "{v:Word}" + "b" * 64, {"Word": word}), {}
+
+    benchmark.pedantic(compile, setup=setup, rounds=30)
 
 
 def _compiled_hex_parser(decorated, changed, prefix, suffix, pattern):

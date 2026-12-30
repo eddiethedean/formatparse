@@ -61,8 +61,9 @@ pub(crate) struct CompiledFields {
 struct LiteralField {
     prefix: usize,
     suffix: usize,
-    sensitive: Regex,
-    insensitive: Regex,
+    anchored: String,
+    sensitive: OnceLock<Option<Regex>>,
+    insensitive: OnceLock<Option<Regex>>,
 }
 
 impl LiteralField {
@@ -78,24 +79,66 @@ impl LiteralField {
         ) {
             return None;
         }
-        let anchored = format!("^{group}$");
         Some(Self {
             prefix,
             suffix,
-            sensitive: formatparse_core::build_regex(&anchored).ok()?,
-            insensitive: formatparse_core::build_case_insensitive_regex(&anchored)?,
+            anchored: format!("^{group}$"),
+            sensitive: OnceLock::new(),
+            insensitive: OnceLock::new(),
         })
     }
 
-    fn bounds(&self, format: &str, input: &str, sensitive: bool) -> Option<std::ops::Range<usize>> {
-        let bytes = input.as_bytes();
-        let pattern = format.as_bytes();
-        let end = bytes.len().checked_sub(self.suffix)?;
-        let matches = |a: &[u8], b: &[u8]| a == b || (!sensitive && a.eq_ignore_ascii_case(b));
-        (self.prefix <= end
-            && matches(&bytes[..self.prefix], &pattern[..self.prefix])
-            && matches(&bytes[end..], &pattern[pattern.len() - self.suffix..]))
-        .then_some(self.prefix..end)
+    // Only build the requested mode after both literals match. Remember a
+    // failed build so later rows use the full regex without retrying.
+    fn regex(&self, sensitive: bool) -> Option<&Regex> {
+        if sensitive {
+            self.sensitive
+                .get_or_init(|| formatparse_core::build_regex(&self.anchored).ok())
+        } else {
+            self.insensitive
+                .get_or_init(|| formatparse_core::build_case_insensitive_regex(&self.anchored))
+        }
+        .as_ref()
+    }
+}
+
+enum LiteralMatch {
+    Field(std::ops::Range<usize>),
+    Mismatch,
+    Unicode,
+}
+
+/// Compare each end independently. Only a multibyte character in a literal
+/// can shift its boundary through case folding (e.g. K matching K).
+#[inline]
+fn check_literals(
+    format: &[u8],
+    input: &[u8],
+    prefix: usize,
+    suffix: usize,
+    sensitive: bool,
+) -> LiteralMatch {
+    if input.len() < prefix + suffix {
+        return LiteralMatch::Mismatch;
+    }
+    let end = input.len() - suffix;
+    let mut unicode = false;
+    for (actual, expected) in [
+        (&input[..prefix], &format[..prefix]),
+        (&input[end..], &format[format.len() - suffix..]),
+    ] {
+        if actual == expected || (!sensitive && actual.eq_ignore_ascii_case(expected)) {
+            continue;
+        }
+        if sensitive || actual.is_ascii() {
+            return LiteralMatch::Mismatch;
+        }
+        unicode = true;
+    }
+    if unicode {
+        LiteralMatch::Unicode
+    } else {
+        LiteralMatch::Field(prefix..end)
     }
 }
 
@@ -399,13 +442,6 @@ impl FormatParser {
         } else {
             None
         };
-        // Keep cheap first/last byte rejections before refreshing converters.
-        // A literal field checks both ends in full on the active layout.
-        let limit = if literal_field.is_some() {
-            1
-        } else {
-            MAX_LITERAL_CHECK
-        };
         Ok(Self {
             optional,
             pattern: source.format.clone(),
@@ -431,8 +467,8 @@ impl FormatParser {
                 nested_parsers,
                 field_count,
                 whole_input,
-                prefix_len: prefix_len.min(limit),
-                suffix_len: suffix_len.min(limit),
+                prefix_len: prefix_len.min(MAX_LITERAL_CHECK),
+                suffix_len: suffix_len.min(MAX_LITERAL_CHECK),
                 field_filter,
                 literal_field,
             }),
@@ -558,6 +594,18 @@ impl FormatParser {
         if self.fields.prefix_len == 0 && self.fields.suffix_len == 0 {
             return false;
         }
+        if self.fields.literal_field.is_some() {
+            return matches!(
+                check_literals(
+                    format,
+                    input,
+                    self.fields.prefix_len,
+                    self.fields.suffix_len,
+                    case_sensitive
+                ),
+                LiteralMatch::Mismatch
+            );
+        }
         // Scan from each end so a multibyte case fold (e.g. K to k)
         // reaches the regex engine before any misaligned byte comparison.
         let differs = |a: u8, b: u8| a != b && (case_sensitive || !a.eq_ignore_ascii_case(&b));
@@ -602,21 +650,23 @@ impl FormatParser {
         }
         if let Some(field) = &self.fields.literal_field {
             let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
-            if let Some(range) = field.bounds(&self.pattern, string, sensitive) {
-                let regex = if sensitive {
-                    &field.sensitive
-                } else {
-                    &field.insensitive
-                };
-                return Ok(regex
-                    .is_match(&string[range.clone()])
-                    .map_err(crate::error::fancy_regex_match_error)?
-                    .then_some(LayoutMatch::Direct(range)));
-            }
-            // Unicode case folds such as K matching K can shift either
-            // boundary. Let the full regex locate the capture in those rows.
-            if sensitive || string.is_ascii() {
-                return Ok(None);
+            match check_literals(
+                self.pattern.as_bytes(),
+                string.as_bytes(),
+                field.prefix,
+                field.suffix,
+                sensitive,
+            ) {
+                LiteralMatch::Mismatch => return Ok(None),
+                LiteralMatch::Unicode => {}
+                LiteralMatch::Field(range) => {
+                    if let Some(regex) = field.regex(sensitive) {
+                        return Ok(regex
+                            .is_match(&string[range.clone()])
+                            .map_err(crate::error::fancy_regex_match_error)?
+                            .then_some(LayoutMatch::Direct(range)));
+                    }
+                }
             }
         }
         let regex = self.full_regex(case_sensitive);
@@ -735,5 +785,51 @@ impl Clone for FormatParser {
             }),
             allows_empty_default_string_match: self.allows_empty_default_string_match,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_in_the_field_does_not_hide_literal_misses() {
+        let check = |input: &str| check_literals(b"kk{v}ss", input.as_bytes(), 2, 2, false);
+        assert!(matches!(check("kkα!s"), LiteralMatch::Mismatch));
+        assert!(matches!(check("k!αss"), LiteralMatch::Mismatch));
+        assert!(matches!(check("Kkα!s"), LiteralMatch::Mismatch));
+        assert!(matches!(check("kkαsſ"), LiteralMatch::Unicode));
+        assert!(matches!(check("Kkαss"), LiteralMatch::Unicode));
+        assert!(matches!(check("KKαss"), LiteralMatch::Field(range) if range == (2..4)));
+    }
+
+    #[test]
+    fn field_regexes_are_lazy_per_case_mode() {
+        let prefix = "k".repeat(64);
+        let source = ComposedPattern {
+            format: format!("{prefix}{{v:d}}!"),
+            ..Default::default()
+        };
+        let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+        let field = parser.fields.literal_field.as_ref().unwrap();
+        let row = format!("{prefix}1!");
+        assert!(parser
+            .capture_layout(&format!("{prefix}1?"), false)
+            .unwrap()
+            .is_none());
+        assert!(field.insensitive.get().is_none());
+        assert!(field.sensitive.get().is_none());
+
+        assert!(matches!(
+            parser.capture_layout(&row, false).unwrap(),
+            Some(LayoutMatch::Direct(_))
+        ));
+        assert!(matches!(field.insensitive.get(), Some(Some(_))));
+        assert!(field.sensitive.get().is_none());
+        assert!(matches!(
+            parser.capture_layout(&row, true).unwrap(),
+            Some(LayoutMatch::Direct(_))
+        ));
+        assert!(matches!(field.sensitive.get(), Some(Some(_))));
     }
 }
