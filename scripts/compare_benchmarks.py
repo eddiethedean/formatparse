@@ -1,38 +1,61 @@
 #!/usr/bin/env python3
-"""Compare benchmark results with baseline."""
+"""Compare pytest-benchmark means for the same suite on two revisions."""
 
+import argparse
 import json
-import sys
+import math
+from pathlib import Path
 
-try:
-    with open("baseline_benchmarks.json") as f:
-        baseline = json.load(f)
-    with open("benchmark_results.json") as f:
-        current = json.load(f)
 
-    # Create dicts for easy lookup
-    baseline_dict = {b["name"]: b["stats"]["mean"] for b in baseline["benchmarks"]}
-    current_dict = {c["name"]: c["stats"]["mean"] for c in current["benchmarks"]}
+def load_means(path: Path) -> dict[str, float]:
+    with path.open(encoding="utf-8") as stream:
+        benchmarks = json.load(stream)["benchmarks"]
+    if not benchmarks:
+        raise ValueError(f"{path} contains no benchmarks")
+    means = {}
+    for benchmark in benchmarks:
+        name = benchmark["name"]
+        mean = benchmark["stats"]["mean"]
+        if name in means:
+            raise ValueError(f"Duplicate benchmark {name} in {path}")
+        if not math.isfinite(mean) or mean <= 0:
+            raise ValueError(f"Invalid mean for {name} in {path}")
+        means[name] = mean
+    return means
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help="Report slowdowns without failing on timing differences",
+    )
+    args = parser.parse_args()
+    try:
+        baseline = load_means(Path("baseline_benchmarks.json"))
+        current = load_means(Path("benchmark_results.json"))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(str(error))
+    different = baseline.keys() ^ current.keys()
+    if different:
+        parser.error(f"Benchmark sets differ for {sorted(different)}")
 
     regressions = []
-    for name, current_mean in current_dict.items():
-        if name in baseline_dict:
-            baseline_mean = baseline_dict[name]
-            if baseline_mean > 0:
-                change_pct = ((current_mean - baseline_mean) / baseline_mean) * 100
-                if change_pct > 10:  # More than 10% slower
-                    regressions.append((name, change_pct, baseline_mean, current_mean))
+    for name, mean in current.items():
+        previous = baseline[name]
+        if mean > previous * 1.1:
+            regressions.append(((mean / previous - 1) * 100, name))
 
-    if regressions:
-        print("Performance regressions detected (>10% slower):")
-        for name, pct, baseline, current in regressions:
-            print(f"  {name}: {pct:.2f}% slower ({baseline:.6f}s -> {current:.6f}s)")
-        sys.exit(1)
-    else:
-        print("No significant performance regressions detected.")
-except FileNotFoundError:
-    print("No baseline found, creating one...")
-    import shutil
+    print(
+        f"\nCompared {len(current)} benchmarks. {len(regressions)} slowed by more than 10%."
+    )
+    for change, name in sorted(regressions, reverse=True):
+        print(
+            f"- `{name}` +{change:.1f}% ({baseline[name] * 1e9:.1f} to {current[name] * 1e9:.1f} ns)"
+        )
+    return int(bool(regressions) and not args.report_only)
 
-    shutil.copy("benchmark_results.json", "baseline_benchmarks.json")
-    print("Baseline created successfully.")
+
+if __name__ == "__main__":
+    raise SystemExit(main())

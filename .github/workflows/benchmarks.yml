@@ -6,7 +6,6 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: read
 
 on:
   push:
@@ -24,6 +23,22 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the baseline revision
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Manual runs and new branches have no previous push SHA.
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            BASE_SHA=$(git rev-parse HEAD^)
+          fi
+          git worktree add --detach "$RUNNER_TEMP/baseline" "$BASE_SHA"
+          echo "Baseline: $(git -C "$RUNNER_TEMP/baseline" rev-parse HEAD)" > benchmark_revisions.txt
+          echo "Current: $(git rev-parse HEAD)" >> benchmark_revisions.txt
+          cat benchmark_revisions.txt
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -45,50 +60,56 @@ jobs:
           python -m pip install --upgrade pip
           pip install "maturin>=1.13.3,<2.0" pytest
 
-      - name: Build and install the release ABI wheel
-        run: |
-          source .venv/bin/activate
-          maturin build --locked --release --strip --features extension-module,abi3 \
-            --interpreter "$(command -v python)" --out "$RUNNER_TEMP/wheels"
-          python -m pip install --no-deps "$RUNNER_TEMP"/wheels/formatparse-*-cp311-abi3-*.whl
-
       - name: Install test dependencies
         run: |
           source .venv/bin/activate
           pip install pytest-benchmark hypothesis pytest-cov pympler memory_profiler
 
-      - name: Run benchmarks against the installed wheel
+      - name: Build both release ABI wheels
         run: |
           source .venv/bin/activate
+          # Use the same compiler even when the base has no toolchain file.
+          export RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | cut -d ' ' -f 1)"
+          for revision in baseline current; do
+            source_dir="$GITHUB_WORKSPACE"
+            if [[ "$revision" == baseline ]]; then
+              source_dir="$RUNNER_TEMP/baseline"
+            fi
+            (cd "$source_dir" && maturin build --locked --release --strip \
+              --features extension-module,abi3 --interpreter "$(command -v python)" \
+              --out "$RUNNER_TEMP/wheels/$revision")
+          done
+
+      - name: Run the same benchmark suite against each installed wheel
+        run: |
+          source .venv/bin/activate
+          # Older releases use cp38-abi3. Both wheels can have the same version.
+          python -m pip install --no-deps "$RUNNER_TEMP"/wheels/baseline/formatparse-*-abi3-*.whl
           # Isolated mode keeps the source checkout off Python's import path.
-          python -I -m pytest tests/test_performance.py --benchmark-only --benchmark-json=benchmark_results.json
+          benchmarks=("$GITHUB_WORKSPACE/tests/test_performance.py" --benchmark-only
+                      --benchmark-min-time=0.0001 --benchmark-max-time=0.3)
+          # pytest-benchmark records the Git revision of its working directory.
+          (cd "$RUNNER_TEMP/baseline" && python -I -m pytest "${benchmarks[@]}" \
+            --benchmark-json="$GITHUB_WORKSPACE/baseline_benchmarks.json")
+          python -m pip install --no-deps --force-reinstall "$RUNNER_TEMP"/wheels/current/formatparse-*-cp311-abi3-*.whl
+          python -I -m pytest "${benchmarks[@]}" --benchmark-json=benchmark_results.json
+
+      - name: Compare with baseline
+        shell: bash
+        run: |
+          source .venv/bin/activate
+          cat benchmark_revisions.txt >> "$GITHUB_STEP_SUMMARY"
+          # Timing changes are advisory. Invalid or missing data fails the job.
+          python scripts/compare_benchmarks.py --report-only | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Store benchmark results
         if: always()
-        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: benchmark-results
-          path: benchmark_results.json
+          path: |
+            benchmark_revisions.txt
+            baseline_benchmarks.json
+            benchmark_results.json
           retention-days: 30
-          if-no-files-found: ignore
-
-      - name: Compare with baseline
-        if: always()
-        continue-on-error: true
-        run: |
-          source .venv/bin/activate
-          # Only compare if benchmark results exist
-          if [ ! -f benchmark_results.json ]; then
-            echo "No benchmark results found, skipping comparison."
-            exit 0
-          fi
-          # Check if baseline exists, if not create one
-          if [ -f baseline_benchmarks.json ]; then
-            echo "Comparing against baseline..."
-            python scripts/compare_benchmarks.py
-          else
-            echo "No baseline found, creating baseline from current results..."
-            cp benchmark_results.json baseline_benchmarks.json
-          fi
-
+          if-no-files-found: error

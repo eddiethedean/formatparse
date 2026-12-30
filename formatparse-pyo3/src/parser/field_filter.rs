@@ -69,16 +69,33 @@ impl FieldFilter {
         })
     }
 
-    // Even if each byte is possible, their combination might be invalid.
-    // Bound both the scan and the number of range lookups on long hits.
-    fn rejects_unicode(&self, value: &str) -> bool {
-        for c in value.chars().take(SAMPLE).filter(|c| !c.is_ascii()).take(4) {
-            let i = self.unicode.partition_point(|r| r.end() < c);
-            if !self.unicode.get(i).is_some_and(|r| r.start() <= c) {
+    // A byte may belong to a different valid character. Check the sample
+    // while counting characters. Reuse the last range so a run of Arabic
+    // digits, for example, needs only one binary search.
+    fn rejects_unicode(&self, field: &str) -> bool {
+        let mut previous: Option<&ClassUnicodeRange> = None;
+        let mut chars = field.chars();
+        for (index, c) in chars.by_ref().take(SAMPLE).enumerate() {
+            if index == self.maximum {
                 return true;
             }
+            if c.is_ascii() {
+                if !self.allowed[c as usize] {
+                    return true;
+                }
+            } else if !previous.is_some_and(|r| r.start() <= c && c <= r.end()) {
+                let i = self.unicode.partition_point(|r| r.end() < c);
+                previous = self.unicode.get(i);
+                if !previous.is_some_and(|r| r.start() <= c) {
+                    return true;
+                }
+            }
         }
-        false
+        // The sample covers all short bounds. For longer fields continue
+        // from the current character boundary without rescanning the prefix.
+        self.maximum >= SAMPLE
+            && field.len() > self.maximum
+            && chars.nth(self.maximum - SAMPLE).is_some()
     }
 
     #[inline]
@@ -98,25 +115,29 @@ impl FieldFilter {
         }
         let field = &input[self.prefix..end];
         let value = field.as_bytes();
-        if width > self.maximum {
-            // A disallowed first byte rules out even a very long value.
-            // An ASCII prefix one byte past the bound proves the field is
-            // overlong. Otherwise count characters up to the first excess.
-            if self.unicode.is_empty()
+        // An ASCII prefix one byte past the bound proves the field is
+        // overlong. Check the first byte before scanning a large prefix.
+        if width > self.maximum
+            && (self.unicode.is_empty()
                 || !self.allowed[value[0] as usize]
-                || value[..=self.maximum].is_ascii()
-                || field.chars().nth(self.maximum).is_some()
-            {
-                return true;
-            }
-        }
-        let sample = &value[..width.min(SAMPLE)];
-        if value.last().is_some_and(|&b| !self.allowed[b as usize])
-            || sample.iter().any(|&b| !self.allowed[b as usize])
+                || value[..=self.maximum].is_ascii())
         {
             return true;
         }
-        !sample.is_ascii() && self.rejects_unicode(field)
+        let sample = &value[..width.min(SAMPLE)];
+        if value.last().is_some_and(|&b| !self.allowed[b as usize]) {
+            return true;
+        }
+        // On short fields the byte and length checks cost less than range
+        // lookups. On longer Unicode fields inspect characters first.
+        let ascii = sample.is_ascii();
+        if (ascii || width <= 16)
+            && (sample.iter().any(|&b| !self.allowed[b as usize])
+                || (width > self.maximum && field.chars().nth(self.maximum).is_some()))
+        {
+            return true;
+        }
+        !ascii && self.rejects_unicode(field)
     }
 }
 
@@ -206,9 +227,29 @@ mod tests {
         // check must distinguish them even in the middle of the field.
         assert!(letters.rejects("code=ſſŪa:end"));
         assert!(letters.rejects("code=KKℿa:end"));
+        for count in [4, 8, 16, 31] {
+            let prefix = "ſ".repeat(count);
+            assert!(letters.rejects(&format!("code={prefix}Ū:end")));
+            assert!(letters.rejects(&format!("code={prefix}ℿa:end")));
+            assert!(!letters.rejects(&format!("code={prefix}K:end")));
+        }
         let digits = FieldFilter::compile(r"code=(\d{1,4}):end").unwrap();
         assert!(digits.rejects("code=١١é:end"));
         assert!(!digits.rejects("code=١١２3:end"));
+    }
+
+    #[test]
+    fn checks_unicode_membership_and_bounds_in_the_same_scan() {
+        for limit in [16, 17, 31, 32, 33, 64, 256] {
+            let filter = FieldFilter::compile(&format!("code=([a-z]{{1,{limit}}}):end")).unwrap();
+            let value = "K".repeat(limit);
+            assert!(!filter.rejects(&format!("code={value}:end")));
+            assert!(filter.rejects(&format!("code={value}ſ:end")));
+            let tail = "K".repeat(limit - 2);
+            for prefix in ["a!", "K!", "ŪK", "ła"] {
+                assert!(filter.rejects(&format!("code={prefix}{tail}:end")));
+            }
+        }
     }
 
     #[test]

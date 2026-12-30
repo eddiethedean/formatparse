@@ -539,6 +539,10 @@ def test_compiled_custom_converter_long_hex_hit(benchmark):
         pytest.param("[a-z]+", ":end", "KKK", "KK€", id="after-two-shared-symbol"),
         pytest.param("[a-z]+", ":end", "ſſK", "ſſŪ", id="after-two-mixed-bytes"),
         pytest.param("[a-z]+", ":end", "KKſ", "KKℿ", id="after-two-mixed-symbol"),
+        pytest.param("[a-z]+", ":end", "ſſſſK", "ſſſſŪ", id="after-four-letters"),
+        pytest.param("[a-z]+", ":end", "KKKKſ", "KKKKℿ", id="after-four-symbols"),
+        pytest.param("[a-z]+", ":end", "ſKſKab", "ſKſKŪb", id="after-four-interior"),
+        pytest.param("[a-z]+", ":end", "K" * 9, "K" * 8 + "ℿ", id="after-eight"),
         pytest.param("[a-z]{1,64}", ":end", "ab", "!" + "a" * 64, id="invalid-first"),
         pytest.param(
             "[a-z]{1,64}", ":end", "K", "!" + "K" * 63, id="invalid-first-wide"
@@ -551,6 +555,33 @@ def test_compiled_custom_converter_unicode_miss(
     """Reject an impossible value even when the class admits some Unicode."""
     _benchmark_token_miss(
         benchmark, decorated, changed, pattern, "code=", suffix, hit, miss
+    )
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "limit, invalid, fill",
+    [
+        pytest.param(31, "a!", "K", id="below-sample"),
+        pytest.param(32, "ł", "a", id="shared-lead"),
+        pytest.param(32, "K!", "K", id="wide-prefix"),
+        pytest.param(32, "a!", "K", id="ascii-prefix"),
+        pytest.param(32, "Ū", "K", id="mixed-bytes"),
+        pytest.param(33, "Ū", "K", id="above-sample"),
+        pytest.param(128, "K!", "K", id="long-wide-prefix"),
+        pytest.param(256, "Ū", "K", id="long-mixed-bytes"),
+    ],
+)
+def test_compiled_custom_converter_unicode_bound_miss(
+    benchmark, decorated, changed, limit, invalid, fill
+):
+    """The field has the allowed character count but an invalid character."""
+    pattern = rf"[a-z]{{1,{limit}}}"
+    miss = invalid + fill * (limit - len(invalid))
+    _benchmark_token_miss(
+        benchmark, decorated, changed, pattern, "code=", ":end", fill * limit, miss
     )
 
 

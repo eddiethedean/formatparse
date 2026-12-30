@@ -44,13 +44,14 @@ reject it under ``[a-z]{1,64}``. If those bytes include a multibyte
 character, the parser counts characters up to the first one past the
 limit.
 
-The parser also checks the last byte and up to 32 leading bytes against
-the bytes that can occur in the class. It checks up to four non-ASCII
-characters near the start against the allowed Unicode ranges. For
-example, ``[a-z]+`` can match ``"ſſK"`` under case-insensitive matching
-and reject ``"ſſł"`` even though ``"ſ"`` and ``"ł"`` start with the same
-UTF-8 byte. The full regex confirms possible matches and handles more
-complex patterns.
+The parser checks the last byte and samples the first 32 bytes of the
+field. If that sample contains Unicode, the parser checks up to 32
+characters against the allowed ranges. On long multibyte fields this
+lets it reject an invalid character before counting the rest. For
+example, ``[a-z]+`` can match ``"ſſſſK"`` under case-insensitive matching
+and reject ``"ſſſſŪ"`` even though each byte in ``"Ū"`` occurs in either
+``"ſ"`` or ``"K"``. The full regex confirms possible matches and handles
+more complex patterns.
 
 CPython wheels use the Python 3.11 stable ABI, so PyO3 can borrow the
 input's UTF-8 representation without creating a temporary bytes object
@@ -60,6 +61,23 @@ the original or replacement regex, or test both ends after deleting it.
 .. code-block:: console
 
    $ python -m pytest tests/test_performance.py -k compiled_custom_converter --benchmark-only
+
+Comparing revisions in CI
+-------------------------
+
+The benchmark workflow builds release wheels for both revisions on one
+runner and runs the current benchmark suite against each installed wheel.
+Pull requests use the base commit as the baseline. Pushes use the previous
+branch tip. Manual runs and new branches use the current commit's first
+parent.
+
+The job summary lists increases in mean time above 10%. Timing changes
+are advisory because runner load varies. A failed benchmark, missing data
+or mismatched benchmark names fails the job. The ``benchmark-results``
+artifact contains both JSON files and the commit IDs. To repeat the
+comparison, extract the artifact at the repository root and run
+``python scripts/compare_benchmarks.py``. This command exits with status
+1 for regressions unless you pass ``--report-only``.
 
 Small batches
 -------------
