@@ -205,16 +205,19 @@ jobs:
           python-version: "3.12"
 
       - name: Verify release tag against the workspace version
-        if: github.ref_type == 'tag' || inputs.release_tag
         env:
-          TAG: ${{ inputs.release_tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         shell: python
         run: |
           import os
           import tomllib
           from pathlib import Path
 
-          tag = os.environ["TAG"]
+          tag = os.environ.get("RELEASE_TAG")
+          if not tag:
+              if os.environ["GITHUB_REF_TYPE"] != "tag":
+                  raise SystemExit("Select a release tag or supply an existing release_tag before publishing.")
+              tag = os.environ["GITHUB_REF_NAME"]
           manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
           version = manifest["workspace"]["package"]["version"]
           if tag != f"v{version}":

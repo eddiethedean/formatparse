@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.9.0]
 
+This release adds streaming and parallel batch parsing, named formats and match-only APIs. Before upgrading, check the Python and Rust requirements below and review any patterns that use `{name?}`, `:F` or repeated field names.
+
 ### Changed
 
 - **Breaking change** — formatparse now requires Python 3.11 or later. CPython wheels use the 3.11 stable ABI so compiled parsers can borrow UTF-8 input directly (#235).
@@ -36,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Rust crate and Python source distribution now include the regex test module so `cargo test -p formatparse-core` works from the unpacked sources.
 - The `:tt`, `:ta` and `:tg` converters now raise `ValueError` for hours outside 1 through 12 when AM or PM is present (#184).
 - Signed integer fields accept the minimum 64-bit value in decimal, binary, octal and hexadecimal, including prefixed forms (#186).
 - Nested fields and parsers embedded with `composed_type` now respect `case_sensitive` during parsing, deferred evaluation and scans, including when a field repeats (#180, #276).
@@ -59,10 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Contributors
 
-- [@eddiethedean](https://github.com/eddiethedean) added optional fields and capture path spans (#246, #248).
+- [@eddiethedean](https://github.com/eddiethedean) added optional fields, capture paths, conversion errors, match-only APIs, named formats and streaming batches, and optimized compiled converters (#246, #248, #260, #262, #265, #267, #270, #277, #279, #281, #284).
+- [@judelahage](https://github.com/judelahage) preserved unknown local time zones in RFC 2822 timestamps (#274).
+- [@KecenLi](https://github.com/KecenLi) fixed parsing of the minimum signed 64-bit integer (#283).
 - [@monlex13](https://github.com/monlex13) fixed pickling and deep copying of fixed offsets (#239).
-- [@Pybsama](https://github.com/Pybsama) added negative positional indices (#261).
-- [@Vuap12](https://github.com/Vuap12) fixed RFC 2822 colon offsets without a weekday (#259).
+- [@Pybsama](https://github.com/Pybsama) added negative indices, repeated capture spans and capture metadata, improved converter and batch performance, and fixed field and datetime validation (#261, #263, #264, #266, #268, #269, #271, #272, #273, #275).
+- [@Sense-Uesugi](https://github.com/Sense-Uesugi) fixed validation of hours with AM and PM (#282).
+- [@Vuap12](https://github.com/Vuap12) fixed RFC 2822 colon offsets without a weekday and made `Results.to_list()` return a copy (#259, #280).
 
 Dependabot updated `fancy-regex` (#247).
 

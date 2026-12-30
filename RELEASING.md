@@ -56,8 +56,9 @@ Source installs use the interpreter-specific ABI, including on PyPy.
 If the publish workflow needs a fix after a release tag already exists, run **Release
 (crates.io, PyPI and GitHub)** from `main` and set **Existing release tag to build from this
 workflow revision** to that tag. The workflow builds the tagged sources using the
-workflow on `main`. GitHub publishing requires a `v*` tag, either selected as the
-run ref or supplied in the tag input. Reruns leave published GitHub Releases unchanged.
+workflow on `main`. Every publish job requires a tag matching the workspace
+version. A manual run from a branch must supply an existing release tag.
+Reruns leave published GitHub Releases unchanged.
 
 To run the macOS test matrix, manually run **CI** with **Run the macOS test matrix**
 enabled.
