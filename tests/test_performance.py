@@ -531,6 +531,14 @@ def test_compiled_custom_converter_long_hex_hit(benchmark):
         pytest.param("[a-z]+", "", "Kſ", "é", id="folded-letters"),
         pytest.param("[a-z]+", "", "ſ", "ł", id="shared-two-byte"),
         pytest.param("[a-z]+", "", "K", "€", id="shared-three-byte"),
+        pytest.param("[a-z]+", ":end", "KKa", "KKé", id="after-two-letters"),
+        pytest.param("[a-z]+", ":end", "ſſaa", "ſſ!a", id="after-two-interior"),
+        pytest.param(r"\d+", ":end", "١١٢", "١١é", id="after-two-digits"),
+        pytest.param(r"\d{1,4}", ":end", "١١٢", "١١é", id="after-two-bounded"),
+        pytest.param("[a-z]+", ":end", "ſſſ", "ſſł", id="after-two-shared-letter"),
+        pytest.param("[a-z]+", ":end", "KKK", "KK€", id="after-two-shared-symbol"),
+        pytest.param("[a-z]+", ":end", "ſſK", "ſſŪ", id="after-two-mixed-bytes"),
+        pytest.param("[a-z]+", ":end", "KKſ", "KKℿ", id="after-two-mixed-symbol"),
         pytest.param("[a-z]{1,64}", ":end", "ab", "!" + "a" * 64, id="invalid-first"),
         pytest.param(
             "[a-z]{1,64}", ":end", "K", "!" + "K" * 63, id="invalid-first-wide"
@@ -541,6 +549,36 @@ def test_compiled_custom_converter_unicode_miss(
     benchmark, decorated, changed, pattern, suffix, hit, miss
 ):
     """Reject an impossible value even when the class admits some Unicode."""
+    _benchmark_token_miss(
+        benchmark, decorated, changed, pattern, "code=", suffix, hit, miss
+    )
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "character_class, char", [("[a-z]", "a"), (r"\d", "1")], ids=["letters", "digits"]
+)
+@pytest.mark.parametrize(
+    "limit, prefix, suffix",
+    [(33, "", ""), (64, "", ""), (64, "code=", ":end")],
+    ids=["bare-33", "bare-64", "literals-64"],
+)
+def test_compiled_custom_converter_ascii_bound_miss(
+    benchmark, decorated, changed, character_class, char, limit, prefix, suffix
+):
+    """All characters are valid and only the repetition bound can reject the row."""
+    pattern = rf"{character_class}{{1,{limit}}}"
+    hit = char * limit
+    _benchmark_token_miss(
+        benchmark, decorated, changed, pattern, prefix, suffix, hit, hit + char
+    )
+
+
+def _benchmark_token_miss(
+    benchmark, decorated, changed, pattern, prefix, suffix, hit, miss
+):
 
     def token(value):
         return value
@@ -550,15 +588,15 @@ def test_compiled_custom_converter_unicode_miss(
         with_pattern(initial)(token)
     else:
         token.pattern = initial
-    parser = compile("code={v:Token}" + suffix, extra_types={"Token": token})
-    valid = "code=" + hit + suffix
+    parser = compile(prefix + "{v:Token}" + suffix, extra_types={"Token": token})
+    valid = prefix + hit + suffix
     if changed:
         assert parser.parse(valid) is None
         token.pattern = pattern
     result = parser.parse(valid)
     assert result.named == {"v": hit}
-    assert result.spans == {"v": (5, 5 + len(hit))}
-    assert benchmark(parser.parse, "code=" + miss + suffix) is None
+    assert result.spans == {"v": (len(prefix), len(prefix) + len(hit))}
+    assert benchmark(parser.parse, prefix + miss + suffix) is None
 
 
 @pytest.mark.benchmark

@@ -10,7 +10,6 @@ use formatparse_core::{FieldSpec, FieldType};
 use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyAnyMethods, PyBytes, PyDict, PyList, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
@@ -249,13 +248,12 @@ impl FormatParser {
     ) -> PyResult<Option<Py<PyAny>>> {
         // Empty input needs no UTF-8 conversion or validation. Still run
         // the parser since a converter or an optional field can match it.
-        let utf8;
         let string = if string.is(pyo3::intern!(py, "")) {
             ""
         } else {
-            utf8 = PyBackedStr::try_from(string.clone())?;
-            validate_input(utf8.as_str())?;
-            utf8.as_str()
+            let utf8 = string.to_str()?;
+            validate_input(utf8)?;
+            utf8
         };
         // A fixed literal can rule out the match, but a changed converter
         // must still report invalid metadata, even on a rejected row.
