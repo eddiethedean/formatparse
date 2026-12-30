@@ -27,9 +27,9 @@ Pattern cache and ``extra_types``
 
 ``parse``, ``search``, ``findall``, and ``compile`` share an internal LRU cache keyed by the
 pattern string and a fingerprint of ``extra_types`` (each converter's ``pattern`` and
-``regex_group_count``). If you change a converter's ``pattern`` at runtime without changing
-the dict object identity, you can still hit a stale cache entry—use a fresh ``extra_types``
-dict or restart the process. See `issue #29 <https://github.com/eddiethedean/formatparse/issues/29>`_.
+``regex_group_count``). A compiled parser retains its own converter bindings and
+checks their current regex metadata on each ``parser.parse`` call. See
+:doc:`custom_types`.
 
 Pickling
 --------

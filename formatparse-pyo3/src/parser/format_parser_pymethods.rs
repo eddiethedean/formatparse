@@ -128,10 +128,13 @@ impl FormatParser {
     }
 
     fn refreshed(&self, converters: Option<&Converters>) -> PyResult<Option<Arc<Self>>> {
-        if converters.is_some() || crate::pattern_cache::uses_time_locale(&self.pattern) {
+        if crate::pattern_cache::uses_time_locale(&self.pattern) {
             return get_or_create_normalized_parser(&self.pattern, converters).map(Some);
         }
-        Ok(None)
+        match converters {
+            Some(types) => crate::pattern_cache::refresh_converters(self, types),
+            None => Ok(None),
+        }
     }
 
     /// Both compiled calls and composed captures use the child's own converters
@@ -212,6 +215,7 @@ impl FormatParser {
                     optional: None,
                     pattern: String::new(),
                     source: Default::default(),
+                    group_counts: Default::default(),
                     regex: Arc::clone(&EMPTY_REGEX),
                     regex_str: String::new(),
                     capture_remainder: false,

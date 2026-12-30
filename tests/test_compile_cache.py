@@ -154,3 +154,77 @@ def test_compiled_parse_picks_up_new_converter_metadata_after_a_miss():
     with pytest.raises(ValueError, match="regex_group_count"):
         parser.parse("雪ff:ok")
     assert calls == ["ff"]
+
+
+def test_compiled_converter_properties_read_once_per_call():
+    """A changed converter must not cause earlier or later getters to run twice."""
+
+    class Token:
+        def __init__(self, regex):
+            self.regex = regex
+            self.reads = 0
+
+        @property
+        def pattern(self):
+            self.reads += 1
+            return self.regex
+
+        def __call__(self, text):
+            return text.upper()
+
+    types = {name: Token("[a-z]+") for name in ("First", "Middle", "Last")}
+    parser = compile("{a:First}:{b:Middle}:{c:Last}", types)
+    assert parser.parse("ab:12:ef") is None
+    for index, token in enumerate(types.values()):
+        token.regex = "[0-9]+"
+        row = ["ab", "cd", "ef"]
+        row[index] = "12"
+        result = parser.parse(":".join(row))
+        assert result.named == dict(zip("abc", map(str.upper, row)))
+        assert result.spans == {"a": (0, 2), "b": (3, 5), "c": (6, 8)}
+        token.regex = "[a-z]+"
+    assert [token.reads for token in types.values()] == [5, 5, 5]
+
+
+@pytest.mark.parametrize("evaluate", [True, False])
+def test_single_custom_field_preserves_unicode_and_empty_spans(evaluate):
+    @with_pattern("é*")
+    def length(text):
+        return len(text)
+
+    parser = compile("{size:Length}", {"Length": length})
+    assert parser.parse("É", case_sensitive=True, evaluate_result=evaluate) is None
+    for row in ("Éé", ""):
+        result = parser.parse(row, evaluate_result=evaluate)
+        if not evaluate:
+            result = result.evaluate_result()
+        assert result.named == {"size": len(row)}
+        assert result.spans == {"size": (0, len(row))}
+        assert result.span == (0, len(row))
+
+
+def test_changed_converter_can_reset_full_match_start():
+    @with_pattern("ab")
+    def token(text):
+        return text
+
+    parser = compile("{v:Token}", {"Token": token})
+    assert parser.parse("ab").span == (0, 2)
+    token.pattern = r"a\Kb"
+    result = parser.parse("ab")
+    assert result.span == (1, 2)
+    assert result.spans == {"v": (0, 2)}
+    assert result.named == {"v": "ab"}
+
+
+def test_compiled_group_count_change_is_checked_even_on_a_miss():
+    @with_pattern("([a-z]+)", regex_group_count=1)
+    def word(text):
+        return text.upper()
+
+    parser = compile("{:Word}", {"Word": word})
+    word.regex_group_count = 0
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse("42")
+    word.regex_group_count = 1
+    assert parser.parse("ab").fixed == ("AB",)

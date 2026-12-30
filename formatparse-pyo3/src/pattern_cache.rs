@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 struct CachedParser {
     time_locale: Option<String>,
     parser: Arc<FormatParser>,
-    group_counts: BTreeMap<String, GroupCount>,
 }
 
 static PATTERN_CACHE: Lazy<Mutex<LruCache<u64, CachedParser>>> =
@@ -38,18 +37,14 @@ pub(crate) struct ConverterSnapshot {
     pub group_counts: BTreeMap<String, GroupCount>,
 }
 
-impl ConverterSnapshot {
-    pub fn read(py: Python<'_>, converters: Option<&HashMap<String, Py<PyAny>>>) -> Self {
-        let mut snapshot = Self::default();
-        if let Some(converters) = converters {
-            for (name, converter) in converters {
-                snapshot.read_converter(name, converter.bind(py));
-            }
-        }
-        snapshot
-    }
+struct ConverterMetadata {
+    pattern: Option<String>,
+    child: Option<Arc<ComposedPattern>>,
+    count: GroupCount,
+}
 
-    fn read_converter<'py>(&mut self, name: &str, converter: &Bound<'py, PyAny>) {
+impl ConverterMetadata {
+    fn read<'py>(converter: &Bound<'py, PyAny>) -> Self {
         let py = converter.py();
         // Exact Python functions store all three attributes in their dict.
         // Read it afresh, without raising AttributeError for missing keys.
@@ -66,15 +61,16 @@ impl ConverterSnapshot {
             Some(dict) => dict.get_item(key).ok().flatten(),
             None => converter.getattr_opt(key).ok().flatten(),
         };
-        if let Some((pattern, child)) = Self::converter_pattern(py, get) {
-            self.source.custom_patterns.insert(name.to_owned(), pattern);
-            if let Some(child) = child {
-                self.source.composed_types.insert(name.to_owned(), child);
-            }
+        let (pattern, child) = match Self::converter_pattern(py, get) {
+            Some((pattern, child)) => (Some(pattern), child),
+            None => (None, None),
+        };
+        let count = GroupCount::from_value(get(pyo3::intern!(py, "regex_group_count")));
+        Self {
+            pattern,
+            child,
+            count,
         }
-        let count = get(pyo3::intern!(py, "regex_group_count"));
-        self.group_counts
-            .insert(name.to_owned(), GroupCount::from_value(count));
     }
 
     fn converter_pattern<'py>(
@@ -99,6 +95,35 @@ impl ConverterSnapshot {
         Some((regex, source))
     }
 
+    fn matches(&self, name: &str, parser: &FormatParser) -> bool {
+        parser.group_counts.get(name) == Some(&self.count)
+            && parser.source.custom_patterns.get(name) == self.pattern.as_ref()
+            && parser.source.composed_types.get(name).map(Arc::as_ptr)
+                == self.child.as_ref().map(Arc::as_ptr)
+    }
+}
+
+impl ConverterSnapshot {
+    pub fn read(py: Python<'_>, converters: Option<&HashMap<String, Py<PyAny>>>) -> Self {
+        let mut snapshot = Self::default();
+        if let Some(converters) = converters {
+            for (name, converter) in converters {
+                snapshot.insert(name, ConverterMetadata::read(converter.bind(py)));
+            }
+        }
+        snapshot
+    }
+
+    fn insert(&mut self, name: &str, metadata: ConverterMetadata) {
+        if let Some(pattern) = metadata.pattern {
+            self.source.custom_patterns.insert(name.to_owned(), pattern);
+        }
+        if let Some(child) = metadata.child {
+            self.source.composed_types.insert(name.to_owned(), child);
+        }
+        self.group_counts.insert(name.to_owned(), metadata.count);
+    }
+
     fn cache_key(&self, pattern: &str, time_locale: Option<&str>) -> u64 {
         let mut hasher = DefaultHasher::new();
         pattern.hash(&mut hasher);
@@ -120,7 +145,7 @@ impl ConverterSnapshot {
     fn matches(&self, pattern: &str, cached: &CachedParser) -> bool {
         let source = &cached.parser.source;
         source.format == pattern
-            && cached.group_counts == self.group_counts
+            && *cached.parser.group_counts == self.group_counts
             && source.custom_patterns == self.source.custom_patterns
             && source.composed_types.len() == self.source.composed_types.len()
             && self.source.composed_types.iter().all(|(name, child)| {
@@ -153,43 +178,87 @@ pub(crate) fn get_or_create_normalized_parser(
     normalized: &str,
     extra_types: Option<&HashMap<String, Py<PyAny>>>,
 ) -> PyResult<Arc<FormatParser>> {
-    Python::attach(|py| -> PyResult<Arc<FormatParser>> {
-        let mut snapshot = ConverterSnapshot::read(py, extra_types);
-        // Locale composites and calendar names are cached at pattern or match
-        // time. Query LC_TIME only for formats which can depend on it.
-        let time_locale = if uses_time_locale(normalized) {
-            let locale = py.import("locale")?;
-            Some(
-                locale
-                    .call_method1("setlocale", (locale.getattr("LC_TIME")?,))?
-                    .extract::<String>()?,
-            )
-        } else {
-            None
-        };
-        let key = snapshot.cache_key(normalized, time_locale.as_deref());
-        {
-            let mut cache = lock_pattern_cache()?;
-            if let Some(entry) = cache.get(&key) {
-                if entry.time_locale == time_locale && snapshot.matches(normalized, entry) {
-                    return Ok(Arc::clone(&entry.parser));
-                }
+    Python::attach(|py| lookup(py, normalized, ConverterSnapshot::read(py, extra_types)))
+}
+
+/// Reuse the parser's own layout without building maps or locking the LRU
+/// when the live converter metadata still matches the compiled fragments.
+pub(crate) fn refresh_converters(
+    parser: &FormatParser,
+    converters: &HashMap<String, Py<PyAny>>,
+) -> PyResult<Option<Arc<FormatParser>>> {
+    if converters.len() != parser.group_counts.len() {
+        return get_or_create_normalized_parser(&parser.pattern, Some(converters)).map(Some);
+    }
+    Python::attach(|py| {
+        let entries = converters.iter();
+        let mut live = entries.clone().enumerate();
+        while let Some((index, (name, value))) = live.next() {
+            let metadata = ConverterMetadata::read(value.bind(py));
+            if metadata.matches(name, parser) {
+                continue;
+            }
+            // A descriptor can change on each read. Copy the already checked
+            // prefix from the compiled layout and read the remaining items once.
+            let mut snapshot = ConverterSnapshot::default();
+            for (key, _) in entries.take(index) {
+                snapshot.insert(
+                    key,
+                    ConverterMetadata {
+                        pattern: parser.source.custom_patterns.get(key).cloned(),
+                        child: parser.source.composed_types.get(key).cloned(),
+                        count: parser.group_counts[key],
+                    },
+                );
+            }
+            snapshot.insert(name, metadata);
+            for (_, (key, converter)) in live {
+                snapshot.insert(key, ConverterMetadata::read(converter.bind(py)));
+            }
+            return lookup(py, &parser.pattern, snapshot).map(Some);
+        }
+        Ok(None)
+    })
+}
+
+fn lookup(
+    py: Python<'_>,
+    normalized: &str,
+    mut snapshot: ConverterSnapshot,
+) -> PyResult<Arc<FormatParser>> {
+    // Locale composites and calendar names are cached at pattern or match
+    // time. Query LC_TIME only for formats which can depend on it.
+    let time_locale = if uses_time_locale(normalized) {
+        let locale = py.import("locale")?;
+        Some(
+            locale
+                .call_method1("setlocale", (locale.getattr("LC_TIME")?,))?
+                .extract::<String>()?,
+        )
+    } else {
+        None
+    };
+    let key = snapshot.cache_key(normalized, time_locale.as_deref());
+    {
+        let mut cache = lock_pattern_cache()?;
+        if let Some(entry) = cache.get(&key) {
+            if entry.time_locale == time_locale && snapshot.matches(normalized, entry) {
+                return Ok(Arc::clone(&entry.parser));
             }
         }
+    }
 
-        snapshot.source.format = normalized.to_owned();
-        let parser = Arc::new(FormatParser::from_source(
-            Arc::new(snapshot.source),
-            // Cache only regex metadata. Each caller supplies its own callables.
-            None,
-            Some(&snapshot.group_counts),
-        )?);
-        let entry = CachedParser {
-            time_locale,
-            parser: Arc::clone(&parser),
-            group_counts: snapshot.group_counts,
-        };
-        lock_pattern_cache()?.put(key, entry);
-        Ok(parser)
-    })
+    snapshot.source.format = normalized.to_owned();
+    let parser = Arc::new(FormatParser::from_source(
+        Arc::new(snapshot.source),
+        // Cache only regex metadata. Each caller supplies its own callables.
+        None,
+        Arc::new(snapshot.group_counts),
+    )?);
+    let entry = CachedParser {
+        time_locale,
+        parser: Arc::clone(&parser),
+    };
+    lock_pattern_cache()?.put(key, entry);
+    Ok(parser)
 }

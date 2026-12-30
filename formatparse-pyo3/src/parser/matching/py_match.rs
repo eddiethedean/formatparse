@@ -53,9 +53,9 @@ pub fn match_layout(
             .is_some_and(|opt| opt.contains(&fields.field_names[i]))
     };
     match matched {
-        LayoutMatch::EmptyDefaultStrings => {
-            materialize(&selected, (0, 0), |i| (!omitted(i)).then_some(("", 0)))
-        }
+        LayoutMatch::WholeInput => materialize(&selected, (0, ctx.string.len()), |i| {
+            (!omitted(i)).then_some((ctx.string, 0))
+        }),
         LayoutMatch::Regex(captures) => {
             let full = captures.get(0).ok_or_else(|| {
                 pyo3::exceptions::PyRuntimeError::new_err("regex match missing capture group 0")

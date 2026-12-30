@@ -37,9 +37,12 @@ time and re-resolves the cached parser so matching stays consistent with top-lev
 a converter error).
 
 When parsing many rows with the same converters, pass the mapping to
-:func:`compile` once and reuse the parser. Each call checks the current
-``pattern`` and ``regex_group_count`` before matching. Two parsers can share
-a compiled regex while calling different converter functions.
+:func:`compile` once and reuse the parser. Each call to
+:meth:`FormatParser.parse` checks the current ``pattern`` and
+``regex_group_count`` before matching. For patterns independent of the
+time locale, unchanged converter metadata lets the parser reuse its regex
+without consulting the shared cache. Two parsers can share a compiled
+regex while calling different converter functions.
 
 Deferred conversion
 -------------------

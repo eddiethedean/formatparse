@@ -59,11 +59,10 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
     `Custom types guide <https://formatparse.readthedocs.io/en/latest/user_guides/custom_types.html>`_
     for examples with :func:`search` / :func:`findall` and for ``regex_group_count``.
 
-    The cache fingerprints each name's ``pattern`` and ``regex_group_count``. If you
-    mutate those attributes on a live converter object, reuse the same ``extra_types``
-    dict, and the fingerprint stays unchanged, you can see a stale compiled parser until
-    the process restarts—prefer a fresh dict or new function objects when changing
-    patterns at runtime.
+    A compiled parser keeps its own mapping of names to converters. Each call to
+    ``parser.parse`` checks the converters' current ``pattern`` and ``regex_group_count``.
+    To replace a converter, pass an ``extra_types`` override to ``parser.parse`` or
+    compile again with the updated mapping.
 
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
     :type pattern: str

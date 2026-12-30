@@ -49,6 +49,7 @@ pub(crate) struct CompiledFields {
     pub has_nested_dict_fields: Vec<bool>,
     pub nested_parsers: Vec<Option<Arc<FormatParser>>>,
     pub field_count: usize,
+    whole_input: bool,
 }
 
 #[pyclass(module = "_formatparse", from_py_object)]
@@ -70,6 +71,7 @@ pub struct FormatParser {
     pub pattern: String,
     pub(crate) optional: Option<Arc<super::optional::OptionalFields>>,
     pub(crate) source: Arc<ComposedPattern>,
+    pub(crate) group_counts: Arc<BTreeMap<String, GroupCount>>,
     // Cloning a Regex creates a fresh search cache. Share the warmed engines
     // across parsers returned by repeated compile() calls.
     pub(crate) regex: Arc<Regex>,
@@ -100,14 +102,18 @@ impl FormatParser {
         Self::from_source(
             Arc::new(snapshot.source),
             extra_types,
-            Some(&snapshot.group_counts),
+            Arc::new(snapshot.group_counts),
         )
     }
 
     /// Derive layouts from the already validated regex fragments. Evaluation
     /// overrides supply values only, even when a layout is first tried later.
     pub(super) fn shorter_layout(&self, pattern: String) -> PyResult<Self> {
-        Self::from_source(Self::source_for_pattern(&self.source, pattern), None, None)
+        Self::from_source(
+            Self::source_for_pattern(&self.source, pattern),
+            None,
+            Default::default(),
+        )
     }
 
     fn source_for_pattern(source: &ComposedPattern, format: String) -> Arc<ComposedPattern> {
@@ -121,7 +127,7 @@ impl FormatParser {
     pub(crate) fn from_source(
         source: Arc<ComposedPattern>,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
-        group_counts: Option<&BTreeMap<String, GroupCount>>,
+        group_counts: Arc<BTreeMap<String, GroupCount>>,
     ) -> PyResult<Self> {
         let locale = crate::datetime::strftime::locale_patterns(&source.format)?;
         let (
@@ -163,7 +169,7 @@ impl FormatParser {
                     out.push(Some(Arc::new(Self::from_source(
                         Self::source_for_pattern(&source, sub.clone()),
                         None,
-                        group_counts,
+                        Arc::clone(&group_counts),
                     )?)));
                 } else {
                     out.push(None);
@@ -177,7 +183,7 @@ impl FormatParser {
         let mut capture_indices = Vec::with_capacity(field_specs.len());
         let mut next = 1usize;
         for spec in &field_specs {
-            let groups = field_capture_count(spec, &source.custom_patterns, group_counts)?;
+            let groups = field_capture_count(spec, &source.custom_patterns, &group_counts)?;
             capture_indices.push(next);
             next = next
                 .checked_add(groups)
@@ -290,10 +296,21 @@ impl FormatParser {
             }
         }
         let field_count = field_specs.len();
+        // A sole custom capture between the anchors already has known bounds.
+        // Leave inner groups, padding captures and match-start resets to captures().
+        let whole_input = field_count == 1
+            && matches!(field_specs[0].field_type, FieldType::Custom(_))
+            && !field_specs[0].has_alignment_capture()
+            && !regex_str.contains(r"\K")
+            && regex_str
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .is_some_and(|body| !body.contains(['(', ')']));
         Ok(Self {
             optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
             pattern: source.format.clone(),
             source,
+            group_counts,
             regex: Arc::new(regex),
             regex_str,
             capture_remainder,
@@ -313,6 +330,7 @@ impl FormatParser {
                 has_nested_dict_fields,
                 nested_parsers,
                 field_count,
+                whole_input,
             }),
             name_mapping,
             stored_extra_types: extra_types,
@@ -428,10 +446,16 @@ impl FormatParser {
         case_sensitive: bool,
     ) -> PyResult<Option<LayoutMatch<'t>>> {
         if self.matches_empty_defaults(string) {
-            return Ok(Some(LayoutMatch::EmptyDefaultStrings));
+            return Ok(Some(LayoutMatch::WholeInput));
         }
-        Ok(self
-            .full_regex(case_sensitive)
+        let regex = self.full_regex(case_sensitive);
+        if self.fields.whole_input && self.optional.is_none() {
+            return Ok(regex
+                .is_match(string)
+                .map_err(crate::error::fancy_regex_match_error)?
+                .then_some(LayoutMatch::WholeInput));
+        }
+        Ok(regex
             .captures(string)
             .map_err(crate::error::fancy_regex_match_error)?
             .map(LayoutMatch::Regex))
@@ -523,6 +547,7 @@ impl Clone for FormatParser {
             optional: self.optional.clone(),
             pattern: self.pattern.clone(),
             source: Arc::clone(&self.source),
+            group_counts: Arc::clone(&self.group_counts),
             regex: Arc::clone(&self.regex),
             capture_remainder: self.capture_remainder,
             regex_str: self.regex_str.clone(),
