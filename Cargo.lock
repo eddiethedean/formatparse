@@ -90,6 +90,7 @@ dependencies = [
  "fancy-regex",
  "formatparse-core",
  "hashlink",
+ "memchr",
  "once_cell",
  "pyo3",
  "rayon",

@@ -522,13 +522,19 @@ def test_class_bounds_follow_the_active_converter(fmt, prefix, suffix):
         (r"\d{2,4}", "1٢3４", "1٢3４5"),
         ("[a-z]+", "Kſ", "é"),
         ("[a-z]+", "Kſ", "ł"),
+        ("[a-z]+", "aſK", "aſ€"),
+        ("[a-z]{1,64}", "K" * 64, "!" + "K" * 63),
+        (r"\d{1,33}", "1١" * 16 + "４", "1١" * 16 + "４5"),
+        (r"\d{1,33}", "1" * 32 + "４", "1" * 32 + "４5"),
+        (r"\d{1,2}", "1２", "123４"),
+        ("[^a-z]{1,32}", "é" * 32, "é" * 31 + "ſ"),
         ("[🧩-🧫]+", "🧩🧫", "🧬"),
         ("[0-9a-f]+", "f" * 32, "f" * 32 + "!"),
         ("[0-9a-f]+", "f" * 32, "f" * 16 + "!" + "f" * 16),
     ],
 )
 @pytest.mark.parametrize("prefix, suffix", [("", ""), ("code=", ":end")])
-def test_class_filter_preserves_unicode_and_defers_ambiguous_bytes(
+def test_class_filter_preserves_unicode_and_character_bounds(
     pattern, valid, invalid, prefix, suffix
 ):
     @with_pattern("[!]+")
@@ -546,6 +552,17 @@ def test_class_filter_preserves_unicode_and_defers_ambiguous_bytes(
     assert result.spans == {"v": (len(prefix), len(prefix) + len(valid))}
     if pattern == "[a-z]+":
         assert parser.parse(row, case_sensitive=True) is None
+
+
+def test_invalid_first_character_still_checks_the_entire_input_for_null_bytes():
+    @with_pattern("[a-z]{1,64}")
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    for n in (0, 31, 63, 64, 1024):
+        with pytest.raises(ValueError, match="null byte"):
+            parser.parse("code=!" + "K" * n + "\0:end")
 
 
 @pytest.mark.parametrize("miss", ["wrong=ff:end", "code=ff:bad", ""])

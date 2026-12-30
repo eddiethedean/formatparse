@@ -498,6 +498,8 @@ def test_compiled_custom_converter_prefix_miss(
         pytest.param("", "", "[0-9a-f]{2,4}", "deadbeef" * 4, id="bare-overlong"),
         pytest.param("code=", "", "[0-9a-f]+", "é", id="non-ascii"),
         pytest.param("", "", "[0-9a-f]+", "ＦＦ", id="bare-non-ascii"),
+        pytest.param("", "", "[0-9a-f]+", "a" * 16 + "!" + "a" * 16, id="bare-middle"),
+        pytest.param("", "", "[0-9a-f]+", "a" * 31 + "!a", id="bare-penultimate"),
         pytest.param("", "", "[0-9a-f]+", "a" * 32 + "!", id="bare-late"),
     ],
 )
@@ -527,6 +529,12 @@ def test_compiled_custom_converter_long_hex_hit(benchmark):
         pytest.param(r"\d{2,4}", ":end", "١٢٣٤", "١٢٣٤٥", id="overlong-digits"),
         pytest.param(r"\d{2,4}", ":end", "1٢3٤", "1٢3٤5", id="mixed-digits"),
         pytest.param("[a-z]+", "", "Kſ", "é", id="folded-letters"),
+        pytest.param("[a-z]+", "", "ſ", "ł", id="shared-two-byte"),
+        pytest.param("[a-z]+", "", "K", "€", id="shared-three-byte"),
+        pytest.param("[a-z]{1,64}", ":end", "ab", "!" + "a" * 64, id="invalid-first"),
+        pytest.param(
+            "[a-z]{1,64}", ":end", "K", "!" + "K" * 63, id="invalid-first-wide"
+        ),
     ],
 )
 def test_compiled_custom_converter_unicode_miss(
@@ -551,6 +559,29 @@ def test_compiled_custom_converter_unicode_miss(
     assert result.named == {"v": hit}
     assert result.spans == {"v": (5, 5 + len(hit))}
     assert benchmark(parser.parse, "code=" + miss + suffix) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "pattern, value",
+    [
+        pytest.param(r"\w+", "é" * 32, id="word"),
+        pytest.param(r"\d+", "١٢" * 16, id="digits"),
+    ],
+)
+def test_compiled_custom_converter_unicode_hit(benchmark, pattern, value):
+    """Measure the extra work on valid long Unicode fields."""
+
+    @with_pattern("[!]+")
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}", {"Token": token})
+    row = "code=" + value
+    assert parser.parse(row) is None
+    token.pattern = pattern
+    assert parser.parse(row).spans == {"v": (5, 37)}
+    assert benchmark(parser.parse, row).named == {"v": value}
 
 
 @pytest.mark.benchmark

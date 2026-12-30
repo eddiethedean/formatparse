@@ -38,7 +38,7 @@ pub(crate) fn merge_call_extra_types(
 #[inline]
 pub(super) fn validate_input(string: &str) -> PyResult<()> {
     validate_input_length(string).map_err(PyValueError::new_err)?;
-    if string.contains('\0') {
+    if memchr::memchr(0, string.as_bytes()).is_some() {
         return Err(PyValueError::new_err("Input string contains null byte"));
     }
     Ok(())

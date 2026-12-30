@@ -39,12 +39,13 @@ rules out both ``"code=abcde"`` and ``"code=éé"`` for the format above.
 Repetition bounds count characters. For example, ``\d{2,4}`` can match
 ``"١٢٣٤"`` and reject ``"١٢٣٤٥"`` early.
 
-The parser also checks for bytes that cannot occur in the class, taking
-Unicode case folding into account. A standalone field uses the first four
-bytes and the last byte for this check. With surrounding literals, the
-parser checks up to 32 bytes at the start of the field. The full regex
-confirms possible matches, including characters that share a UTF-8 leading
-byte, and handles more complex patterns.
+The parser checks the last byte and up to 32 leading ASCII bytes before
+counting the rest of a long value. If the scan reaches a non-ASCII
+character, the parser checks that character and the next one against
+the allowed ranges. For example, ``[a-z]+`` can match ``"ſ"`` under
+case-insensitive matching and reject ``"ł"`` even though both start with
+the same UTF-8 byte. The full regex confirms possible matches and
+handles more complex patterns.
 
 CPython wheels use the Python 3.11 stable ABI, so PyO3 can borrow the
 input's UTF-8 representation without creating a temporary bytes object

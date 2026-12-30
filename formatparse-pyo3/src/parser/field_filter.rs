@@ -1,6 +1,6 @@
 //! Reject impossible values before the full matcher allocates captures.
 use fancy_regex::Expr;
-use regex_syntax::hir::{Class, ClassUnicode, HirKind};
+use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
 
 /// One repeated character class with optional fixed ASCII literals. This filter
 /// never accepts a match, so the regex still determines captures and spans.
@@ -9,9 +9,11 @@ pub(super) struct FieldFilter {
     suffix: usize,
     minimum: usize,
     maximum: usize,
-    ascii_only: bool,
-    allowed: [u64; 4],
+    ascii: [bool; 256],
+    unicode: Box<[ClassUnicodeRange]>,
 }
+
+const SAMPLE: usize = 32;
 
 impl FieldFilter {
     pub(super) fn compile(regex: &str) -> Option<Self> {
@@ -38,32 +40,56 @@ impl FieldFilter {
         // from negated classes. Keep every possible match in either mode.
         let mut class = character_class(inner, false)?;
         class.union(&character_class(inner, true)?);
-        let mut allowed = [0; 4];
-        // UTF-8 leading bytes are monotonic in code point order. Characters
-        // sharing a leading byte still need the regex to distinguish them.
-        let lead = |c: char| c.encode_utf8(&mut [0; 4]).as_bytes()[0];
+        // High bytes stay false so the fast scan can index by any byte.
+        let mut ascii = [false; 256];
         for range in class.ranges() {
-            for b in lead(range.start())..=lead(range.end()) {
-                allowed[usize::from(b >> 6)] |= 1 << (b & 63);
+            if !range.start().is_ascii() {
+                break;
             }
+            ascii[range.start() as usize..=(range.end() as usize).min(127)].fill(true);
         }
-        if !class.is_ascii() {
-            // Any continuation byte may follow a permitted leading byte.
-            allowed[2] = u64::MAX;
-        }
+        let ranges = class.ranges();
+        let first = ranges.partition_point(|r| r.end().is_ascii());
         Some(Self {
             prefix,
             suffix,
             minimum: *lo,
             maximum: *hi,
-            ascii_only: class.is_ascii(),
-            allowed,
+            ascii,
+            unicode: ranges[first..].into(),
         })
     }
 
-    #[inline]
-    fn excludes(&self, byte: u8) -> bool {
-        self.allowed[usize::from(byte >> 6)] & (1 << (byte & 63)) == 0
+    // The ASCII scan stopped at a character boundary. Unicode classes can
+    // contain disjoint ranges whose characters share the same UTF-8 lead byte.
+    fn rejects_unicode(&self, rest: &str, offset: usize) -> bool {
+        // Short bounds are cheap to check. For a larger bound, first rule
+        // out invalid characters before counting the rest of the field.
+        if self.maximum < SAMPLE && self.too_long(rest, offset) {
+            return true;
+        }
+        // A Unicode range search costs more than an ASCII lookup. Inspect
+        // the first non-ASCII character and its neighbour, then let the regex
+        // confirm possible matches without repeating a long run of searches.
+        for c in rest.chars().take(2) {
+            let allowed = if c.is_ascii() {
+                self.ascii[c as usize]
+            } else {
+                let i = self.unicode.partition_point(|r| r.end() < c);
+                self.unicode.get(i).is_some_and(|r| r.start() <= c)
+            };
+            if !allowed {
+                return true;
+            }
+        }
+        self.maximum >= SAMPLE && self.too_long(rest, offset)
+    }
+
+    fn too_long(&self, rest: &str, checked: usize) -> bool {
+        let Some(remaining) = self.maximum.checked_sub(checked) else {
+            return true;
+        };
+        rest.len() > remaining && rest.chars().nth(remaining).is_some()
     }
 
     #[inline]
@@ -81,20 +107,24 @@ impl FieldFilter {
         if !bytes[..self.prefix].is_ascii() || !bytes[end..].is_ascii() {
             return false;
         }
-        let value = &input[self.prefix..end];
-        // ASCII boundaries ensure this slice contains complete characters.
-        // For Unicode, stop counting as soon as the upper bound is exceeded.
-        if width > self.maximum && (self.ascii_only || value.chars().nth(self.maximum).is_some()) {
+        let value = &bytes[self.prefix..end];
+        if width > self.maximum && self.unicode.is_empty() {
             return true;
         }
-        let bytes = value.as_bytes();
-        // The standalone boolean matcher is cheap. Check the last byte for
-        // late misses and only a short prefix to limit duplicate work on hits.
-        if self.prefix == 0 && self.suffix == 0 {
-            return bytes.last().is_some_and(|&b| self.excludes(b))
-                || bytes.iter().take(4).any(|&b| self.excludes(b));
+        // Check late failures and the interior before attempting a length
+        // scan. A rejected ASCII byte needs no character decoding.
+        if let Some(&last) = value.last() {
+            if !self.ascii[last as usize] && (last.is_ascii() || self.unicode.is_empty()) {
+                return true;
+            }
         }
-        bytes.iter().take(32).any(|&b| self.excludes(b))
+        let sample = &value[..width.min(SAMPLE)];
+        if let Some(i) = sample.iter().position(|&b| !self.ascii[b as usize]) {
+            return value[i].is_ascii()
+                || self.unicode.is_empty()
+                || self.rejects_unicode(&input[self.prefix + i..end], i);
+        }
+        width > self.maximum && self.too_long(&input[self.prefix + sample.len()..end], sample.len())
     }
 }
 
@@ -166,8 +196,22 @@ mod tests {
         let letters = FieldFilter::compile("code=([a-z]+)").unwrap();
         assert!(letters.rejects("code=é"));
         assert!(!letters.rejects("code=Kſ"));
-        // The same UTF-8 leading byte as ſ. The regex decides this case.
-        assert!(!letters.rejects("code=ł"));
+        // ł shares a leading byte with ſ and € shares one with K.
+        assert!(letters.rejects("code=ł"));
+        assert!(letters.rejects("code=K€"));
+        assert!(letters.rejects("code=aſł"));
+    }
+
+    #[test]
+    fn counts_only_characters_beyond_the_sample() {
+        let filter = FieldFilter::compile(r"code=(\d{1,33}):end").unwrap();
+        for prefix in ["1".repeat(32), "١".repeat(32), "1١".repeat(16)] {
+            assert!(!filter.rejects(&format!("code={prefix}４:end")));
+            assert!(filter.rejects(&format!("code={prefix}４5:end")));
+        }
+        let short = FieldFilter::compile(r"code=(\d{1,2})").unwrap();
+        assert!(short.rejects("code=123４"));
+        assert!(!short.rejects("code=1２"));
     }
 
     #[test]
@@ -178,6 +222,9 @@ mod tests {
         assert!(!filter.rejects(&hex));
         assert!(filter.rejects(&format!("{hex}!")));
         assert!(filter.rejects(&format!("!{hex}")));
+        for i in 0..hex.len() {
+            assert!(filter.rejects(&format!("{}!{}", &hex[..i], &hex[i..])));
+        }
     }
 
     #[test]
