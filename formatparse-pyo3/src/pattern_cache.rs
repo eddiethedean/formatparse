@@ -1,5 +1,6 @@
 //! LRU cache for compiled [`FormatParser`](crate::parser::FormatParser) instances.
 
+use crate::parser::format_parser::Converters;
 use crate::parser::matching::GroupCount;
 use crate::parser::FormatParser;
 use crate::pattern_normalize;
@@ -61,7 +62,15 @@ impl ConverterMetadata {
             Some(dict) => dict.get_item(key).ok().flatten(),
             None => converter.getattr_opt(key).ok().flatten(),
         };
-        let (pattern, child) = match Self::converter_pattern(py, get) {
+        Self::from_attributes(py, get(pyo3::intern!(py, "pattern")), get)
+    }
+
+    fn from_attributes<'py>(
+        py: Python<'py>,
+        pattern: Option<Bound<'py, PyAny>>,
+        get: impl Fn(&Bound<'py, PyString>) -> Option<Bound<'py, PyAny>>,
+    ) -> Self {
+        let (pattern, child) = match Self::converter_pattern(py, pattern, &get) {
             Some((pattern, child)) => (Some(pattern), child),
             None => (None, None),
         };
@@ -75,9 +84,10 @@ impl ConverterMetadata {
 
     fn converter_pattern<'py>(
         py: Python<'py>,
+        pattern: Option<Bound<'py, PyAny>>,
         get: impl Fn(&Bound<'py, PyString>) -> Option<Bound<'py, PyAny>>,
     ) -> Option<(String, Option<Arc<ComposedPattern>>)> {
-        let pattern = get(pyo3::intern!(py, "pattern"))?;
+        let pattern = pattern?;
         let regex = pattern.extract::<String>().ok()?;
         let key = pyo3::intern!(py, "_formatparse_composed_parser");
         // Only a str subclass such as regex_subpattern can carry a parser.
@@ -88,11 +98,13 @@ impl ConverterMetadata {
                 }
                 pattern.getattr_opt(key).ok().flatten()
             })
-            .and_then(|parser| {
-                let child = parser.extract::<PyRef<'_, FormatParser>>().ok()?;
-                (child.regex_str == regex).then(|| Arc::clone(&child.source))
-            });
+            .and_then(|parser| Self::composed_source(parser, &regex));
         Some((regex, source))
+    }
+
+    fn composed_source(parser: Bound<'_, PyAny>, regex: &str) -> Option<Arc<ComposedPattern>> {
+        let child = parser.extract::<PyRef<'_, FormatParser>>().ok()?;
+        (child.regex_str == regex).then(|| Arc::clone(&child.source))
     }
 
     fn matches(&self, name: &str, parser: &FormatParser) -> bool {
@@ -100,6 +112,77 @@ impl ConverterMetadata {
             && parser.source.custom_patterns.get(name) == self.pattern.as_ref()
             && parser.source.composed_types.get(name).map(Arc::as_ptr)
                 == self.child.as_ref().map(Arc::as_ptr)
+    }
+}
+
+/// A parser bound to one ordinary Python function can compare its live
+/// pattern directly in Python, avoiding UTF-8 conversion and map lookups.
+pub(crate) struct FunctionPattern {
+    pattern: Py<PyString>,
+    count: GroupCount,
+}
+
+impl FunctionPattern {
+    pub(crate) fn new(parser: &FormatParser, types: &Converters) -> Option<Self> {
+        if types.len() != 1
+            || !parser.source.composed_types.is_empty()
+            || uses_time_locale(&parser.pattern)
+        {
+            return None;
+        }
+        let (name, converter) = types.iter().next()?;
+        let fragment = parser.source.custom_patterns.get(name)?;
+        Python::attach(|py| {
+            converter
+                .bind(py)
+                .is_exact_instance_of::<PyFunction>()
+                .then(|| Self {
+                    pattern: PyString::new(py, fragment).unbind(),
+                    count: parser.group_counts[name],
+                })
+        })
+    }
+
+    pub(crate) fn refresh<'py>(
+        &self,
+        py: Python<'py>,
+        parser: &FormatParser,
+        types: &Converters,
+    ) -> PyResult<Option<Arc<FormatParser>>> {
+        // The function's entire __dict__ can be replaced between rows.
+        let (name, converter) = types.iter().next().expect("bound function");
+        let dict = converter
+            .bind(py)
+            .getattr(pyo3::intern!(py, "__dict__"))?
+            .cast_into::<PyDict>()?;
+        let get = |key: &Bound<'py, PyString>| dict.get_item(key).ok().flatten();
+        let pattern = get(pyo3::intern!(py, "pattern"));
+        // A str subclass may override equality or carry a composed parser.
+        let metadata = if pattern.as_ref().is_some_and(|pat| {
+            pat.is_exact_instance_of::<PyString>() && pat.eq(self.pattern.bind(py)).unwrap_or(false)
+        }) {
+            // If pattern is the only attribute, neither optional key exists.
+            if self.count == GroupCount::Missing && dict.len() == 1 {
+                return Ok(None);
+            }
+            let child = get(pyo3::intern!(py, "_formatparse_composed_parser")).and_then(|obj| {
+                ConverterMetadata::composed_source(obj, &parser.source.custom_patterns[name])
+            });
+            let count = GroupCount::from_value(get(pyo3::intern!(py, "regex_group_count")));
+            if child.is_none() && count == self.count {
+                return Ok(None);
+            }
+            ConverterMetadata {
+                pattern: Some(parser.source.custom_patterns[name].clone()),
+                child,
+                count,
+            }
+        } else {
+            ConverterMetadata::from_attributes(py, pattern, get)
+        };
+        let mut snapshot = ConverterSnapshot::default();
+        snapshot.insert(name, metadata);
+        lookup(py, &parser.pattern, snapshot).map(Some)
     }
 }
 
@@ -251,8 +334,6 @@ fn lookup(
     snapshot.source.format = normalized.to_owned();
     let parser = Arc::new(FormatParser::from_source(
         Arc::new(snapshot.source),
-        // Cache only regex metadata. Each caller supplies its own callables.
-        None,
         Arc::new(snapshot.group_counts),
     )?);
     let entry = CachedParser {

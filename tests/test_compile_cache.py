@@ -226,5 +226,70 @@ def test_compiled_group_count_change_is_checked_even_on_a_miss():
     word.regex_group_count = 0
     with pytest.raises(ValueError, match="regex_group_count"):
         parser.parse("42")
+    del word.regex_group_count
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse("42")
     word.regex_group_count = 1
     assert parser.parse("ab").fixed == ("AB",)
+
+
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_function_dict_replacement_and_call_override(factory):
+    def word(text):
+        return text.upper()
+
+    class Number:
+        @property
+        def pattern(self):
+            return "[0-9]+"
+
+        def __call__(self, text):
+            return int(text)
+
+    word.pattern = "[a-z]+"
+    parser = factory("{prefix?}:{v:Token}", {"Token": word})
+    assert parser.parse("42") is None
+    raw = parser.parse("42", extra_types={"Token": Number()}, evaluate_result=False)
+    assert raw.evaluate_result().named == {"v": 42}
+    assert parser.parse("42") is None
+
+    word.__dict__ = {"pattern": "é+"}
+    assert parser.parse("abc") is None
+    result = parser.parse("éé")
+    assert result.named == {"v": "ÉÉ"}
+    assert result.spans == {"v": (0, 2)}
+
+
+def test_function_pattern_subclass_cannot_hide_a_regex_change():
+    class AlwaysEqual(str):
+        def __eq__(self, other):
+            return True
+
+    def token(text):
+        return text
+
+    token.pattern = "[0-9]+"
+    parser = compile("{v:Token}", {"Token": token})
+    token.pattern = AlwaysEqual("[a-z]+")
+    assert parser.parse("42") is None
+    assert parser.parse("abc").named == {"v": "abc"}
+
+
+def test_new_group_count_is_read_once_on_a_miss():
+    class Count:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            return 1
+
+    def word(text):
+        return text
+
+    word.pattern = "[a-z]+"
+    parser = compile("{:Word}", {"Word": word})
+    assert parser.parse("42") is None
+    word.regex_group_count = Count()
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse("42")
+    assert word.regex_group_count.reads == 1

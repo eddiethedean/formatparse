@@ -10,6 +10,7 @@ use formatparse_core::{FieldSpec, FieldType};
 use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyAnyMethods, PyBytes, PyDict, PyList, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
@@ -99,32 +100,28 @@ impl FormatParser {
         Ok(list)
     }
 
-    fn with_converters<T>(
-        &self,
-        extra_types: Option<Converters>,
-        run: impl FnOnce(Option<&Converters>) -> PyResult<T>,
-    ) -> PyResult<T> {
-        let merged;
-        let converters = if extra_types.is_some() {
-            merged = Python::attach(|py| {
-                merge_call_extra_types(py, &self.stored_extra_types, extra_types)
-            })?;
-            merged.as_ref()
-        } else {
-            self.stored_extra_types.as_ref()
-        };
-        run(converters)
-    }
-
     fn with_compiled<T>(
         &self,
+        py: Python<'_>,
         extra_types: Option<Converters>,
         run: impl FnOnce(&Self, Option<&Converters>) -> PyResult<T>,
     ) -> PyResult<T> {
-        self.with_converters(extra_types, |converters| {
-            let cached = self.refreshed(converters)?;
-            run(cached.as_deref().unwrap_or(self), converters)
-        })
+        let merged;
+        let (converters, function) = if extra_types.is_some() {
+            // An override can replace the function with an arbitrary callable.
+            merged = merge_call_extra_types(py, &self.stored_extra_types, extra_types)?;
+            (merged.as_ref(), None)
+        } else {
+            (
+                self.stored_extra_types.as_ref(),
+                self.function_pattern.as_ref(),
+            )
+        };
+        let cached = match (function, converters) {
+            (Some(function), Some(types)) => function.refresh(py, self, types)?,
+            _ => self.refreshed(converters)?,
+        };
+        run(cached.as_deref().unwrap_or(self), converters)
     }
 
     fn refreshed(&self, converters: Option<&Converters>) -> PyResult<Option<Arc<Self>>> {
@@ -224,6 +221,7 @@ impl FormatParser {
                     search_regex_case_insensitive: None,
                     fields: Default::default(),
                     name_mapping: HashMap::new(),
+                    function_pattern: None,
                     stored_extra_types: None,
                     allows_empty_default_string_match: false,
                 })
@@ -238,14 +236,20 @@ impl FormatParser {
     #[pyo3(signature = (string, case_sensitive=false, extra_types=None, evaluate_result=true))]
     fn parse(
         &self,
-        string: &str,
+        py: Python<'_>,
+        string: PyBackedStr,
         case_sensitive: bool,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
+        // On the Python 3.8 stable ABI, borrow the UTF-8 bytes from PyO3
+        // without making a second copy of the input in a Rust String.
+        let string = string.as_str();
         validate_input(string)?;
-        self.with_converters(extra_types, |converters| {
-            self.parse_validated(string, case_sensitive, converters, evaluate_result)
+        self.with_compiled(py, extra_types, |parser, converters| {
+            let result =
+                parser.parse_internal(string, case_sensitive, converters, evaluate_result)?;
+            crate::result::normalize_optional_python_result_spans(result, string)
         })
     }
 
@@ -254,12 +258,13 @@ impl FormatParser {
     #[pyo3(signature = (string, case_sensitive=false, extra_types=None))]
     fn is_match(
         &self,
+        py: Python<'_>,
         string: &str,
         case_sensitive: bool,
         extra_types: Option<Converters>,
     ) -> PyResult<bool> {
         validate_input(string)?;
-        self.with_compiled(extra_types, |parser, converters| {
+        self.with_compiled(py, extra_types, |parser, converters| {
             parser.matches_full(string, case_sensitive, converters)
         })
     }
@@ -268,12 +273,13 @@ impl FormatParser {
     #[pyo3(signature = (string, case_sensitive=false, extra_types=None))]
     fn count_matches(
         &self,
+        py: Python<'_>,
         string: &str,
         case_sensitive: bool,
         extra_types: Option<Converters>,
     ) -> PyResult<usize> {
         validate_input(string)?;
-        self.with_compiled(extra_types, |parser, converters| {
+        self.with_compiled(py, extra_types, |parser, converters| {
             parser.count_structural(string, case_sensitive, converters)
         })
     }
@@ -293,7 +299,7 @@ impl FormatParser {
             ));
         }
         let items = strings.try_iter()?;
-        self.with_compiled(extra_types, |parser, converters| {
+        self.with_compiled(strings.py(), extra_types, |parser, converters| {
             items
                 .map(|item| {
                     let item = item?;

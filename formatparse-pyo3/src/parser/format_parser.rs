@@ -3,7 +3,7 @@ use crate::parser::matching::{
     capture::strftime_merge_leader_per_field, field_capture_count, match_layout,
     CapturedMatchContext, GroupCount, LayoutMatch, RegexMatchContext,
 };
-use crate::pattern_cache::ConverterSnapshot;
+use crate::pattern_cache::{ConverterSnapshot, FunctionPattern};
 use crate::result::ParseResult;
 use fancy_regex::Regex;
 use formatparse_core::parser::pattern::ComposedPattern;
@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
-pub(super) type Converters = HashMap<String, Py<PyAny>>;
+pub(crate) type Converters = HashMap<String, Py<PyAny>>;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FieldKey {
@@ -83,6 +83,7 @@ pub struct FormatParser {
     pub(crate) fields: Arc<CompiledFields>,
     #[allow(dead_code)]
     pub(crate) name_mapping: std::collections::HashMap<String, String>, // Map normalized -> original
+    pub(super) function_pattern: Option<Arc<FunctionPattern>>,
     pub(crate) stored_extra_types: Option<HashMap<String, Py<PyAny>>>, // Store extra_types for use during conversion
     pub(crate) allows_empty_default_string_match: bool, // True iff parse("") can use empty-field fast path (issue #16)
 }
@@ -99,11 +100,19 @@ impl FormatParser {
         let pattern_owned = crate::pattern_normalize::prepare_compiled_pattern(pattern)?;
         let mut snapshot = Python::attach(|py| ConverterSnapshot::read(py, extra_types.as_ref()));
         snapshot.source.format = pattern_owned;
-        Self::from_source(
-            Arc::new(snapshot.source),
-            extra_types,
-            Arc::new(snapshot.group_counts),
-        )
+        let parser = Self::from_source(Arc::new(snapshot.source), Arc::new(snapshot.group_counts))?;
+        Ok(parser.bind_converters(extra_types))
+    }
+
+    /// Only the caller's parser owns Python objects. The shared cache keeps
+    /// the compiled fragments and group counts independently of the bindings.
+    pub(crate) fn bind_converters(mut self, extra_types: Option<Converters>) -> Self {
+        self.function_pattern = extra_types
+            .as_ref()
+            .and_then(|types| FunctionPattern::new(&self, types))
+            .map(Arc::new);
+        self.stored_extra_types = extra_types;
+        self
     }
 
     /// Derive layouts from the already validated regex fragments. Evaluation
@@ -111,7 +120,6 @@ impl FormatParser {
     pub(super) fn shorter_layout(&self, pattern: String) -> PyResult<Self> {
         Self::from_source(
             Self::source_for_pattern(&self.source, pattern),
-            None,
             Default::default(),
         )
     }
@@ -126,7 +134,6 @@ impl FormatParser {
 
     pub(crate) fn from_source(
         source: Arc<ComposedPattern>,
-        extra_types: Option<HashMap<String, Py<PyAny>>>,
         group_counts: Arc<BTreeMap<String, GroupCount>>,
     ) -> PyResult<Self> {
         let locale = crate::datetime::strftime::locale_patterns(&source.format)?;
@@ -168,7 +175,6 @@ impl FormatParser {
                     // time. A second copy here would outlive the root's snapshot.
                     out.push(Some(Arc::new(Self::from_source(
                         Self::source_for_pattern(&source, sub.clone()),
-                        None,
                         Arc::clone(&group_counts),
                     )?)));
                 } else {
@@ -333,7 +339,8 @@ impl FormatParser {
                 whole_input,
             }),
             name_mapping,
-            stored_extra_types: extra_types,
+            function_pattern: None,
+            stored_extra_types: None,
             allows_empty_default_string_match,
         })
     }
@@ -388,8 +395,14 @@ impl FormatParser {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
+        let matched = self.capture_layout(string, case_sensitive)?;
+        // Defer evaluation state (including the Python converter dictionary)
+        // until a layout matches or an optional field can still be omitted.
+        if matched.is_none() && self.optional.is_none() {
+            return Ok(None);
+        }
         let evaluation = Evaluation::new(evaluate_result, extra_types)?;
-        self.parse_with_evaluation(string, case_sensitive, extra_types, &evaluation)
+        self.finish_parse(string, matched, case_sensitive, extra_types, &evaluation)
             .map_err(|err| evaluation.annotate(err, string, Some(0)))
     }
 
@@ -556,6 +569,7 @@ impl Clone for FormatParser {
             search_regex_case_insensitive: self.search_regex_case_insensitive.clone(),
             fields: Arc::clone(&self.fields),
             name_mapping: self.name_mapping.clone(),
+            function_pattern: self.function_pattern.clone(),
             stored_extra_types: self.stored_extra_types.as_ref().map(|m| {
                 m.iter()
                     .map(|(k, v)| (k.clone(), v.clone_ref(py)))

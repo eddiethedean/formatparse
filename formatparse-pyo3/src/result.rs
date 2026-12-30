@@ -479,8 +479,8 @@ pub(crate) fn normalize_optional_python_result_spans(
     result: Option<Py<PyAny>>,
     haystack: &str,
 ) -> PyResult<Option<Py<PyAny>>> {
-    if !haystack.is_ascii() {
-        if let Some(result) = &result {
+    if let Some(result) = &result {
+        if !haystack.is_ascii() {
             Python::attach(|py| normalize_python_result_spans(result.bind(py), haystack))?;
         }
     }
