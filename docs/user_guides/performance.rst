@@ -31,11 +31,19 @@ before running the regex. The same check works at the end of a row.
 The parser still validates the input and checks live converter metadata.
 
 The check uses up to 32 ASCII bytes at each end and leaves optional
-layouts, flexible whitespace and Unicode case folding to the matcher.
+layouts, flexible whitespace and uncertain Unicode case folds to the matcher.
+
+When the literals match, a single custom field with a repeated character
+class such as ``[0-9a-f]+`` can still fail early. For example, the hyphen
+in ``"code=bad-42"`` rules out a hex value. The parser checks the minimum
+length and looks for disallowed ASCII characters in the first 32 bytes
+of the field. The full regex confirms every possible match and handles
+more complex patterns.
+
 CPython wheels use the Python 3.11 stable ABI, so PyO3 can borrow the
 input's UTF-8 representation without creating a temporary bytes object
-for every row. You can benchmark prefix misses with the original regex
-and a replacement regex, or test both ends after deleting the pattern.
+for every row. You can benchmark wrong prefixes and invalid values with
+the original or replacement regex, or test both ends after deleting it.
 
 .. code-block:: console
 

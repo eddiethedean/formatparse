@@ -443,8 +443,26 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
 @pytest.mark.benchmark
 @pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
 @pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
-def test_compiled_custom_converter_prefix_miss(benchmark, decorated, changed):
-    """Reject a wrong prefix while the converter still has an explicit regex."""
+@pytest.mark.parametrize(
+    "prefix, suffix, miss",
+    [
+        pytest.param("code=", "", "bad-42 | Rome", id="wrong-prefix"),
+        pytest.param("code=", "", "code=bad-42 | Rome", id="wrong-value"),
+        pytest.param(
+            "service:invoice:status=",
+            "",
+            "service:invoice:status=bad-42 | Rome",
+            id="long-prefix-wrong-value",
+        ),
+        pytest.param(
+            "code=", ":end", "code=bad-42 | Rome:end", id="suffix-wrong-value"
+        ),
+    ],
+)
+def test_compiled_custom_converter_prefix_miss(
+    benchmark, decorated, changed, prefix, suffix, miss
+):
+    """Measure wrong literals separately from values rejected by the live regex."""
 
     def hex_number(value):
         return int(value, 16)
@@ -454,13 +472,16 @@ def test_compiled_custom_converter_prefix_miss(benchmark, decorated, changed):
         with_pattern(initial)(hex_number)
     else:
         hex_number.pattern = initial
-    parser = compile("code={n:HexNumber}", extra_types={"HexNumber": hex_number})
+    parser = compile(
+        prefix + "{n:HexNumber}" + suffix, extra_types={"HexNumber": hex_number}
+    )
+    hit = prefix + "ff" + suffix
     if changed:
-        assert parser.parse("code=ff") is None
+        assert parser.parse(hit) is None
         hex_number.pattern = "[0-9a-f]+"
-    assert parser.parse("code=ff").named == {"n": 255}
-    assert parser.parse("code=zz") is None
-    assert benchmark(parser.parse, "bad-42 | Rome") is None
+    assert parser.parse(hit).named == {"n": 255}
+    assert parser.parse(prefix + "zz" + suffix) is None
+    assert benchmark(parser.parse, miss) is None
 
 
 @pytest.mark.benchmark

@@ -1,3 +1,4 @@
+use super::field_filter::FieldFilter;
 use crate::match_rs::Evaluation;
 use crate::parser::matching::{
     capture::strftime_merge_leader_per_field, field_capture_count, match_layout,
@@ -52,6 +53,7 @@ pub(crate) struct CompiledFields {
     whole_input: bool,
     prefix_len: usize,
     suffix_len: usize,
+    field_filter: Option<Box<FieldFilter>>,
 }
 
 #[pyclass(module = "_formatparse", from_py_object)]
@@ -333,6 +335,14 @@ impl FormatParser {
                 }
             }
         }
+        let field_filter = if (prefix_len != 0 || suffix_len != 0)
+            && field_count == 1
+            && matches!(field_specs[0].field_type, FieldType::Custom(_))
+        {
+            FieldFilter::compile(&regex_str).map(Box::new)
+        } else {
+            None
+        };
         Ok(Self {
             optional,
             pattern: source.format.clone(),
@@ -360,6 +370,7 @@ impl FormatParser {
                 whole_input,
                 prefix_len,
                 suffix_len,
+                field_filter,
             }),
             name_mapping,
             function_pattern: None,
@@ -514,6 +525,16 @@ impl FormatParser {
     ) -> PyResult<Option<LayoutMatch<'t>>> {
         if self.matches_empty_defaults(string) {
             return Ok(Some(LayoutMatch::WholeInput));
+        }
+        // This layout already reflects the current pattern and any per-call
+        // overrides. The original parser's filter may no longer apply.
+        if self
+            .fields
+            .field_filter
+            .as_ref()
+            .is_some_and(|f| f.rejects(string))
+        {
+            return Ok(None);
         }
         let regex = self.full_regex(case_sensitive);
         if self.fields.whole_input && self.optional.is_none() {

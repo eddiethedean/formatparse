@@ -417,6 +417,62 @@ def test_replacement_revalidates_group_count_even_on_misses():
     assert parser.parse("ab").spans == {"v": (0, 2)}
 
 
+def test_value_miss_uses_live_pattern_and_per_call_overrides():
+    calls = []
+
+    @with_pattern("[0-9]+")
+    def token(value):
+        calls.append(value)
+        return value.lower()
+
+    @with_pattern("[a-z0-9-]+")
+    def extended(value):
+        return value
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    assert parser.parse("code=ff:end") is None
+    token.pattern = "[a-z]+"
+    assert parser.parse("code=FF:end", case_sensitive=True) is None
+    saved = parser.parse("CODE=FF:END", evaluate_result=False)
+    miss = "code=bad-42:end"
+    assert parser.parse(miss) is None
+    assert parser.parse("code=" + "a" * 40 + "-:end") is None
+    assert parser.parse(miss, extra_types={"Token": extended}).named == {"v": "bad-42"}
+    assert parser.parse(miss, evaluate_result=False) is None
+    token.regex_group_count = 1
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse(miss)
+    assert calls == []
+    token.regex_group_count = 0
+    del token.pattern
+    assert parser.parse(miss).named == {"v": "bad-42"}
+    result = saved.evaluate_result()
+    assert result.named == {"v": "ff"}
+    assert result.spans == {"v": (5, 7)}
+    assert calls == ["bad-42", "FF"]
+
+
+@pytest.mark.parametrize(
+    "pattern, value, sensitive",
+    [
+        ("[0-9]*", "", False),
+        (r"\d+", "١٢", False),
+        ("[^a]+", "A", True),
+        ("[a-z]+", "FſK", False),
+        ("(?:[a-z]+|[0-9]+)", "123", False),
+    ],
+)
+def test_value_checks_preserve_regex_matches(pattern, value, sensitive):
+    @with_pattern(pattern)
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    result = parser.parse(f"code={value}:end", case_sensitive=sensitive)
+    assert result.named == {"v": value}
+    assert result.spans == {"v": (5, 5 + len(value))}
+
+
 @pytest.mark.parametrize("miss", ["wrong=ff:end", "code=ff:bad", ""])
 def test_literal_miss_still_validates_live_converters(miss):
     class Count:
