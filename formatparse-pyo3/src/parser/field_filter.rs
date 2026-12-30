@@ -79,7 +79,7 @@ impl FieldFilter {
     }
 
     #[inline]
-    fn allows(&self, c: char) -> bool {
+    fn allows<'a>(&'a self, c: char, last: &mut Option<&'a ClassUnicodeRange>) -> bool {
         if c.is_ascii() {
             return self.allowed[c as usize];
         }
@@ -87,8 +87,14 @@ impl FieldFilter {
         if let Some(word) = self.bmp.get(point / 64) {
             return word & (1u64 << (point % 64)) != 0;
         }
+        // Characters outside the bitmap often occur in runs from one
+        // script. Reuse its range across both ends of this field.
+        if last.is_some_and(|r| r.start() <= c && c <= r.end()) {
+            return true;
+        }
         let i = self.unicode.partition_point(|r| r.end() < c);
-        self.unicode.get(i).is_some_and(|r| r.start() <= c)
+        *last = self.unicode.get(i);
+        last.is_some_and(|r| r.start() <= c)
     }
 
     // Check the ends independently of the length of the valid prefix.
@@ -96,17 +102,19 @@ impl FieldFilter {
     // belong to different scripts.
     fn rejects_unicode(&self, field: &str) -> bool {
         let mut chars = field.chars();
+        let mut last = None;
+        let mut invalid = |c| !self.allows(c, &mut last);
         // Reject invalid starts before counting a long bounded field.
-        if chars.by_ref().take(START).any(|c| !self.allows(c)) {
+        if chars.by_ref().take(START).any(&mut invalid) {
             return true;
         }
         if field.len() > self.maximum && field.chars().count() > self.maximum {
             return true;
         }
-        if chars.by_ref().rev().take(TAIL).any(|c| !self.allows(c)) {
+        if chars.by_ref().rev().take(TAIL).any(&mut invalid) {
             return true;
         }
-        chars.take(SAMPLE - START).any(|c| !self.allows(c))
+        chars.take(SAMPLE - START).any(invalid)
     }
 
     #[inline]
@@ -312,13 +320,20 @@ mod tests {
         for pattern in [r"(\w+)", r"(\d+)", r"(\W+)", r"([\p{L}\p{N}]+)"] {
             let filter = FieldFilter::compile(pattern).unwrap();
             assert!(!filter.bmp.is_empty());
-            for point in (128..=0x10000).chain([0x10400, 0x1d7ff, 0x10ffff]) {
+            let mut last = None;
+            for point in (128..=0x10000).chain([
+                0x10400, 0x10401, 0x1d7ce, 0x1d7ff, 0x1d800, 0x10400, 0x10ffff,
+            ]) {
                 let Some(c) = char::from_u32(point) else {
                     continue;
                 };
                 let i = filter.unicode.partition_point(|r| r.end() < c);
                 let expected = filter.unicode.get(i).is_some_and(|r| r.start() <= c);
-                assert_eq!(filter.allows(c), expected, "{pattern} U+{point:04X}");
+                assert_eq!(
+                    filter.allows(c, &mut last),
+                    expected,
+                    "{pattern} U+{point:04X}"
+                );
             }
         }
     }

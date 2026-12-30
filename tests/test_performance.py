@@ -664,6 +664,8 @@ def _benchmark_token_miss(
         pytest.param(r"\d+", "١٢" * 16, "", id="digits"),
         pytest.param(r"\w+", "α雪" * 16, ":end", id="mixed-word"),
         pytest.param(r"\d+", "٢३" * 16, ":end", id="mixed-digits"),
+        pytest.param(r"\w+", "𐐀" * 32, ":end", id="supplementary-word"),
+        pytest.param(r"\d+", "𝟙" * 32, ":end", id="supplementary-digits"),
     ],
 )
 def test_compiled_custom_converter_unicode_hit(benchmark, pattern, value, suffix):

@@ -1177,6 +1177,7 @@ def test_compact_time_after_repeated_offset(api, fmt, text, clock):
         ("X=7F", "-xXx1.2"),
         ("É>6F", "éÉé1.2"),
         ("K>6F", "KkK1.2"),
+        ("K>8F", "kKKkK1.2"),
     ],
 )
 def test_case_insensitive_decimal_fill(api, spec, text):
@@ -1242,12 +1243,13 @@ def test_adjacent_retries_keep_first_matching_suffix(
 
 
 @pytest.mark.parametrize("api", ALL_SCANS)
-@pytest.mark.parametrize("fill,pad", [("X", "x"), ("K", "K"), ("É", "é")])
+@pytest.mark.parametrize("fill,pad", [("X", "x"), ("K", "K"), ("K", "kKK"), ("É", "é")])
 def test_deferred_case_folded_padding_keeps_retry_spans(api, fill, pad):
     field = "{x:" + fill + ">8F}"
-    text = pad * 1000 + "12.0|2.0"
+    padding = pad * 1000
+    text = padding + "12.0|2.0"
     (item,) = deferred_items(api, field + "|" + field, text)
-    assert item.evaluate_result().span == (1001, len(text))
+    assert item.evaluate_result().span == (len(padding) + 1, len(text))
 
 
 @pytest.mark.parametrize("api", APIS)

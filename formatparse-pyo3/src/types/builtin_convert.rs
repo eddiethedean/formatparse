@@ -85,6 +85,23 @@ pub(crate) fn decimal_fill(fill: char) -> impl Fn(char) -> bool + Copy {
     }
 }
 
+// Leading padding is scanned during both conversion and overlap retries.
+// Skip ASCII runs by byte, then resume at the first possible Unicode fold.
+pub(crate) fn trim_decimal_start(text: &str, fill: char) -> &str {
+    if fill.is_ascii() {
+        let n = text
+            .bytes()
+            .take_while(|b| b.eq_ignore_ascii_case(&(fill as u8)))
+            .count();
+        let rest = &text[n..];
+        if rest.as_bytes().first().is_none_or(u8::is_ascii) {
+            return rest;
+        }
+        return rest.trim_start_matches(decimal_fill(fill));
+    }
+    text.trim_start_matches(decimal_fill(fill))
+}
+
 // A fill may also be a sign, digit or part of a special value. Prefer
 // an intact numeric token over stripping characters from that token.
 pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String {
@@ -108,7 +125,7 @@ pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String 
     let left = if align == '<' {
         0
     } else {
-        body.len() - body.trim_start_matches(is_fill).len()
+        body.len() - trim_decimal_start(body, fill).len()
     };
     let right = if matches!(align, '<' | '^') {
         body.trim_end_matches(is_fill).len()

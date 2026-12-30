@@ -4,7 +4,9 @@ use super::matching::{match_with_captures, values_equal, CapturedMatchContext};
 use super::raw_match::convert_value_raw;
 use crate::match_rs::{Evaluation, Match};
 use crate::result::ParseResult;
-use crate::types::builtin_convert::{decimal_fill, decimal_text, parse_integer_text};
+use crate::types::builtin_convert::{
+    decimal_fill, decimal_text, parse_integer_text, trim_decimal_start,
+};
 use crate::types::conversion::converter_key;
 use crate::unicode_offsets::ByteCharIndexCursor;
 use fancy_regex::{Captures, Regex};
@@ -367,7 +369,7 @@ fn probe_start(caps: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>) -> usiz
                 .or_else(|| integer_fill(spec).map(|c| ('=', c)));
             let rest = match padding {
                 Some(('>' | '^' | '=', fill)) if token.starts_with(decimal_fill(fill)) => {
-                    token.trim_start_matches(decimal_fill(fill))
+                    trim_decimal_start(token, fill)
                 }
                 None if token.starts_with([' ', '\t']) => token.trim_start_matches([' ', '\t']),
                 _ => token.trim_start_matches(char::is_numeric),
