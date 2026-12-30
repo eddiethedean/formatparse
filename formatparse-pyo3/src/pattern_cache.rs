@@ -118,7 +118,8 @@ impl ConverterMetadata {
 /// A parser bound to one ordinary Python function can compare its live
 /// pattern directly in Python, avoiding UTF-8 conversion and map lookups.
 pub(crate) struct FunctionPattern {
-    pattern: Py<PyString>,
+    // A function can acquire its first pattern after compilation.
+    pattern: Option<Py<PyString>>,
     count: GroupCount,
     replacement: Mutex<Option<Replacement>>,
 }
@@ -140,13 +141,13 @@ impl FunctionPattern {
             return None;
         }
         let (name, converter) = types.iter().next()?;
-        let fragment = parser.source.custom_patterns.get(name)?;
+        let fragment = parser.source.custom_patterns.get(name);
         Python::attach(|py| {
             converter
                 .bind(py)
                 .is_exact_instance_of::<PyFunction>()
                 .then(|| Self {
-                    pattern: PyString::new(py, fragment).unbind(),
+                    pattern: fragment.map(|s| PyString::new(py, s).unbind()),
                     count: parser.group_counts[name],
                     replacement: Mutex::new(None),
                 })
@@ -173,6 +174,9 @@ impl FunctionPattern {
             .and_then(|pat| pat.cast_exact::<PyString>().ok())
         else {
             let metadata = ConverterMetadata::from_attributes(py, pattern, get);
+            if metadata.matches(name, parser) {
+                return Ok(None);
+            }
             return Self::resolve(py, parser, name, metadata).map(Some);
         };
         // With @with_pattern the only other attribute is often the
@@ -195,8 +199,10 @@ impl FunctionPattern {
             }
         }
         let count = GroupCount::from_value(declared);
-        if count == self.count && pat.as_any().eq(self.pattern.bind(py))? {
-            return Ok(None);
+        if let Some(original) = &self.pattern {
+            if count == self.count && pat.as_any().eq(original.bind(py))? {
+                return Ok(None);
+            }
         }
         // Identity is sufficient for an immutable exact str. Never hold
         // this lock during Python callbacks, compilation or matching.
@@ -396,4 +402,32 @@ fn lookup(
     };
     lock_pattern_cache()?.put(key, entry);
     Ok(parser)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_pattern_added_after_compile_survives_shared_cache_eviction() {
+        Python::initialize();
+        Python::attach(|py| {
+            let converter = py.eval(c"lambda text: text", None, None).unwrap();
+            let types = Converters::from([("Token".into(), converter.clone().unbind())]);
+            let fmt = "{value:Token}";
+            let parser = get_or_create_normalized_parser(fmt, Some(&types)).unwrap();
+            let binding = FunctionPattern::new(&parser, &types).unwrap();
+            let refresh = || binding.refresh(py, &parser, &types).unwrap();
+            assert!(refresh().is_none());
+
+            converter.setattr("pattern", "[a-z]+").unwrap();
+            let first = refresh().unwrap();
+            let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None);
+            lock_pattern_cache().unwrap().pop(&key);
+            assert!(Arc::ptr_eq(&first, &refresh().unwrap()));
+
+            converter.delattr("pattern").unwrap();
+            assert!(refresh().is_none());
+        });
+    }
 }

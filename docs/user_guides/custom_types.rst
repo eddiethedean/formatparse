@@ -43,9 +43,11 @@ When parsing many rows with the same converters, pass the mapping to
 settings and the format is independent of the time locale, the parser
 can reuse its regex without consulting the shared cache.
 
-If you change the pattern on a single Python converter function, the
-first call looks up or compiles the replacement. The parser remembers
-one replacement alongside its original regex for subsequent rows.
+If you use a single Python converter function, you can add its first
+``pattern`` after compilation or change an existing one. The first call
+looks up or compiles the new regex. The parser remembers one replacement
+alongside its original regex for subsequent rows. Deleting a pattern
+that you added restores the default matching rules.
 This optimization applies to ordinary strings without a composed parser
 or a time locale dependency. Per-call overrides leave the saved replacement
 alone. Two parsers can share a compiled regex while calling different

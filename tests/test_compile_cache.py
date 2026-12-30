@@ -324,6 +324,30 @@ def test_compiled_parser_tracks_successive_pattern_changes(factory):
     assert saved.evaluate_result().named == {"v": "AB"}
 
 
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_function_gains_and_loses_its_first_pattern(factory):
+    def token(text):
+        return text.upper()
+
+    parser = factory("{v:Token}", {"Token": token})
+    assert parser.parse("xyz").named == {"v": "XYZ"}
+
+    token.pattern = "[0-9a-f]+"
+    assert parser.parse("xyz") is None
+    assert not parser.is_match("xyz")
+    assert parser.parse("ff").named == {"v": "FF"}
+    token.regex_group_count = 1
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse("xyz")
+
+    del token.regex_group_count
+    del token.pattern
+    assert parser.parse("xyz").named == {"v": "XYZ"}
+    token.pattern = "é+"
+    assert parser.parse("ff") is None
+    assert parser.parse("éé").spans == {"v": (0, 2)}
+
+
 def test_replacement_revalidates_group_count_even_on_misses():
     @with_pattern("[0-9]+")
     def token(text):
