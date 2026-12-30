@@ -23,6 +23,7 @@ pub fn validate_pattern_length(pattern: &str) -> Result<(), String> {
 }
 
 /// Validate input string length
+#[inline]
 pub fn validate_input_length(input: &str) -> Result<(), String> {
     if input.len() > MAX_INPUT_LENGTH {
         return Err(format!(

@@ -257,18 +257,9 @@ fn compile(
     pattern: &str,
     extra_types: Option<HashMap<String, Py<PyAny>>>,
 ) -> PyResult<FormatParser> {
-    let extra_types_cloned = Python::attach(|py| -> Option<HashMap<String, Py<PyAny>>> {
-        extra_types.as_ref().map(|et| {
-            et.iter()
-                .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                .collect()
-        })
-    });
-    let arc = get_or_create_parser(pattern, extra_types_cloned)?;
-    let mut parser = (*arc).clone();
-    // The cache key captures regex metadata. Bind this caller's actual converters.
-    parser.stored_extra_types = extra_types;
-    Ok(parser)
+    let normalized = pattern_normalize::prepare_compiled_pattern(pattern)?;
+    let parser = pattern_cache::get_or_create_normalized_parser(&normalized, extra_types.as_ref())?;
+    Ok((*parser).clone().bind_converters(extra_types))
 }
 
 /// Extract format specification components from a format string

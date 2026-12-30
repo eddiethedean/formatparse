@@ -10,6 +10,7 @@ pub(crate) mod batch;
 pub mod optional;
 pub mod pattern;
 // regex module is in formatparse-core
+mod field_filter;
 pub mod findall_engine;
 pub mod findall_iter;
 pub mod format_parser;

@@ -44,6 +44,20 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  rust-msrv:
+    name: Rust 1.83 · build both libraries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@1.83.0
+      - name: Check source distribution metadata and build both libraries
+        run: |
+          cargo +1.83.0 metadata --format-version 1 --locked > /dev/null
+          cargo +1.83.0 build --workspace --lib --locked --features abi3
+
   # Standalone row in the Actions UI (separate from the Python/OS matrix below).
   rust-core-linux:
     name: Rust · formatparse-core (Linux compile + test)
@@ -78,16 +92,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Ubuntu x86-64. Ubuntu 26.04 has no setup-python builds for 3.8 or 3.9.
-          - os: ubuntu-24.04
-            python-version: "3.8"
-            architecture: x86-64
-          - os: ubuntu-24.04
-            python-version: "3.9"
-            architecture: x86-64
-          - os: ubuntu-latest
-            python-version: "3.10"
-            architecture: x86-64
+          # Ubuntu x86-64
           - os: ubuntu-latest
             python-version: "3.11"
             architecture: x86-64
@@ -106,12 +111,6 @@ jobs:
             architecture: x86-64
           # Windows x86-64
           - os: windows-latest
-            python-version: "3.9"
-            architecture: x86-64
-          - os: windows-latest
-            python-version: "3.10"
-            architecture: x86-64
-          - os: windows-latest
             python-version: "3.11"
             architecture: x86-64
           - os: windows-latest
@@ -123,7 +122,7 @@ jobs:
           - os: windows-latest
             python-version: "3.14"
             architecture: x86-64
-          # Windows 11 ARM (aarch64) - Python 3.9 and 3.10 not available for Windows ARM
+          # Windows 11 ARM (aarch64)
           - os: windows-11-arm
             python-version: "3.11"
             architecture: aarch64
@@ -318,12 +317,6 @@ jobs:
         include:
           # macOS latest (typically arm64/Apple Silicon)
           - os: macos-latest
-            python-version: "3.9"
-            architecture: aarch64
-          - os: macos-latest
-            python-version: "3.10"
-            architecture: aarch64
-          - os: macos-latest
             python-version: "3.11"
             architecture: aarch64
           - os: macos-latest
@@ -336,12 +329,6 @@ jobs:
             python-version: "3.14"
             architecture: aarch64
           # macOS 15 Intel (x86-64)
-          - os: macos-15-intel
-            python-version: "3.9"
-            architecture: x86-64
-          - os: macos-15-intel
-            python-version: "3.10"
-            architecture: x86-64
           - os: macos-15-intel
             python-version: "3.11"
             architecture: x86-64

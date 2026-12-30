@@ -154,3 +154,520 @@ def test_compiled_parse_picks_up_new_converter_metadata_after_a_miss():
     with pytest.raises(ValueError, match="regex_group_count"):
         parser.parse("雪ff:ok")
     assert calls == ["ff"]
+
+
+def test_compiled_converter_properties_read_once_per_call():
+    """A changed converter must not cause earlier or later getters to run twice."""
+
+    class Token:
+        def __init__(self, regex):
+            self.regex = regex
+            self.reads = 0
+
+        @property
+        def pattern(self):
+            self.reads += 1
+            return self.regex
+
+        def __call__(self, text):
+            return text.upper()
+
+    types = {name: Token("[a-z]+") for name in ("First", "Middle", "Last")}
+    parser = compile("{a:First}:{b:Middle}:{c:Last}", types)
+    assert parser.parse("ab:12:ef") is None
+    for index, token in enumerate(types.values()):
+        token.regex = "[0-9]+"
+        row = ["ab", "cd", "ef"]
+        row[index] = "12"
+        result = parser.parse(":".join(row))
+        assert result.named == dict(zip("abc", map(str.upper, row)))
+        assert result.spans == {"a": (0, 2), "b": (3, 5), "c": (6, 8)}
+        token.regex = "[a-z]+"
+    assert [token.reads for token in types.values()] == [5, 5, 5]
+
+
+@pytest.mark.parametrize("evaluate", [True, False])
+def test_single_custom_field_preserves_unicode_and_empty_spans(evaluate):
+    @with_pattern("é*")
+    def length(text):
+        return len(text)
+
+    parser = compile("{size:Length}", {"Length": length})
+    assert parser.parse("É", case_sensitive=True, evaluate_result=evaluate) is None
+    for row in ("Éé", ""):
+        result = parser.parse(row, evaluate_result=evaluate)
+        if not evaluate:
+            result = result.evaluate_result()
+        assert result.named == {"size": len(row)}
+        assert result.spans == {"size": (0, len(row))}
+        assert result.span == (0, len(row))
+
+
+def test_changed_converter_can_reset_full_match_start():
+    @with_pattern("ab")
+    def token(text):
+        return text
+
+    parser = compile("{v:Token}", {"Token": token})
+    assert parser.parse("ab").span == (0, 2)
+    token.pattern = r"a\Kb"
+    result = parser.parse("ab")
+    assert result.span == (1, 2)
+    assert result.spans == {"v": (0, 2)}
+    assert result.named == {"v": "ab"}
+
+
+def test_compiled_group_count_change_is_checked_even_on_a_miss():
+    @with_pattern("([a-z]+)", regex_group_count=1)
+    def word(text):
+        return text.upper()
+
+    parser = compile("{:Word}", {"Word": word})
+    word.regex_group_count = 0
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse("42")
+    del word.regex_group_count
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse("42")
+    word.regex_group_count = 1
+    assert parser.parse("ab").fixed == ("AB",)
+
+
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_function_dict_replacement_and_call_override(factory):
+    def word(text):
+        return text.upper()
+
+    class Number:
+        @property
+        def pattern(self):
+            return "[0-9]+"
+
+        def __call__(self, text):
+            return int(text)
+
+    word.pattern = "[a-z]+"
+    parser = factory("{prefix?}:{v:Token}", {"Token": word})
+    assert parser.parse("42") is None
+    raw = parser.parse("42", extra_types={"Token": Number()}, evaluate_result=False)
+    assert raw.evaluate_result().named == {"v": 42}
+    assert parser.parse("42") is None
+
+    word.__dict__ = {"pattern": "é+"}
+    assert parser.parse("abc") is None
+    result = parser.parse("éé")
+    assert result.named == {"v": "ÉÉ"}
+    assert result.spans == {"v": (0, 2)}
+
+
+def test_function_pattern_subclass_cannot_hide_a_regex_change():
+    class AlwaysEqual(str):
+        def __eq__(self, other):
+            return True
+
+    def token(text):
+        return text
+
+    token.pattern = "[0-9]+"
+    parser = compile("{v:Token}", {"Token": token})
+    token.pattern = AlwaysEqual("[a-z]+")
+    assert parser.parse("42") is None
+    assert parser.parse("abc").named == {"v": "abc"}
+
+
+def test_new_group_count_is_read_once_on_a_miss():
+    class Count:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            return 1
+
+    def word(text):
+        return text
+
+    word.pattern = "[a-z]+"
+    parser = compile("{:Word}", {"Word": word})
+    assert parser.parse("42") is None
+    word.regex_group_count = Count()
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse("42")
+    assert word.regex_group_count.reads == 1
+
+
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_compiled_parser_tracks_successive_pattern_changes(factory):
+    def token(text):
+        return text.upper()
+
+    token.pattern = "[0-9]+"
+    parser = factory("{v:Token}", {"Token": token})
+    token.pattern = "[a-z]+"
+    assert parser.parse("12") is None
+    assert parser.match_mask(["12", "ab"]) == [False, True]
+    assert parser.count_matches("12 ab cd") == 2
+    assert parser.parse("ab").named == {"v": "AB"}
+    saved = parser.parse("ab", evaluate_result=False)
+
+    @with_pattern("[a-z]+")
+    def override(text):
+        return text[::-1]
+
+    assert parser.parse("ab", extra_types={"Token": override}).named == {"v": "ba"}
+    assert parser.parse("ab").named == {"v": "AB"}
+    token.__dict__ = {"pattern": "é+"}
+    assert parser.parse("ab") is None
+    assert parser.parse("éé").spans == {"v": (0, 2)}
+    token.pattern = "[0-9]+"
+    assert not parser.is_match("éé")
+    assert parser.parse("12").named == {"v": "12"}
+    assert saved.evaluate_result().named == {"v": "AB"}
+
+
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_function_gains_and_loses_its_first_pattern(factory):
+    def token(text):
+        return text.upper()
+
+    parser = factory("{v:Token}", {"Token": token})
+    assert parser.parse("xyz").named == {"v": "XYZ"}
+
+    token.pattern = "[0-9a-f]+"
+    assert parser.parse("xyz") is None
+    assert not parser.is_match("xyz")
+    assert parser.parse("ff").named == {"v": "FF"}
+    token.regex_group_count = 1
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse("xyz")
+
+    del token.regex_group_count
+    del token.pattern
+    assert parser.parse("xyz").named == {"v": "XYZ"}
+    token.pattern = "é+"
+    assert parser.parse("ff") is None
+    assert parser.parse("éé").spans == {"v": (0, 2)}
+
+
+@pytest.mark.parametrize("factory", [compile, formatparse.FormatParser])
+def test_deleting_original_pattern_distinguishes_missing_and_empty_regex(factory):
+    def token(text):
+        return text.upper()
+
+    token.pattern = "[0-9]+"
+    parser = factory("{v:Token}", {"Token": token})
+    assert parser.parse("abc") is None
+    del token.pattern
+    assert parser.parse("") is None
+    assert parser.parse("", evaluate_result=False) is None
+    assert parser.match_mask(["abc", "a b", ""]) == [True, False, False]
+    saved = parser.parse("éé", evaluate_result=False)
+
+    token.pattern = ""
+    assert parser.parse("").named == {"v": ""}
+    assert parser.parse("abc") is None
+    token.pattern = "[0-9]+"
+    assert parser.parse("abc") is None
+    assert parser.parse("42").named == {"v": "42"}
+    del token.pattern
+    assert parser.parse("abc").named == {"v": "ABC"}
+    assert parser.parse("") is None
+    result = saved.evaluate_result()
+    assert result.named == {"v": "ÉÉ"}
+    assert result.spans == {"v": (0, 2)}
+
+
+def test_deleted_pattern_reads_live_group_count_on_cached_misses():
+    class Count:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            return 1
+
+    @with_pattern("([0-9]+)", regex_group_count=1)
+    def token(text):
+        return text
+
+    parser = compile("{v:Token}", {"Token": token})
+    del token.pattern
+    token.regex_group_count = Count()
+    for reads in (1, 2):
+        assert parser.parse("") is None
+        assert token.regex_group_count.reads == reads
+    token.pattern = "[a-z]+"
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse("")
+    assert token.regex_group_count.reads == 3
+
+
+def test_replacement_revalidates_group_count_even_on_misses():
+    @with_pattern("[0-9]+")
+    def token(text):
+        return text
+
+    parser = compile("{v:Token}", {"Token": token})
+    token.pattern = "([a-z]+)"
+    token.regex_group_count = 1
+    assert parser.parse("12") is None
+    assert parser.parse("ab").named == {"v": "ab"}
+    token.regex_group_count = 0
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse("12")
+    token.regex_group_count = 1
+    assert parser.parse("ab").spans == {"v": (0, 2)}
+
+
+def test_value_miss_uses_live_pattern_and_per_call_overrides():
+    calls = []
+
+    @with_pattern("[0-9]+")
+    def token(value):
+        calls.append(value)
+        return value.lower()
+
+    @with_pattern("[a-z0-9-]+")
+    def extended(value):
+        return value
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    assert parser.parse("code=ff:end") is None
+    token.pattern = "[a-z]+"
+    assert parser.parse("code=FF:end", case_sensitive=True) is None
+    saved = parser.parse("CODE=FF:END", evaluate_result=False)
+    miss = "code=bad-42:end"
+    assert parser.parse(miss) is None
+    assert parser.parse("code=" + "a" * 40 + "-:end") is None
+    assert parser.parse(miss, extra_types={"Token": extended}).named == {"v": "bad-42"}
+    assert parser.parse(miss, evaluate_result=False) is None
+    token.regex_group_count = 1
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse(miss)
+    assert calls == []
+    token.regex_group_count = 0
+    del token.pattern
+    assert parser.parse(miss).named == {"v": "bad-42"}
+    result = saved.evaluate_result()
+    assert result.named == {"v": "ff"}
+    assert result.spans == {"v": (5, 7)}
+    assert calls == ["bad-42", "FF"]
+
+
+@pytest.mark.parametrize(
+    "pattern, value, sensitive",
+    [
+        ("[0-9]*", "", False),
+        (r"\d+", "١٢", False),
+        (r"\d{2}", "١٢", True),
+        ("[a-z]{1,2}", "Kſ", False),
+        ("[^a]{1,2}", "🧩é", True),
+        ("[0-9a-f]{2,4}", "Ff42", False),
+        ("[^a]+", "A", True),
+        ("[a-z]+", "FſK", False),
+        ("(?:[a-z]+|[0-9]+)", "123", False),
+    ],
+)
+def test_value_checks_preserve_regex_matches(pattern, value, sensitive):
+    @with_pattern(pattern)
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    result = parser.parse(f"code={value}:end", case_sensitive=sensitive)
+    assert result.named == {"v": value}
+    assert result.spans == {"v": (5, 5 + len(value))}
+
+
+@pytest.mark.parametrize(
+    "fmt, prefix, suffix",
+    [
+        ("{v:Token}", "", ""),
+        ("code={v:Token}:end", "code=", ":end"),
+        ("K{v:Token}S", "K", "ſ"),
+    ],
+)
+def test_class_bounds_follow_the_active_converter(fmt, prefix, suffix):
+    @with_pattern("[0-9a-f]{2,4}")
+    def token(text):
+        return text
+
+    @with_pattern("[é🧩]{2}")
+    def other(text):
+        return text
+
+    parser = compile(fmt, {"Token": token})
+    assert parser.parse(prefix + "abcd" + suffix).named == {"v": "abcd"}
+    long_row = prefix + "abcde" + suffix
+    unicode_row = prefix + "é🧩" + suffix
+    assert parser.parse(long_row) is None
+    assert parser.parse(unicode_row, evaluate_result=False) is None
+    saved = parser.parse(
+        unicode_row, extra_types={"Token": other}, evaluate_result=False
+    )
+    assert parser.parse(unicode_row) is None
+    token.pattern = "[0-9a-fé🧩]{2,5}"
+    assert parser.parse(long_row).named == {"v": "abcde"}
+    assert parser.parse(unicode_row).named == {"v": "é🧩"}
+    token.pattern = "[0-9a-f]{2,4}"
+    assert parser.parse(long_row) is None
+    assert parser.parse(unicode_row) is None
+    result = saved.evaluate_result()
+    assert result.named == {"v": "é🧩"}
+    assert result.spans == {"v": (len(prefix), len(prefix) + 2)}
+
+
+@pytest.mark.parametrize(
+    "pattern, valid, invalid",
+    [
+        (r"\d{2,4}", "١٢٣٤", "١٢٣٤٥"),
+        (r"\d{2,4}", "1٢3４", "1٢3４5"),
+        ("[a-z]+", "Kſ", "é"),
+        ("[a-z]+", "Kſ", "ł"),
+        ("[a-z]+", "aſK", "aſ€"),
+        ("[a-z]+", "KKa", "KKé"),
+        ("[a-z]+", "ſſaa", "ſſ!a"),
+        ("[a-z]+", "ſſK", "ſſł"),
+        ("[a-z]+", "KKſ", "KK€"),
+        ("[a-z]+", "ſſKa", "ſſŪa"),
+        ("[a-z]+", "KKſa", "KKℿa"),
+        ("[a-z]+", "ſſſſK", "ſſſſŪ"),
+        ("[a-z]+", "KKKKſ", "KKKKℿ"),
+        ("[a-z]+", "ſKſKab", "ſKſKŪb"),
+        ("[a-z]+", "K" * 9, "K" * 8 + "ℿ"),
+        (r"\w{1,32}", "α雪" * 16, "α雪" * 16 + "α"),
+        (r"\d{1,32}", "٢३" * 16, "٢३" * 16 + "२"),
+        (r"\w+", "α雪" * 32, "α雪" * 32 + "!a"),
+        (r"\w+", "α雪" * 16, "α雪" * 16 + "×α雪α雪"),
+        (r"\d+", "٢३" * 16, "٢३" * 16 + "x1"),
+        (r"\w+", "𐐀𐐁" * 16, "𐐀" * 31 + "🦦"),
+        (r"\d+", "𝟙𝟚" * 16, "𝟙" * 31 + "𐐀"),
+        ("[a-z]+", "a" * 64 + "K", "a" * 64 + "Ūb"),
+        ("[a-z]{1,64}", "K" * 64, "K" * 65),
+        ("[a-z]{1,32}", "ſ" + "a" * 31, "ł" + "a" * 31),
+        ("[a-z]{1,32}", "K" * 32, "K!" + "K" * 30),
+        ("[a-z]{1,32}", "aſ" + "K" * 30, "a!" + "K" * 30),
+        ("[a-z]{1,32}", "ſ" + "K" * 31, "Ū" + "K" * 31),
+        (r"\d{1,32}", "١２" * 16, "١２" * 16 + "0"),
+        (r"\d{1,33}", "١２" * 16 + "0", "١２" * 17),
+        (r"\d{1,64}", "1" * 32 + "١" * 32, "1" * 32 + "١" * 33),
+        (r"\d+", "١١٢", "١١é"),
+        (r"\d{1,4}", "١١２3", "١١é"),
+        ("[a-z]{1,64}", "a" * 64, "a" * 65),
+        ("[a-z]{1,64}", "a" * 63 + "K", "a" * 64 + "K"),
+        (r"\d{1,33}", "1" * 33, "1" * 34),
+        ("[K🧩一-龥]+", "K🧩一龥", "K🧩🧬"),
+        ("[a-z]{1,64}", "K" * 64, "!" + "K" * 63),
+        (r"\d{1,33}", "1١" * 16 + "４", "1١" * 16 + "４5"),
+        (r"\d{1,33}", "1" * 32 + "４", "1" * 32 + "４5"),
+        (r"\d{1,2}", "1２", "123４"),
+        ("[^a-z]{1,32}", "é" * 32, "é" * 31 + "ſ"),
+        ("[🧩-🧫]+", "🧩🧫", "🧬"),
+        ("[0-9a-f]+", "f" * 32, "f" * 32 + "!"),
+        ("[0-9a-f]+", "f" * 32, "f" * 16 + "!" + "f" * 16),
+    ],
+)
+@pytest.mark.parametrize("prefix, suffix", [("", ""), ("code=", ":end")])
+def test_class_filter_preserves_unicode_and_character_bounds(
+    pattern, valid, invalid, prefix, suffix
+):
+    @with_pattern("[!]+")
+    def token(text):
+        return text
+
+    parser = compile(prefix + "{v:Token}" + suffix, {"Token": token})
+    row = prefix + valid + suffix
+    assert parser.parse(row) is None
+    token.pattern = pattern
+    assert parser.parse(prefix + invalid + suffix) is None
+    assert parser.parse(prefix + invalid + suffix, evaluate_result=False) is None
+    result = parser.parse(row, evaluate_result=False).evaluate_result()
+    assert result.named == {"v": valid}
+    assert result.spans == {"v": (len(prefix), len(prefix) + len(valid))}
+    if pattern == "[a-z]+":
+        assert parser.parse(row, case_sensitive=True) is None
+
+
+def test_field_byte_limit_excludes_case_folded_literals():
+    @with_pattern("[0-9]{1,2}")
+    def number(text):
+        return int(text)
+
+    parser = compile("k{v:Token}s", {"Token": number})
+    result = parser.parse("K12ſ")
+    assert result.named == {"v": 12}
+    assert result.spans == {"v": (1, 3)}
+    assert parser.parse("K123ſ") is None
+    assert parser.parse("K12ſ", case_sensitive=True) is None
+
+
+def test_invalid_first_character_still_checks_the_entire_input_for_null_bytes():
+    @with_pattern("[a-z]{1,64}")
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    for n in (0, 31, 63, 64, 1024):
+        with pytest.raises(ValueError, match="null byte"):
+            parser.parse("code=!" + "K" * n + "\0:end")
+
+
+@pytest.mark.parametrize("miss", ["wrong=ff:end", "code=ff:bad", ""])
+def test_literal_miss_still_validates_live_converters(miss):
+    class Count:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            return 1
+
+    def token(text):
+        return text.upper()
+
+    token.pattern = "[0-9]+"
+    parser = compile("code={v:Token}:end", {"Token": token})
+    del token.pattern
+    assert parser.parse(miss) is None
+    token.regex_group_count = Count()
+    assert parser.parse(miss, evaluate_result=False) is None
+    assert token.regex_group_count.reads == 1
+    token.pattern = "[a-z]+"
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse(miss)
+    assert token.regex_group_count.reads == 2
+    token.regex_group_count = 0
+    assert parser.parse("CODE=ff:END").named == {"v": "FF"}
+    assert parser.parse("CODE=ff:end", case_sensitive=True) is None
+    assert parser.parse("code=ff:END", case_sensitive=True) is None
+
+    @with_pattern("(abc)")
+    def invalid(text):
+        return text
+
+    with pytest.raises(ValueError, match="regex_group_count"):
+        parser.parse(miss, extra_types={"Token": invalid})
+    with pytest.raises(ValueError, match="null byte"):
+        parser.parse(miss + "\0")
+
+
+@pytest.mark.parametrize(
+    "fmt, text",
+    [
+        ("Key={v:Token}:keys", "Key=ff:Keyſ"),
+        ("code=  {v:Token}:end ", "code=\tff:end"),
+        ("x{{{v:Token}}}y", "x{ff}y"),
+        ("code={pre?}:{v:Token}:end", "code=ff:end"),
+    ],
+)
+def test_literal_checks_preserve_regex_and_optional_matches(fmt, text):
+    @with_pattern("[a-z]+")
+    def token(value):
+        return value.upper()
+
+    parser = compile(fmt, {"Token": token})
+    for keep_pattern in (True, False):
+        if not keep_pattern:
+            del token.pattern
+        result = parser.parse(text)
+        assert result.named == {"v": "FF"}
+        start = text.index("ff")
+        assert result.spans == {"v": (start, start + 2)}
+        assert result.span == (0, len(text))

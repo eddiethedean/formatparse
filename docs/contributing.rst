@@ -10,8 +10,9 @@ Quick setup
 -----------
 
 1. Fork and clone the repository.
-2. Create a virtual environment (Python 3.8+).
-3. Install Rust 1.83+ from https://rustup.rs/
+2. Create a virtual environment (Python 3.11+).
+3. Install `rustup <https://rustup.rs/>`_. The repository selects Rust
+   1.101.0 for development. Both libraries support Rust 1.83 and later.
 4. Build the extension::
 
       pip install "maturin>=1.13.3,<2.0"

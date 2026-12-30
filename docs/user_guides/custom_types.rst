@@ -37,9 +37,24 @@ time and re-resolves the cached parser so matching stays consistent with top-lev
 a converter error).
 
 When parsing many rows with the same converters, pass the mapping to
-:func:`compile` once and reuse the parser. Each call checks the current
-``pattern`` and ``regex_group_count`` before matching. Two parsers can share
-a compiled regex while calling different converter functions.
+:func:`compile` once and reuse the parser. Each call to
+:meth:`FormatParser.parse` checks the current ``pattern`` and
+``regex_group_count`` before matching. When these match the original
+settings and the format is independent of the time locale, the parser
+can reuse its regex without consulting the shared cache.
+
+With a single Python converter function, you can add, change or delete
+its ``pattern`` after compilation. The parser remembers the original regex
+and one replacement. Deleting ``pattern`` selects the default ``\S+`` regex,
+which requires at least one non-whitespace character. The parser keeps
+that default layout after its first use, even if you restore the original
+pattern and then delete it again. Assigning ``pattern = ""`` instead
+matches an empty string.
+
+This optimization applies to ordinary strings without a composed parser
+or a time locale dependency. Per-call overrides leave the saved replacement
+alone. Two parsers can share a compiled regex while calling different
+converter functions.
 
 Deferred conversion
 -------------------

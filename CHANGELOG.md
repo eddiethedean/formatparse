@@ -7,14 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+### Planned
 
-- `parse_batch` accepts one-pass iterables with `stream=True` and can match records in parallel with `workers=N`. Both options preserve input order (#249).
+- Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
+- ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
+
+## [0.9.0]
 
 ### Changed
 
+- **Breaking change** — formatparse now requires Python 3.11 or later. CPython wheels use the 3.11 stable ABI so compiled parsers can borrow UTF-8 input directly (#235).
+- Development uses Rust 1.101.0. Both libraries build on Rust 1.83 again after switching the parser caches to `hashlink`.
+- **Breaking change for Rust callers** (#247). The `build_regex`, `build_case_insensitive_regex`, and `build_search_regex` functions in `formatparse-core` now use `fancy_regex::Regex` from `fancy-regex` 0.22. Code that expects the 0.21 type will fail to compile. Update direct dependencies to `formatparse-core = "0.9"` and `fancy-regex = "0.22"` together. Python callers do not need to install these Rust dependencies.
 - `parse_batch` skips an intermediate copy of list and tuple inputs, reducing overhead for small batches and peak Python memory for large batches (#237).
-- Reduced the cost of matching with custom converters, including rows that do not match. Compiled parsers still read live converter metadata on each call (#235).
+- Compiled parsers can reject mismatched literal prefixes and suffixes early. A single custom field with a repeated character class can also reject overlong values and disallowed characters early, including Unicode characters that share a UTF-8 leading byte with valid ones. Parsers still check live converter metadata and can reuse the compiled regex after you add, change or delete a single converter function's pattern (#235).
+
+### Added
+
+- `parse_batch` accepts one-pass iterables with `stream=True` and can match records in parallel with `workers=N`. Both options preserve input order (#249).
+- `compile_many()` tries named formats in declaration order and returns the first successful `ParseResult` with its `pattern_name`, or `None` for a miss (#250).
+- Compiled parsers now offer `is_match`, `count_matches` and `match_mask` for filtering and counting without calling converters or building a Python match per hit (#251).
+- Conversion exceptions now expose `formatparse_context` with the failing capture's path, type specifier and character span in the original input (#244).
+- `parse_batch(..., collect_errors=True)` returns indexed `BatchConversionError` objects for failed conversions and continues parsing later rows. Mismatches still return `None` (#245).
+- `ParseResult.spans_for(name)` returns all character spans of a repeated named field in capture order (#242).
+- Inspect output keys, paths, original format specifications and nested fields before matching with `FormatParser.capture_metadata` (#243).
+- `ParseResult.path_spans` maps tuple paths to character spans in the original input, including captures inside nested patterns, composed parsers and bracketed fields (#241).
+- Whole-string parsing supports optional named strings such as `{name}, {city?}` (#240). Use `{city}` to retain the previous required-field behavior of `{city?}`. Searches that need more than 64 layouts raise `OptionalFieldLimitError`.
 
 ### Fixed
 
@@ -31,34 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Time-only `%z` fields retain the UTC offset and fractional seconds (#171). Built-in date and time parsers reject out-of-range offset components before constructing a timezone (#182).
 - Deferred matches retain the converters supplied when matching. Passing `extra_types` to `evaluate_result()` overrides only those keys for that evaluation.
 - `Results.to_list()` now returns a shallow copy, so mutating the returned list no longer mutates the iteration cache (#178).
-
-### Planned
-
-- Inline ``{...:validator(...)}`` syntax and **async** validation pipelines (currently deferred in API documentation).
-- ``composed_type`` extensions: pattern ``+``, inheritance, and **flattening** nested parse results into the parent (see `#7 <https://github.com/eddiethedean/formatparse/issues/7>`_).
-
-### Added
-
-- `compile_many()` tries named formats in declaration order and returns the first successful `ParseResult` with its `pattern_name`, or `None` for a miss (#250).
-- Compiled parsers now offer `is_match`, `count_matches` and `match_mask` for filtering and counting without calling converters or building a Python match per hit (#251).
-- Conversion exceptions now expose `formatparse_context` with the failing capture's path, type specifier and character span in the original input (#244).
-- `parse_batch(..., collect_errors=True)` returns indexed `BatchConversionError` objects for failed conversions and continues parsing later rows. Mismatches still return `None` (#245).
-- `ParseResult.spans_for(name)` returns all character spans of a repeated named field in capture order (#242).
-- Inspect output keys, paths, original format specifications and nested fields before matching with `FormatParser.capture_metadata` (#243).
-
-## [0.9.0] - 2026-12-28
-
-### Changed
-
-- **Breaking change for Rust callers** (#247). The `build_regex`, `build_case_insensitive_regex`, and `build_search_regex` functions in `formatparse-core` now use `fancy_regex::Regex` from `fancy-regex` 0.22. Code that expects the 0.21 type will fail to compile. Update direct dependencies to `formatparse-core = "0.9"` and `fancy-regex = "0.22"` together. Python callers need no dependency changes.
-
-### Added
-
-- `ParseResult.path_spans` maps tuple paths to character spans in the original input, including captures inside nested patterns, composed parsers and bracketed fields (#241).
-- Whole-string parsing supports optional named strings such as `{name}, {city?}` (#240). Use `{city}` to retain the previous required-field behavior of `{city?}`. Searches that need more than 64 layouts raise `OptionalFieldLimitError`.
-
-### Fixed
-
 - Negative indices on `ParseResult` count from the end of `fixed`. Out-of-range integer indices raise `IndexError` (#225).
 - Eager parsing and searching retain bracketed field spans (#194). Scans retain positional spans, and deferred matches can evaluate nested patterns.
 - Deferred matches merge datetime fragments and preserve the original input for composed parsers, including multiline fields and built-in type overrides. Empty captures retain child spans.

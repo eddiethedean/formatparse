@@ -39,7 +39,7 @@ The [Release (crates.io, PyPI and GitHub)](.github/workflows/publish.yml) workfl
 
 - Verify that the tag matches `v` followed by the workspace version in `Cargo.toml` before publishing to any registry.
 - Run security checks, then publish **`formatparse-core`** and **`formatparse-pyo3`** to [crates.io](https://crates.io/) using the repository secret **`CARGO_REGISTRY_TOKEN`** (crates.io API token with `publish-new` / `publish-update` scopes). `formatparse-core` is published first so the path dependency in `formatparse-pyo3` resolves on the registry.
-- Build one `cp38-abi3` wheel for each Linux x86-64 (manylinux2014), Windows x86-64, and Windows ARM64 target. Each wheel supports standard CPython **3.8 through 3.14** on that target.
+- Build one `cp311-abi3` wheel for each Linux x86-64 (manylinux2014), Windows x86-64, and Windows ARM64 target. Each wheel supports standard CPython **3.11 through 3.14** on that target.
 - Build an sdist, then publish to PyPI using the `PYPI_API_TOKEN` repository secret.
 - After PyPI succeeds, publish a [GitHub Release](https://github.com/eddiethedean/formatparse/releases) for the existing tag using the built-in `GITHUB_TOKEN`. Tags such as `v1.0.0-rc1` produce prereleases.
 
