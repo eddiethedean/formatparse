@@ -440,6 +440,27 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
     assert benchmark(parser.parse, "bad-42 | Rome") is None
 
 
+def _compiled_hex_parser(decorated, changed, prefix, suffix, pattern):
+    def hex_number(value):
+        return int(value, 16)
+
+    initial = "[0-9]+" if changed else pattern
+    if decorated:
+        with_pattern(initial)(hex_number)
+    else:
+        hex_number.pattern = initial
+    parser = compile(
+        prefix + "{n:HexNumber}" + suffix, extra_types={"HexNumber": hex_number}
+    )
+    hit = prefix + "ff" + suffix
+    if changed:
+        assert parser.parse(hit) is None
+        hex_number.pattern = pattern
+    assert parser.parse(hit).named == {"n": 255}
+    assert parser.parse(prefix + "zz" + suffix) is None
+    return parser
+
+
 @pytest.mark.benchmark
 @pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
 @pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
@@ -463,24 +484,28 @@ def test_compiled_custom_converter_prefix_miss(
     benchmark, decorated, changed, prefix, suffix, miss
 ):
     """Measure wrong literals separately from values rejected by the live regex."""
+    parser = _compiled_hex_parser(decorated, changed, prefix, suffix, "[0-9a-f]+")
+    assert benchmark(parser.parse, miss) is None
 
-    def hex_number(value):
-        return int(value, 16)
 
-    initial = "[0-9]+" if changed else "[0-9a-f]+"
-    if decorated:
-        with_pattern(initial)(hex_number)
-    else:
-        hex_number.pattern = initial
-    parser = compile(
-        prefix + "{n:HexNumber}" + suffix, extra_types={"HexNumber": hex_number}
-    )
-    hit = prefix + "ff" + suffix
-    if changed:
-        assert parser.parse(hit) is None
-        hex_number.pattern = "[0-9a-f]+"
-    assert parser.parse(hit).named == {"n": 255}
-    assert parser.parse(prefix + "zz" + suffix) is None
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "prefix, suffix, pattern, value",
+    [
+        pytest.param("code=", ":end", "[0-9a-f]{2,4}", "ab" * 16 + "42", id="overlong"),
+        pytest.param("", "", "[0-9a-f]{2,4}", "deadbeef" * 4, id="bare-overlong"),
+        pytest.param("code=", "", "[0-9a-f]+", "é", id="non-ascii"),
+        pytest.param("", "", "[0-9a-f]+", "ＦＦ", id="bare-non-ascii"),
+    ],
+)
+def test_compiled_custom_converter_class_miss(
+    benchmark, decorated, changed, prefix, suffix, pattern, value
+):
+    """Isolate excessive length and non-ASCII input with valid literals."""
+    parser = _compiled_hex_parser(decorated, changed, prefix, suffix, pattern)
+    miss = prefix + value + suffix
     assert benchmark(parser.parse, miss) is None
 
 

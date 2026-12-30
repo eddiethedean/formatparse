@@ -457,6 +457,10 @@ def test_value_miss_uses_live_pattern_and_per_call_overrides():
     [
         ("[0-9]*", "", False),
         (r"\d+", "١٢", False),
+        (r"\d{2}", "١٢", True),
+        ("[a-z]{1,2}", "Kſ", False),
+        ("[^a]{1,2}", "🧩é", True),
+        ("[0-9a-f]{2,4}", "Ff42", False),
         ("[^a]+", "A", True),
         ("[a-z]+", "FſK", False),
         ("(?:[a-z]+|[0-9]+)", "123", False),
@@ -471,6 +475,44 @@ def test_value_checks_preserve_regex_matches(pattern, value, sensitive):
     result = parser.parse(f"code={value}:end", case_sensitive=sensitive)
     assert result.named == {"v": value}
     assert result.spans == {"v": (5, 5 + len(value))}
+
+
+@pytest.mark.parametrize(
+    "fmt, prefix, suffix",
+    [
+        ("{v:Token}", "", ""),
+        ("code={v:Token}:end", "code=", ":end"),
+        ("K{v:Token}S", "K", "ſ"),
+    ],
+)
+def test_class_bounds_follow_the_active_converter(fmt, prefix, suffix):
+    @with_pattern("[0-9a-f]{2,4}")
+    def token(text):
+        return text
+
+    @with_pattern("[é🧩]{2}")
+    def other(text):
+        return text
+
+    parser = compile(fmt, {"Token": token})
+    assert parser.parse(prefix + "abcd" + suffix).named == {"v": "abcd"}
+    long_row = prefix + "abcde" + suffix
+    unicode_row = prefix + "é🧩" + suffix
+    assert parser.parse(long_row) is None
+    assert parser.parse(unicode_row, evaluate_result=False) is None
+    saved = parser.parse(
+        unicode_row, extra_types={"Token": other}, evaluate_result=False
+    )
+    assert parser.parse(unicode_row) is None
+    token.pattern = "[0-9a-fé🧩]{2,5}"
+    assert parser.parse(long_row).named == {"v": "abcde"}
+    assert parser.parse(unicode_row).named == {"v": "é🧩"}
+    token.pattern = "[0-9a-f]{2,4}"
+    assert parser.parse(long_row) is None
+    assert parser.parse(unicode_row) is None
+    result = saved.evaluate_result()
+    assert result.named == {"v": "é🧩"}
+    assert result.spans == {"v": (len(prefix), len(prefix) + 2)}
 
 
 @pytest.mark.parametrize("miss", ["wrong=ff:end", "code=ff:bad", ""])

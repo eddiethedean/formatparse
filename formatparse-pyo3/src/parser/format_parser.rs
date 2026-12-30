@@ -335,7 +335,8 @@ impl FormatParser {
                 }
             }
         }
-        let field_filter = if (prefix_len != 0 || suffix_len != 0)
+        let field_filter = if (prefix_len != 0 || suffix_len != 0 || whole_input)
+            && optional.is_none()
             && field_count == 1
             && matches!(field_specs[0].field_type, FieldType::Custom(_))
         {

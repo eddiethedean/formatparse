@@ -33,12 +33,15 @@ The parser still validates the input and checks live converter metadata.
 The check uses up to 32 ASCII bytes at each end and leaves optional
 layouts, flexible whitespace and uncertain Unicode case folds to the matcher.
 
-When the literals match, a single custom field with a repeated character
-class such as ``[0-9a-f]+`` can still fail early. For example, the hyphen
-in ``"code=bad-42"`` rules out a hex value. The parser checks the minimum
-length and looks for disallowed ASCII characters in the first 32 bytes
-of the field. The full regex confirms every possible match and handles
-more complex patterns.
+A single custom field with a repeated character class can also fail early,
+with or without surrounding literals. For example, ``[0-9a-f]{2,4}``
+rules out both ``"code=abcde"`` and ``"code=éé"`` for the format above.
+The parser checks length bounds and inspects up to 32 bytes of the field
+for disallowed characters. It can reject non-ASCII input when the class
+stays ASCII-only under case folding. For Unicode classes, the bounds
+count characters, so a multibyte character can still match a single
+repetition. The full regex confirms possible matches and handles more
+complex patterns.
 
 CPython wheels use the Python 3.11 stable ABI, so PyO3 can borrow the
 input's UTF-8 representation without creating a temporary bytes object
@@ -47,7 +50,7 @@ the original or replacement regex, or test both ends after deleting it.
 
 .. code-block:: console
 
-   $ python -m pytest tests/test_performance.py -k 'converter_prefix_miss or converter_miss_after_deletion' --benchmark-only
+   $ python -m pytest tests/test_performance.py -k compiled_custom_converter --benchmark-only
 
 Small batches
 -------------
