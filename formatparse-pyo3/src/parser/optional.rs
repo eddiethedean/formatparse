@@ -6,12 +6,11 @@ use crate::match_rs::Evaluation;
 use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome, ConvertedScalar};
 use crate::types::conversion::{converter_key, validate_alignment_precision_for_capture};
 use formatparse_core::parser::pattern::{parse_field, parse_field_path};
-use lru::LruCache;
+use hashlink::LruCache;
 use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,7 +22,7 @@ const MAX_LAYOUTS: usize = 64;
 const LAYOUT_CACHE_SIZE: usize = 256;
 type LayoutCache = LruCache<(u64, usize), Arc<FormatParser>>;
 static LAYOUTS: Lazy<Mutex<LayoutCache>> =
-    Lazy::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(LAYOUT_CACHE_SIZE).unwrap())));
+    Lazy::new(|| Mutex::new(LruCache::new(LAYOUT_CACHE_SIZE)));
 static NEXT_PARENT_ID: AtomicU64 = AtomicU64::new(0);
 
 pyo3::create_exception!(
@@ -157,9 +156,20 @@ impl OptionalFields {
             return Ok(parser);
         }
         let parser = Arc::new(parent.shorter_layout(self.layout(&parent.pattern, keep))?);
-        // Release the mutex before dropping evicted parsers. A converter's
-        // Python finalizer can re-enter parsing.
-        let evicted = lock().push(key, Arc::clone(&parser));
+        let mut cache = lock();
+        // Another thread can populate this layout during compilation.
+        if let Some(existing) = cache.get(&key) {
+            return Ok(Arc::clone(existing));
+        }
+        // Evict explicitly so a Python finalizer can re-enter parsing after
+        // the lock is released, even when the cache is full.
+        let evicted = if cache.len() == cache.capacity() {
+            cache.remove_lru()
+        } else {
+            None
+        };
+        cache.insert(key, Arc::clone(&parser));
+        drop(cache);
         drop(evicted);
         Ok(parser)
     }

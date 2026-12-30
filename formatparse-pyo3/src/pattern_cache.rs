@@ -5,14 +5,13 @@ use crate::parser::matching::GroupCount;
 use crate::parser::FormatParser;
 use crate::pattern_normalize;
 use formatparse_core::parser::pattern::ComposedPattern;
-use lru::LruCache;
+use hashlink::LruCache;
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFunction, PyString};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
 struct CachedParser {
@@ -21,7 +20,7 @@ struct CachedParser {
 }
 
 static PATTERN_CACHE: Lazy<Mutex<LruCache<u64, CachedParser>>> =
-    Lazy::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(1000).unwrap())));
+    Lazy::new(|| Mutex::new(LruCache::new(1000)));
 
 fn lock_pattern_cache() -> Result<std::sync::MutexGuard<'static, LruCache<u64, CachedParser>>, PyErr>
 {
@@ -474,7 +473,7 @@ fn lookup(
         time_locale,
         parser: Arc::clone(&parser),
     };
-    lock_pattern_cache()?.put(key, entry);
+    lock_pattern_cache()?.insert(key, entry);
     Ok(parser)
 }
 
@@ -497,7 +496,7 @@ mod tests {
             converter.setattr("pattern", "[a-z]+").unwrap();
             let first = refresh().unwrap();
             let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None);
-            lock_pattern_cache().unwrap().pop(&key);
+            lock_pattern_cache().unwrap().remove(&key);
             assert!(Arc::ptr_eq(&first, &refresh().unwrap()));
 
             converter.delattr("pattern").unwrap();
@@ -520,7 +519,7 @@ mod tests {
             converter.delattr("pattern").unwrap();
             let fallback = refresh().unwrap();
             let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None);
-            lock_pattern_cache().unwrap().pop(&key);
+            lock_pattern_cache().unwrap().remove(&key);
             assert!(Arc::ptr_eq(&fallback, &refresh().unwrap()));
 
             converter.setattr("pattern", "[0-9]+").unwrap();

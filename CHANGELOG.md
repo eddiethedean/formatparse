@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking change** — formatparse now requires Python 3.11 or later. CPython wheels use the 3.11 stable ABI so compiled parsers can borrow UTF-8 input directly (#235).
+- Development uses Rust 1.101.0. Both libraries build on Rust 1.83 again after switching the parser caches to `hashlink`.
 - **Breaking change for Rust callers** (#247). The `build_regex`, `build_case_insensitive_regex`, and `build_search_regex` functions in `formatparse-core` now use `fancy_regex::Regex` from `fancy-regex` 0.22. Code that expects the 0.21 type will fail to compile. Update direct dependencies to `formatparse-core = "0.9"` and `fancy-regex = "0.22"` together. Python callers do not need to install these Rust dependencies.
 - `parse_batch` skips an intermediate copy of list and tuple inputs, reducing overhead for small batches and peak Python memory for large batches (#237).
 - Compiled parsers can reject rows with a mismatched literal prefix or suffix before running the regex. They still check live converter metadata and can reuse the compiled regex after you add, change or delete a single converter function's pattern (#235).

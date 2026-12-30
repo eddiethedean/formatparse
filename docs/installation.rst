@@ -31,6 +31,7 @@ Requirements
 ------------
 
 - Python 3.11+
-- Rust 1.83+ (for building from source)
+- Rust 1.83+ for source builds. In a Git checkout, rustup selects the
+  development toolchain from ``rust-toolchain.toml``.
 - maturin (for building from source)
 

@@ -10,7 +10,16 @@ Thank you for your interest in contributing to formatparse! This document provid
    cd formatparse
    ```
 
-2. **Set up Python environment**
+2. **Set up Rust**
+
+   Install [rustup](https://rustup.rs/). In this checkout, `rust-toolchain.toml`
+   selects stable Rust 1.101.0 with Clippy and rustfmt. Run `rustc --version`
+   from the repository root to verify the selected compiler.
+
+   Both libraries support Rust 1.83 and later. CI checks the minimum with
+   `cargo +1.83.0 build --workspace --lib --locked --features abi3`.
+
+3. **Set up Python environment**
    ```bash
    python -m venv .venv
    source .venv/bin/activate  # On Windows: .venv\Scripts\activate
@@ -18,10 +27,6 @@ Thank you for your interest in contributing to formatparse! This document provid
    pip install maturin pytest
    pip install -e ".[test]"
    ```
-
-3. **Set up Rust**
-   - Install Rust from https://rustup.rs/
-   - The project uses Rust stable
 
 4. **Build the extension module** (from repo root; if `maturin develop` with `--manifest-path` errors about `_formatparse`, build from the crate directory instead):
    ```bash

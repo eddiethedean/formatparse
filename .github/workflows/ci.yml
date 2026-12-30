@@ -44,6 +44,20 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  rust-msrv:
+    name: Rust 1.83 · build both libraries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@1.83.0
+      - name: Check source distribution metadata and build both libraries
+        run: |
+          cargo +1.83.0 metadata --format-version 1 --locked > /dev/null
+          cargo +1.83.0 build --workspace --lib --locked --features abi3
+
   # Standalone row in the Actions UI (separate from the Python/OS matrix below).
   rust-core-linux:
     name: Rust · formatparse-core (Linux compile + test)
