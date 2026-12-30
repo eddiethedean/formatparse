@@ -513,6 +513,23 @@ def test_compiled_long_literal_folded_miss(benchmark, side, distance):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("length", [512, 2048])
+@pytest.mark.parametrize("field", ["d", "Word"])
+def test_compiled_long_literal_invalid_start_before_fold(benchmark, length, field):
+    """Measure an invalid field followed by a long, matching folded suffix."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    tail = "b" * (length - 1)
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("id={v:" + field + "}s" + tail, extra_types=types)
+    assert parser.parse("id=1ſ" + tail).spans == {"v": (3, 4)}
+    assert benchmark(parser.parse, "id=!ſ" + tail) is None
+
+
+@pytest.mark.benchmark
 def test_compile_long_literal_word(benchmark):
     """Use a fresh cache key each round to measure parser construction alone."""
 

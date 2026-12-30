@@ -108,6 +108,28 @@ enum LiteralMatch {
     Unicode,
 }
 
+// Skip matching runs from the outside edge. Only the first differing
+// block can contain an ASCII typo before a multibyte fold changes alignment.
+fn mismatch_before_fold(actual: &[u8], expected: &[u8], from_end: bool) -> bool {
+    const BLOCK: usize = 64;
+    let mut blocks = actual.chunks(BLOCK).zip(expected.chunks(BLOCK));
+    let block_differs = |(a, b): &(&[u8], &[u8])| a != b && !a.eq_ignore_ascii_case(b);
+    let block = if from_end {
+        blocks.rfind(block_differs)
+    } else {
+        blocks.find(block_differs)
+    };
+    let Some((a, b)) = block else { return false };
+    let mut pairs = a.iter().zip(b);
+    let differs = |(a, b): &(&u8, &u8)| !a.eq_ignore_ascii_case(b);
+    let first = if from_end {
+        pairs.rfind(differs)
+    } else {
+        pairs.find(differs)
+    };
+    first.is_some_and(|(byte, _)| byte.is_ascii())
+}
+
 /// Compare each end independently. Only a multibyte character in a literal
 /// can shift its boundary through case folding (e.g. K matching K).
 #[inline]
@@ -130,19 +152,7 @@ fn check_literals(
         if actual == expected || (!sensitive && actual.eq_ignore_ascii_case(expected)) {
             continue;
         }
-        if sensitive || actual.is_ascii() {
-            return LiteralMatch::Mismatch;
-        }
-        // From the outside edge the bytes stay aligned up to the first
-        // multibyte character. An ASCII difference before it is conclusive.
-        let mut pairs = actual.iter().zip(expected);
-        let differs = |(a, b): &(&u8, &u8)| !a.eq_ignore_ascii_case(b);
-        let first = if from_end {
-            pairs.rfind(differs)
-        } else {
-            pairs.find(differs)
-        };
-        if first.is_some_and(|(byte, _)| byte.is_ascii()) {
+        if sensitive || actual.is_ascii() || mismatch_before_fold(actual, expected, from_end) {
             return LiteralMatch::Mismatch;
         }
         unicode = true;
@@ -661,6 +671,25 @@ impl FormatParser {
             return Ok(None);
         }
         if let Some(field) = &self.fields.literal_field {
+            // An ASCII prefix fixes the start even if a fold moves the end.
+            // An unpadded integer starts with a digit, sign, space or tab.
+            // Leave custom fills and zero-length precision bounds to the regex.
+            let spec = &self.fields.field_specs[0];
+            let bytes = string.as_bytes();
+            if matches!(spec.field_type, FieldType::Integer)
+                && spec.fill.is_none()
+                && spec.precision.is_none()
+                && bytes.get(field.prefix).is_some_and(|b| match b {
+                    b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t' => false,
+                    b'a'..=b'f' | b'A'..=b'F' => {
+                        !matches!(spec.original_type_char, Some('x' | 'X'))
+                    }
+                    _ => true,
+                })
+                && bytes[..field.prefix].is_ascii()
+            {
+                return Ok(None);
+            }
             let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
             match check_literals(
                 self.pattern.as_bytes(),
@@ -822,6 +851,37 @@ mod tests {
         assert!(matches!(check("aakxſ!B"), LiteralMatch::Mismatch));
         assert!(matches!(check("aaKxſ!B"), LiteralMatch::Mismatch));
         assert!(matches!(check("AaKxſbB"), LiteralMatch::Unicode));
+    }
+
+    #[test]
+    fn folded_literals_check_typos_across_block_boundaries() {
+        for distance in [63, 64, 65, 127, 128, 129, 511] {
+            let edge = "a".repeat(distance);
+            let format = format!("{edge}k{{v}}s{edge}");
+            let check = |row: &str| {
+                check_literals(
+                    format.as_bytes(),
+                    row.as_bytes(),
+                    distance + 1,
+                    distance + 1,
+                    false,
+                )
+            };
+            let typo = format!("{}!", "A".repeat(distance - 1));
+            let reversed = format!("!{}", "A".repeat(distance - 1));
+            assert!(matches!(
+                check(&format!("{typo}K1ſ{edge}")),
+                LiteralMatch::Mismatch
+            ));
+            assert!(matches!(
+                check(&format!("{edge}K1ſ{reversed}")),
+                LiteralMatch::Mismatch
+            ));
+            assert!(matches!(
+                check(&format!("{edge}K1ſ{edge}")),
+                LiteralMatch::Unicode
+            ));
+        }
     }
 
     #[test]

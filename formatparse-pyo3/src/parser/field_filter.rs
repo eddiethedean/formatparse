@@ -134,8 +134,13 @@ impl FieldFilter {
         // boundaries and make the field appear wider. Leave these rows
         // to the regex before applying any upper bound.
         let end = bytes.len() - self.suffix;
-        if !bytes[..self.prefix].is_ascii() || !bytes[end..].is_ascii() {
+        if !bytes[..self.prefix].is_ascii() {
             return false;
+        }
+        if !bytes[end..].is_ascii() {
+            // A required first character still starts at the known prefix
+            // boundary. An empty field could start directly on the fold.
+            return self.minimum != 0 && !self.allowed[bytes[self.prefix] as usize];
         }
         if width > self.maximum_bytes {
             return true;
@@ -225,6 +230,16 @@ mod tests {
         let empty = FieldFilter::compile("code=([0-9]*)").unwrap();
         assert!(!empty.rejects("code="));
         assert!(empty.rejects("code=1x"));
+    }
+
+    #[test]
+    fn folded_suffix_leaves_a_required_field_start_in_place() {
+        let required = FieldFilter::compile(r"k(\w+)s").unwrap();
+        assert!(required.rejects("k!ſ"));
+        assert!(!required.rejects("kαſ"));
+        assert!(!required.rejects("Kαſ"));
+        let optional = FieldFilter::compile("k([0-9]*)s").unwrap();
+        assert!(!optional.rejects("kſ"));
     }
 
     #[test]

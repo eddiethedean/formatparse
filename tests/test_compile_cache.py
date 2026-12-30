@@ -631,6 +631,25 @@ def test_long_literal_capture_spans_and_case_folds(field, value, expected):
     assert parser.parse(prefix + suffix[1:]) is None
 
 
+@pytest.mark.parametrize(
+    "spec, value, expected",
+    [
+        ("d", "\t3", 3),
+        ("d", " 4", 4),
+        ("d", "+5", 5),
+        ("d", "-0x1f", -31),
+        ("x", "AF", 175),
+        ("!=4d", "!!!1", 1),
+    ],
+)
+def test_integer_starts_before_a_long_folded_suffix(spec, value, expected):
+    tail = "b" * 511
+    parser = compile("id={v:" + spec + "}s" + tail)
+    result = parser.parse("id=" + value + "ſ" + tail)
+    assert result.named == {"v": expected}
+    assert result.spans == {"v": (3, 3 + len(value))}
+
+
 def test_long_literal_field_uses_live_pattern_and_surrounding_context():
     @with_pattern("[a-z]*")
     def token(text):
