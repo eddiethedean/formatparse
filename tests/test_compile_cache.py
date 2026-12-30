@@ -602,6 +602,64 @@ def test_field_byte_limit_excludes_case_folded_literals():
     assert parser.parse("K12ſ", case_sensitive=True) is None
 
 
+@pytest.mark.parametrize(
+    "field, value, expected", [("d", "-0x1f", -31), ("Token", "١２", "١２")]
+)
+def test_long_literal_capture_spans_and_case_folds(field, value, expected):
+    @with_pattern(r"\d{1,2}")
+    def token(text):
+        return text
+
+    prefix, suffix = "a." * 32 + "k", "s" + "[b]" * 32
+    fmt = prefix + "{v:" + field + "}" + suffix
+    parser = compile(fmt, {"Token": token} if field == "Token" else None)
+    for left, right in [
+        (prefix, suffix),
+        (prefix.upper(), suffix.upper()),
+        (prefix[:-1] + "K", "ſ" + suffix[1:]),
+    ]:
+        row = left + value + right
+        assert (parser.parse(row, case_sensitive=True) is not None) == (left == prefix)
+        result = parser.parse(row)
+        saved = parser.parse(row, evaluate_result=False)
+        for match in (result, saved.evaluate_result()):
+            assert match.named == {"v": expected}
+            assert match.spans == {"v": (len(left), len(left) + len(value))}
+            assert match.span == (0, len(row))
+    assert parser.parse(prefix[:-1] + "!" + value + suffix) is None
+    assert parser.parse(prefix + value + "!" + suffix[1:]) is None
+    assert parser.parse(prefix + suffix[1:]) is None
+
+
+def test_long_literal_field_uses_live_pattern_and_surrounding_context():
+    @with_pattern("[a-z]*")
+    def token(text):
+        return text
+
+    prefix, suffix = "a" * 64, "b" * 64
+    parser = compile(prefix + "{v:Token}" + suffix, {"Token": token})
+    assert parser.parse(prefix + suffix).spans == {"v": (64, 64)}
+    row = prefix + "Z" + suffix
+    assert parser.parse(row).named == {"v": "Z"}
+    assert parser.parse(row, case_sensitive=True) is None
+    token.pattern = r"\B[0-9]+(?=b)"
+    assert parser.parse(row) is None
+    assert parser.parse(prefix + "1" + suffix).spans == {"v": (64, 65)}
+    token.pattern = "[0-9]+"
+    token.regex_group_count = 1
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse(prefix + "1!" + suffix[1:])
+
+
+@pytest.mark.parametrize("suffix, text", [("é)", "é)"), ("{{x)", "{x)"), ("  ", "\t")])
+def test_long_prefix_does_not_extend_the_capture_into_the_suffix(suffix, text):
+    prefix = "a" * 64
+    parser = compile(prefix + "{:d}" + suffix)
+    result = parser.parse(prefix + "1" + text, case_sensitive=True)
+    assert result.fixed == (1,)
+    assert result.spans == {0: (64, 65)}
+
+
 def test_invalid_first_character_still_checks_the_entire_input_for_null_bytes():
     @with_pattern("[a-z]{1,64}")
     def token(text):

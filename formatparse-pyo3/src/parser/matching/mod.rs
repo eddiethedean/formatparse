@@ -18,8 +18,8 @@ pub struct CapturedMatchContext<'a> {
 /// objects or copies of field values until we select a layout.
 pub(crate) enum LayoutMatch<'t> {
     Regex(fancy_regex::Captures<'t, str>),
-    /// A single full-width field, or default string fields on empty input.
-    WholeInput,
+    /// Known byte range of a single field, or 0..0 for empty default fields.
+    Direct(std::ops::Range<usize>),
 }
 
 /// Inputs to [`match_layout`] beyond the raw captures.

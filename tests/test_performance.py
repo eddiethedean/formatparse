@@ -440,6 +440,35 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
     assert benchmark(parser.parse, "bad-42 | Rome") is None
 
 
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "length, field, value, wrong_suffix",
+    [
+        pytest.param(64, "T", "1", True, id="custom-wrong-suffix"),
+        pytest.param(512, "T", "1", False, id="custom-hit"),
+        pytest.param(512, "d", "1", False, id="integer-hit"),
+        pytest.param(512, "d", "!", False, id="integer-wrong-value"),
+    ],
+)
+def test_compiled_long_literals(benchmark, length, field, value, wrong_suffix):
+    """Measure hits and late failures after a matching ASCII prefix (#291)."""
+
+    def token(text):
+        return text
+
+    token.pattern = "[0-9]+"
+    prefix, suffix = "a" * length, "b" * length
+    types = {"T": token} if field == "T" else None
+    parser = compile(prefix + "{v:" + field + "}" + suffix, extra_types=types)
+    row = prefix + value + ("!" + suffix[1:] if wrong_suffix else suffix)
+    result = benchmark(parser.parse, row)
+    if wrong_suffix or value == "!":
+        assert result is None
+    else:
+        assert result.named == {"v": 1 if field == "d" else "1"}
+        assert result.spans == {"v": (length, length + 1)}
+
+
 def _compiled_hex_parser(decorated, changed, prefix, suffix, pattern):
     def hex_number(value):
         return int(value, 16)

@@ -54,6 +54,49 @@ pub(crate) struct CompiledFields {
     prefix_len: usize,
     suffix_len: usize,
     field_filter: Option<Box<FieldFilter>>,
+    literal_field: Option<Box<LiteralField>>,
+}
+
+/// A single self-contained capture between fixed ASCII literals.
+struct LiteralField {
+    prefix: usize,
+    suffix: usize,
+    sensitive: Regex,
+    insensitive: Regex,
+}
+
+impl LiteralField {
+    fn compile(format: &str, regex: &str, prefix: usize, suffix: usize) -> Option<Self> {
+        // Verify that removing the exact escaped literals leaves just the
+        // field wrapper. Escaped braces and flexible whitespace can add terms.
+        let group = regex
+            .strip_prefix(&regex::escape(&format[..prefix]))?
+            .strip_suffix(&regex::escape(&format[format.len() - suffix..]))?;
+        if !matches!(
+            fancy_regex::Expr::parse_tree(group).ok()?.expr,
+            fancy_regex::Expr::Group(_)
+        ) {
+            return None;
+        }
+        let anchored = format!("^{group}$");
+        Some(Self {
+            prefix,
+            suffix,
+            sensitive: formatparse_core::build_regex(&anchored).ok()?,
+            insensitive: formatparse_core::build_case_insensitive_regex(&anchored)?,
+        })
+    }
+
+    fn bounds(&self, format: &str, input: &str, sensitive: bool) -> Option<std::ops::Range<usize>> {
+        let bytes = input.as_bytes();
+        let pattern = format.as_bytes();
+        let end = bytes.len().checked_sub(self.suffix)?;
+        let matches = |a: &[u8], b: &[u8]| a == b || (!sensitive && a.eq_ignore_ascii_case(b));
+        (self.prefix <= end
+            && matches(&bytes[..self.prefix], &pattern[..self.prefix])
+            && matches(&bytes[end..], &pattern[pattern.len() - self.suffix..]))
+        .then_some(self.prefix..end)
+    }
 }
 
 #[pyclass(module = "_formatparse", from_py_object)]
@@ -326,12 +369,12 @@ impl FormatParser {
             if let Some((prefix, _)) = fmt.split_once(['{', '}']) {
                 let prefix = prefix.trim_end();
                 if prefix.is_ascii() {
-                    prefix_len = prefix.len().min(MAX_LITERAL_CHECK);
+                    prefix_len = prefix.len();
                 }
             }
             if let Some((_, suffix)) = fmt.rsplit_once(['{', '}']) {
                 if suffix.is_ascii() && suffix.trim_end() == suffix {
-                    suffix_len = suffix.len().min(MAX_LITERAL_CHECK);
+                    suffix_len = suffix.len();
                 }
             }
         }
@@ -343,6 +386,25 @@ impl FormatParser {
             FieldFilter::compile(&regex_str).map(Box::new)
         } else {
             None
+        };
+        // Integer grammar and a single repeated class need no surrounding
+        // context. In particular, never isolate a custom assertion or backreference.
+        let literal_field = if prefix_len + suffix_len > MAX_LITERAL_CHECK
+            && field_count == 1
+            && (field_filter.is_some() || matches!(field_specs[0].field_type, FieldType::Integer))
+            && field_specs[0].regex_lookahead.is_none()
+            && field_specs[0].regex_lookbehind.is_none()
+        {
+            LiteralField::compile(&source.format, &regex_str, prefix_len, suffix_len).map(Box::new)
+        } else {
+            None
+        };
+        // Keep cheap first/last byte rejections before refreshing converters.
+        // A literal field checks both ends in full on the active layout.
+        let limit = if literal_field.is_some() {
+            1
+        } else {
+            MAX_LITERAL_CHECK
         };
         Ok(Self {
             optional,
@@ -369,9 +431,10 @@ impl FormatParser {
                 nested_parsers,
                 field_count,
                 whole_input,
-                prefix_len,
-                suffix_len,
+                prefix_len: prefix_len.min(limit),
+                suffix_len: suffix_len.min(limit),
                 field_filter,
+                literal_field,
             }),
             name_mapping,
             function_pattern: None,
@@ -525,7 +588,7 @@ impl FormatParser {
         case_sensitive: bool,
     ) -> PyResult<Option<LayoutMatch<'t>>> {
         if self.matches_empty_defaults(string) {
-            return Ok(Some(LayoutMatch::WholeInput));
+            return Ok(Some(LayoutMatch::Direct(0..0)));
         }
         // This layout already reflects the current pattern and any per-call
         // overrides. The original parser's filter may no longer apply.
@@ -537,12 +600,31 @@ impl FormatParser {
         {
             return Ok(None);
         }
+        if let Some(field) = &self.fields.literal_field {
+            let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
+            if let Some(range) = field.bounds(&self.pattern, string, sensitive) {
+                let regex = if sensitive {
+                    &field.sensitive
+                } else {
+                    &field.insensitive
+                };
+                return Ok(regex
+                    .is_match(&string[range.clone()])
+                    .map_err(crate::error::fancy_regex_match_error)?
+                    .then_some(LayoutMatch::Direct(range)));
+            }
+            // Unicode case folds such as K matching K can shift either
+            // boundary. Let the full regex locate the capture in those rows.
+            if sensitive || string.is_ascii() {
+                return Ok(None);
+            }
+        }
         let regex = self.full_regex(case_sensitive);
         if self.fields.whole_input && self.optional.is_none() {
             return Ok(regex
                 .is_match(string)
                 .map_err(crate::error::fancy_regex_match_error)?
-                .then_some(LayoutMatch::WholeInput));
+                .then_some(LayoutMatch::Direct(0..string.len())));
         }
         Ok(regex
             .captures(string)
