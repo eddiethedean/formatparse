@@ -11,9 +11,10 @@ pub(crate) fn int_width_precision_bounds(
 ) -> Option<(usize, usize)> {
     let w = width?;
     let p = precision?;
-    if w == 0 || p == 0 {
+    if p == 0 {
         return None;
     }
+    let w = w.max(1);
     if w <= p {
         Some((w, p))
     } else if zero_pad {
