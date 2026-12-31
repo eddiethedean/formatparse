@@ -29,8 +29,9 @@ bracketed, so ``{a[b][c]:d}`` and ``{[a][b][c]:d}`` produce the same path.
 
 A required field cannot also be a dictionary parent. Both ``{a} {a[b]}``
 and ``{a[b]} {a}`` raise ``ValueError`` at compile time. The same rule applies
-at any depth, including ``{a[b]} {a[b][c]}``. Give each value its own key
-to keep both captures.
+at any depth, including ``{a[b]} {a[b][c]}``, even when the parent is a nested
+pattern or uses a converter that returns a dictionary. Give each value its
+own key to keep both captures.
 
 .. doctest::
 
@@ -84,8 +85,8 @@ earlier optional fields. For example, ``{title?}, {name}, {suffix?}`` assigns
 Each optional name must be unique and cannot also be required. Only plain
 named strings use this syntax. Required neighbors may have types. In 0.8.9
 ``{city?}`` behaved like ``{city}``. Use ``{city}`` to keep that behavior.
-Literal question marks, escaped braces, format specs such as ``{city:?}``,
-and the complete-layout behavior of ``search`` and ``findall`` are unchanged.
+Literal question marks, escaped braces and format specs such as ``{city:?}``
+are unchanged.
 
 Layout ranking uses the captured text before conversion, so a blank required
 field has the same effect with immediate and deferred evaluation. The parser
@@ -119,6 +120,11 @@ Empty optional fields are skipped before building the result, so parsing
 field cannot share its key with a dictionary. For example, ``John/123``
 raises ``ValueError`` because ``person`` would have to hold both ``John`` and
 the dictionary. This rule applies in either field order.
+
+Scans always use the complete layout. With an optional dictionary parent
+such as ``{person?}/{person[id]:d}``, ``search``, ``findall``, ``findall_iter`` and
+``count_matches`` raise ``ValueError`` even if the input omits the parent.
+To scan for IDs alone, use ``/{person[id]:d}``.
 
 Optional layouts apply at the top level. A :doc:`nested or composed parser
 <nesting_and_composition>` embeds the child's complete layout in the parent

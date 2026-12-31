@@ -64,7 +64,9 @@ offsets such as ``Z``, ``+0000``, and ``+00:00``.
 
 Patterns with both ``{a}`` and ``{a[b]}`` raise ``ValueError`` at compile time
 in either order. A whole-string match can omit an optional parent such as
-``{a?}``. Scans use the complete layout, so ``{a?}/{a[b]}`` yields no matches.
+``{a?}``. Scans require the complete layout, so ``search``, ``findall``,
+``findall_iter`` and ``count_matches`` raise ``ValueError`` for ``{a?}/{a[b]}``
+before looking for matches.
 
 Repeated nested fields compare their child values, whether the field is
 written as ``{r:{n:d}}`` or ``{[r]:{n:d}}``. Both spellings can appear in the

@@ -90,14 +90,10 @@ impl FormatParser {
         converters: Option<&Converters>,
     ) -> PyResult<usize> {
         let regex = self.get_search_regex(case_sensitive);
-        // Search uses the original layout, even for optional fields.
-        if self.fields.has_optional_parent {
-            return Ok(0);
-        }
+        let mut cursor = ScanCursor::new(&self.fields, converters)?;
         if !self.needs_field_checks() {
-            return ScanCursor::count_without_captures(regex, string);
+            return cursor.count_without_captures(regex, string);
         }
-        let mut cursor = ScanCursor::new(&self.fields, converters);
         let mut count = 0;
         while let Some(captures) = cursor.next(regex, string)? {
             if self.accepts_structure(&captures, string, false, None, case_sensitive, converters)? {

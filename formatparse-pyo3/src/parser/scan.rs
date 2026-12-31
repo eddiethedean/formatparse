@@ -82,14 +82,12 @@ impl ScanCursor {
     pub(super) fn new(
         fields: &super::format_parser::CompiledFields,
         converters: Option<&HashMap<String, Py<PyAny>>>,
-    ) -> Self {
-        // Scans require every field, including optional parents that would
-        // conflict with a dictionary. Start past the end of any input.
+    ) -> PyResult<Self> {
         if fields.has_optional_parent {
-            return Self {
-                position: usize::MAX,
-                ..Self::default()
-            };
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "An optional dictionary parent can only be omitted in whole-string matching. \
+                 Scans require the complete layout.",
+            ));
         }
         let leading_pair = fields.repeated_fields.iter().find_map(|&(first, next)| {
             let spec = &fields.field_specs[first];
@@ -120,11 +118,11 @@ impl ScanCursor {
                 kind,
             })
         });
-        Self {
+        Ok(Self {
             retry_overlaps: !fields.repeated_fields.is_empty(),
             leading_pair,
             ..Self::default()
-        }
+        })
     }
 
     /// Use the same start positions for find_from_pos and captures_from_pos.
@@ -135,21 +133,20 @@ impl ScanCursor {
         self.accepted_end != Some(start)
     }
 
-    pub(super) fn count_without_captures(regex: &Regex, text: &str) -> PyResult<usize> {
-        let mut cursor = Self::default();
+    pub(super) fn count_without_captures(mut self, regex: &Regex, text: &str) -> PyResult<usize> {
         let mut count = 0;
-        while cursor.position <= text.len() {
+        while self.position <= text.len() {
             let Some(hit) = regex
-                .find_from_pos(text, cursor.position)
+                .find_from_pos(text, self.position)
                 .map_err(crate::error::fancy_regex_match_error)?
             else {
                 break;
             };
-            if hit.start() == hit.end() && !cursor.advance_empty(text, hit.start()) {
+            if hit.start() == hit.end() && !self.advance_empty(text, hit.start()) {
                 continue;
             }
-            cursor.candidate_end = hit.end();
-            cursor.accept();
+            self.candidate_end = hit.end();
+            self.accept();
             count += 1;
         }
         Ok(count)
@@ -497,7 +494,7 @@ impl DeferredScan {
         ctx: &CapturedMatchContext<'_>,
         state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let mut cursor = ScanCursor::new(ctx.fields, Some(ctx.custom_converters));
+        let mut cursor = ScanCursor::new(ctx.fields, Some(ctx.custom_converters))?;
         let Some(state) = state else {
             cursor.position = self.start;
             return self.resolve_window(ctx, &mut cursor, self.limit);
@@ -818,7 +815,7 @@ mod tests {
             ] {
                 let parser = FormatParser::new(pattern).unwrap();
                 let text = digit.repeat(4000) + tail;
-                let mut cursor = ScanCursor::new(&parser.fields, None);
+                let mut cursor = ScanCursor::new(&parser.fields, None).unwrap();
                 let mut attempts = 0;
                 while cursor
                     .next(parser.get_search_regex(true), &text)

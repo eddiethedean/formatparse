@@ -501,11 +501,19 @@ def test_empty_layout_omits_optional_dictionary_parent(pattern):
 
 
 @pytest.mark.parametrize("pattern", ["{a[b]}/{a?}", "{a?}/{a[b]}"])
-def test_scans_cannot_omit_optional_dictionary_parent(pattern):
+@pytest.mark.parametrize("text", ["x/y", "no delimiter"])
+def test_scans_reject_optional_dictionary_parent_before_matching(pattern, text):
     parser = fp.compile(pattern)
-    assert parser.search("x/y") is None
-    assert list(parser.findall_iter("x/y")) == []
-    assert parser.count_matches("x/y") == 0
+    for scan in (parser.search, parser.findall_iter, parser.count_matches):
+        with pytest.raises(ValueError, match="whole-string matching"):
+            scan(text)
+
+
+@pytest.mark.parametrize("scan", [fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize("evaluate_result", [True, False])
+def test_optional_dictionary_parent_in_module_scans(scan, evaluate_result):
+    with pytest.raises(ValueError, match="whole-string matching"):
+        scan("{a?}/{a[b]};", "1/2;3/4;", evaluate_result=evaluate_result)
 
 
 @pytest.mark.parametrize(
