@@ -114,14 +114,9 @@ impl LiteralField {
             }
         }
 
-        // With a short prefix the regex can fail well before a reverse
-        // scan reaches the field. Sample only bytes that must belong to
-        // it: a fold can move the suffix left of its nominal byte offset.
-        if width <= 1
-            || self.prefix > MAX_LITERAL_CHECK
-            || self.suffix <= MAX_LITERAL_CHECK
-            || !input[..self.prefix].is_ascii()
-        {
+        // Sample the field before scanning a long suffix. Stop at its
+        // first possible start since a fold can move that boundary left.
+        if width <= 1 || self.suffix <= MAX_LITERAL_CHECK {
             return false;
         }
         let suffix_start = format[format.len() - self.suffix];
@@ -129,14 +124,17 @@ impl LiteralField {
             .iter()
             .copied()
             .take_while(|b| b.is_ascii() && !b.eq_ignore_ascii_case(&suffix_start));
-        if let Some(filter) = filter {
-            return sample.any(|b| !filter.allows_byte(b));
-        }
-        // Allow all integer radices, signs and whitespace in any order.
-        sample.any(|b| {
-            !b.is_ascii_hexdigit()
-                && !matches!(b, b'x' | b'X' | b'o' | b'O' | b'+' | b'-' | b' ' | b'\t')
-        })
+        let invalid = if let Some(filter) = filter {
+            sample.any(|b| !filter.allows_byte(b))
+        } else {
+            // Allow all integer radices, signs and whitespace in any order.
+            sample.any(|b| {
+                !b.is_ascii_hexdigit()
+                    && !matches!(b, b'x' | b'X' | b'o' | b'O' | b'+' | b'-' | b' ' | b'\t')
+            })
+        };
+        // Only scan the prefix to confirm the field start on a potential miss.
+        invalid && input[..self.prefix].is_ascii()
     }
 
     // Only build the requested mode after both literals match. Remember a
@@ -208,17 +206,15 @@ fn check_literals(
             return LiteralMatch::Mismatch;
         }
         // A fold shifts byte offsets but still consumes one character.
-        // Check a short prefix for later ASCII typos, then leave the long
-        // suffix to the regex. The bounded precheck still checks its end.
-        if !from_end && prefix <= MAX_LITERAL_CHECK && suffix > MAX_LITERAL_CHECK {
-            for (c, &byte) in string.chars().zip(expected) {
+        // Check for ASCII typos after an early fold even in long prefixes.
+        // The suffix can still reject the row independently from the end.
+        if !from_end && !actual[..prefix.min(MAX_LITERAL_CHECK)].is_ascii() {
+            for (c, &byte) in string.chars().zip(expected).take(MAX_LITERAL_CHECK) {
                 if c.is_ascii() && !(c as u8).eq_ignore_ascii_case(&byte) {
                     return LiteralMatch::Mismatch;
                 }
             }
-            return LiteralMatch::Unicode;
-        }
-        if mismatch_before_fold(actual, expected, from_end) {
+        } else if mismatch_before_fold(actual, expected, from_end) {
             return LiteralMatch::Mismatch;
         }
         unicode = true;
@@ -931,10 +927,11 @@ mod tests {
 
     #[test]
     fn early_field_check_stops_at_possible_suffix_starts_and_the_sample_limit() {
+        let prefix = "a".repeat(MAX_LITERAL_CHECK + 1);
         let tail = "b".repeat(128);
         for kind in ["d", "Word"] {
             let source = ComposedPattern {
-                format: format!("id={{v:{kind}}}s{tail}"),
+                format: format!("{prefix}{{v:{kind}}}s{tail}"),
                 custom_patterns: HashMap::from([("Word".into(), r"\w+".into())]),
                 ..Default::default()
             };
@@ -943,7 +940,7 @@ mod tests {
             let rejects = |value: &str| {
                 field.rejects_field_start(
                     parser.pattern.as_bytes(),
-                    format!("id={value}ſ{tail}").as_bytes(),
+                    format!("{prefix}{value}ſ{tail}").as_bytes(),
                     &parser.fields,
                 )
             };
@@ -956,19 +953,24 @@ mod tests {
     }
 
     #[test]
-    fn short_folded_prefix_leaves_long_suffix_to_the_regex() {
+    fn early_prefix_fold_still_checks_both_literals() {
         let suffix = "b".repeat(128);
-        let format = format!("key={{v}}{suffix}");
-        let check = |row: &str, n| check_literals(format.as_bytes(), row, 4, n, false);
-        let typo = format!("K!y=1{suffix}");
-        assert!(matches!(check(&typo, suffix.len()), LiteralMatch::Mismatch));
-        let near = format!("Key=1{}!", &suffix[1..]);
-        let far = format!("Key=1!{}", &suffix[1..]);
-        assert!(matches!(
-            check(&near, MAX_LITERAL_CHECK),
-            LiteralMatch::Mismatch
-        ));
-        assert!(matches!(check(&far, suffix.len()), LiteralMatch::Unicode));
+        for len in [4, MAX_LITERAL_CHECK, MAX_LITERAL_CHECK + 1, 512] {
+            let pad = "a".repeat(len - 4);
+            let format = format!("key={pad}{{v}}{suffix}");
+            let check =
+                |row: &str| check_literals(format.as_bytes(), row, len, suffix.len(), false);
+            let typo = format!("K!y={pad}1{suffix}");
+            assert!(matches!(check(&typo), LiteralMatch::Mismatch));
+            let valid = format!("Key={pad}1{suffix}");
+            assert!(matches!(check(&valid), LiteralMatch::Unicode));
+            for distance in [MAX_LITERAL_CHECK, MAX_LITERAL_CHECK + 1, suffix.len()] {
+                let mut wrong = valid.clone();
+                let index = wrong.len() - distance;
+                wrong.replace_range(index..=index, "!");
+                assert!(matches!(check(&wrong), LiteralMatch::Mismatch));
+            }
+        }
     }
 
     #[test]
