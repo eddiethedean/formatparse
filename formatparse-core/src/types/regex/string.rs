@@ -39,7 +39,25 @@ pub(crate) fn pattern(
                                 // Right-aligned: optional leading fill + exactly `prec` characters.
                                 // Leading fill must be non-greedy so we do not consume the entire slice
                                 // before `.{{prec}}` when another field follows (issue #88 / parse#218).
-                                format!("(?:{}*?){}{{{}}}", fill_escaped, fmt_char, prec)
+                                // When this is a terminal field with width > precision, prefer the
+                                // full-width fill run before falling back to shorter matches so scans
+                                // do not capture trailing padding and drop the record (issue #317).
+                                if next_field_is_greedy.is_none() {
+                                    if let Some(width) = spec.width.filter(|&w| w > prec) {
+                                        format!(
+                                            "(?:{}{{{}}}|{}*?){}{{{}}}",
+                                            fill_escaped,
+                                            width - prec,
+                                            fill_escaped,
+                                            fmt_char,
+                                            prec
+                                        )
+                                    } else {
+                                        format!("(?:{}*?){}{{{}}}", fill_escaped, fmt_char, prec)
+                                    }
+                                } else {
+                                    format!("(?:{}*?){}{{{}}}", fill_escaped, fmt_char, prec)
+                                }
                             }
                         }
                         '^' => {
@@ -114,6 +132,19 @@ pub(crate) fn pattern(
                         '>' => {
                             if width_equals_precision {
                                 format!("{}{{{}}}", ML, prec)
+                            } else if next_field_is_greedy.is_none() {
+                                if let Some(width) = spec.width.filter(|&w| w > prec) {
+                                    format!(
+                                        "(?:{}{{{}}}|{}*?){}{{{}}}",
+                                        fill_escaped,
+                                        width - prec,
+                                        fill_escaped,
+                                        ML,
+                                        prec
+                                    )
+                                } else {
+                                    format!("(?:{}*?){}{{{}}}", fill_escaped, ML, prec)
+                                }
                             } else {
                                 format!("(?:{}*?){}{{{}}}", fill_escaped, ML, prec)
                             }
