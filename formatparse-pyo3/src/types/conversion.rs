@@ -31,12 +31,13 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
         }
 
         let fill_ch = spec.fill.unwrap_or(' ');
-        let has_leading_fill = value.starts_with(fill_ch);
-        let has_trailing_fill = value.ends_with(fill_ch);
+        let is_fill = crate::types::builtin_convert::decimal_fill(fill_ch);
+        let has_leading_fill = value.chars().next().is_some_and(is_fill);
+        let has_trailing_fill = value.chars().next_back().is_some_and(is_fill);
 
         // Count leading and trailing fill characters
-        let leading_count = value.chars().take_while(|&c| c == fill_ch).count();
-        let trailing_count = value.chars().rev().take_while(|&c| c == fill_ch).count();
+        let leading_count = value.chars().take_while(|&c| is_fill(c)).count();
+        let trailing_count = value.chars().rev().take_while(|&c| is_fill(c)).count();
         // The two runs overlap when the entire field consists of fill characters.
         let content_len = value_len.saturating_sub(leading_count + trailing_count);
 
@@ -159,7 +160,8 @@ pub(crate) fn trim_string_or_multiline_value<'a>(
             if spec.width.is_some() {
                 value
             } else if let Some(fill_ch) = spec.fill {
-                value.trim_end_matches(fill_ch).trim_end()
+                let is_fill = crate::types::builtin_convert::decimal_fill(fill_ch);
+                value.trim_end_matches(is_fill).trim_end()
             } else {
                 value.trim_end()
             }
@@ -171,14 +173,16 @@ pub(crate) fn trim_string_or_multiline_value<'a>(
             {
                 value
             } else if let Some(fill_ch) = spec.fill {
-                value.trim_start_matches(fill_ch).trim_start()
+                let is_fill = crate::types::builtin_convert::decimal_fill(fill_ch);
+                value.trim_start_matches(is_fill).trim_start()
             } else {
                 value.trim_start()
             }
         }
         Some('^') => {
             if let Some(fill_ch) = spec.fill {
-                value.trim_matches(fill_ch).trim()
+                let is_fill = crate::types::builtin_convert::decimal_fill(fill_ch);
+                value.trim_matches(is_fill).trim()
             } else {
                 value.trim()
             }

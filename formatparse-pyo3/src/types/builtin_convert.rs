@@ -36,13 +36,14 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     // them would eat the value 0 itself and the 0 of a 0x/0o/0b prefix.
     let fill = spec.fill.filter(|&fill_ch| fill_ch != '0');
     if let (Some(fill_ch), Some('=')) = (fill, spec.alignment) {
+        let is_fill = decimal_fill(fill_ch);
         if trimmed_str.starts_with('-') || trimmed_str.starts_with('+') {
             let sign_char = &trimmed_str[..1];
             let rest = &trimmed_str[1..];
-            let rest_trimmed = rest.trim_start_matches(fill_ch);
+            let rest_trimmed = rest.trim_start_matches(is_fill);
             trimmed_str = format!("{}{}", sign_char, rest_trimmed);
         } else {
-            trimmed_str = trimmed_str.trim_start_matches(fill_ch).to_string();
+            trimmed_str = trimmed_str.trim_start_matches(is_fill).to_string();
         }
     }
 
