@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Treat lists like tuples in positional `BidirectionalPattern.format()` and `validate()`, including parsed `fixed` values (#136).
+
 ### Changed
 
 - Compiled parsers reject invalid custom fields faster when a pattern such as `\w+` matches characters from alternating Unicode ranges above U+FFFF (#292).

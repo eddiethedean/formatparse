@@ -232,14 +232,14 @@ class BidirectionalPattern:
             return BidirectionalResult(self, result)
         return None
 
-    def format(self, values: Union[dict, tuple, ParseResult]) -> str:
+    def format(self, values: Union[dict, tuple, list, ParseResult]) -> str:
         """Format values back into the pattern.
 
         Formats the provided values according to the pattern specification,
         maintaining format constraints like width, precision, and alignment.
 
-        :param values: Dictionary (for named fields), tuple (for positional), or ParseResult
-        :type values: dict, tuple, or ParseResult
+        :param values: Dictionary (for named fields), tuple or list (for positional), or ParseResult
+        :type values: dict, tuple, list, or ParseResult
         :returns: Formatted string matching the pattern
         :rtype: str
 
@@ -248,7 +248,8 @@ class BidirectionalPattern:
             >>> formatter = BidirectionalPattern("{name:>10}: {value:05d}")
             >>> formatter.format({"name": "John", "value": 42})
             '      John: 00042'
-            >>> formatter.format(("John", 42))  # Positional fields
+            >>> positional = BidirectionalPattern("{:>10}: {:05d}")
+            >>> positional.format(["John", 42])
             '      John: 00042'
         """
         if isinstance(values, ParseResult):
@@ -257,7 +258,7 @@ class BidirectionalPattern:
         elif isinstance(values, dict):
             named = cast(Dict[str, Any], values)
             fixed = []
-        elif isinstance(values, tuple):
+        elif isinstance(values, (tuple, list)):
             named = {}
             fixed = list(values)
         else:
@@ -265,13 +266,13 @@ class BidirectionalPattern:
         return _format_args_kwargs(self._pattern, self._field_constraints, named, fixed)
 
     def validate(
-        self, values: Union[dict, tuple, ParseResult, "_MixedValues"]
+        self, values: Union[dict, tuple, list, ParseResult, "_MixedValues"]
     ) -> Tuple[bool, List[str]]:
         """
         Validate values against format constraints.
 
         Args:
-            values: Dict (for named fields), tuple (for positional), or ParseResult
+            values: Dict (for named fields), tuple or list (for positional), or ParseResult
 
         Returns:
             Tuple of (is_valid, list_of_errors)
@@ -288,11 +289,13 @@ class BidirectionalPattern:
         elif isinstance(values, dict):
             named_values = values
             fixed_values = []
-        elif isinstance(values, tuple):
+        elif isinstance(values, (tuple, list)):
             named_values = {}
             fixed_values = list(values)
         else:
-            return False, ["Invalid values type: expected dict, tuple, or ParseResult"]
+            return False, [
+                "Invalid values type: expected dict, tuple, list, or ParseResult"
+            ]
 
         # Validate each field
         pos_idx = 0
