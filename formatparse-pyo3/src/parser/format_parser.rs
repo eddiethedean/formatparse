@@ -90,8 +90,21 @@ impl LiteralField {
         })
     }
 
-    fn rejects_field_start(&self, format: &[u8], input: &[u8], fields: &CompiledFields) -> bool {
-        let Some(width) = input.len().checked_sub(self.prefix + self.suffix) else {
+    fn rejects_field_start(&self, format: &[u8], string: &str, fields: &CompiledFields) -> bool {
+        let Some((prefix, mut rest)) = string.as_bytes().split_at_checked(self.prefix) else {
+            return true;
+        };
+        // An ASCII literal consumes one character per byte even when a
+        // case fold such as K uses more bytes in the input. The full regex
+        // still decides whether those characters actually match.
+        if !prefix.is_ascii() {
+            let mut chars = string.chars();
+            if chars.nth(self.prefix - 1).is_none() {
+                return true;
+            }
+            rest = chars.as_str().as_bytes();
+        }
+        let Some(width) = rest.len().checked_sub(self.suffix) else {
             return true;
         };
         let filter = fields.field_filter.as_deref();
@@ -102,7 +115,7 @@ impl LiteralField {
             if spec.fill.is_some() || spec.precision.is_some() {
                 return false;
             }
-            let valid_start = match input.get(self.prefix) {
+            let valid_start = match rest.first() {
                 Some(b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t') => true,
                 Some(b'a'..=b'f' | b'A'..=b'F') => {
                     matches!(spec.original_type_char, Some('x' | 'X'))
@@ -110,7 +123,7 @@ impl LiteralField {
                 _ => false,
             };
             if !valid_start {
-                return input[..self.prefix].is_ascii();
+                return true;
             }
         }
 
@@ -120,11 +133,11 @@ impl LiteralField {
             return false;
         }
         let suffix_start = format[format.len() - self.suffix];
-        let mut sample = input[self.prefix..][..width.min(MAX_LITERAL_CHECK)]
+        let mut sample = rest[..width.min(MAX_LITERAL_CHECK)]
             .iter()
             .copied()
             .take_while(|b| b.is_ascii() && !b.eq_ignore_ascii_case(&suffix_start));
-        let invalid = if let Some(filter) = filter {
+        if let Some(filter) = filter {
             sample.any(|b| !filter.allows_byte(b))
         } else {
             // Allow all integer radices, signs and whitespace in any order.
@@ -132,9 +145,7 @@ impl LiteralField {
                 !b.is_ascii_hexdigit()
                     && !matches!(b, b'x' | b'X' | b'o' | b'O' | b'+' | b'-' | b' ' | b'\t')
             })
-        };
-        // Only scan the prefix to confirm the field start on a potential miss.
-        invalid && input[..self.prefix].is_ascii()
+        }
     }
 
     // Only build the requested mode after both literals match. Remember a
@@ -724,7 +735,7 @@ impl FormatParser {
         // This layout already reflects the current pattern and any per-call
         // overrides. The original parser's filter may no longer apply.
         if let Some(field) = &self.fields.literal_field {
-            if field.rejects_field_start(self.pattern.as_bytes(), string.as_bytes(), &self.fields) {
+            if field.rejects_field_start(self.pattern.as_bytes(), string, &self.fields) {
                 return Ok(None);
             }
         }
@@ -940,7 +951,7 @@ mod tests {
             let rejects = |value: &str| {
                 field.rejects_field_start(
                     parser.pattern.as_bytes(),
-                    format!("{prefix}{value}ſ{tail}").as_bytes(),
+                    &format!("{prefix}{value}ſ{tail}"),
                     &parser.fields,
                 )
             };
@@ -949,6 +960,31 @@ mod tests {
             assert!(!rejects(&format!("{}!", "1".repeat(MAX_LITERAL_CHECK))));
             assert!(!rejects("1S!"));
             assert!(!rejects("1ſ!"));
+        }
+    }
+
+    #[test]
+    fn field_sample_follows_the_actual_end_of_a_folded_prefix() {
+        let tail = "b".repeat(128);
+        for kind in ["d", "Word"] {
+            let source = ComposedPattern {
+                format: format!("key=s{{v:{kind}}}s{tail}"),
+                custom_patterns: HashMap::from([("Word".into(), r"\w+".into())]),
+                ..Default::default()
+            };
+            let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+            let field = parser.fields.literal_field.as_ref().unwrap();
+            let rejects = |row: &str| {
+                field.rejects_field_start(parser.pattern.as_bytes(), row, &parser.fields)
+            };
+            for prefix in ["Key=s", "key=ſ", "Key=ſ"] {
+                assert!(rejects(&format!("{prefix}1!S{tail}")));
+                assert!(rejects(&format!("{prefix}1!ſ{tail}")));
+                assert!(!rejects(&format!("{prefix}1S{tail}")));
+                assert!(!rejects(&format!("{prefix}1ſ{tail}")));
+            }
+            assert!(rejects("KK"));
+            assert!(rejects(&format!("Key=s{tail}")));
         }
     }
 
