@@ -51,7 +51,7 @@ Where logic lives
 Building and packaging
 ----------------------
 
-- Version is defined in workspace [`Cargo.toml`](https://github.com/eddiethedean/formatparse/blob/main/Cargo.toml).
+- The workspace `Cargo.toml <https://github.com/eddiethedean/formatparse/blob/main/Cargo.toml>`_ defines the version.
 - Maturin reads ``pyproject.toml`` and builds the extension from ``formatparse-pyo3/``.
 - Wheels include ``formatparse/**/*.py`` and the compiled ``_formatparse`` module.
 

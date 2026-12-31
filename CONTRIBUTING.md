@@ -1,300 +1,150 @@
 # Contributing to formatparse
 
-Thank you for your interest in contributing to formatparse! This document provides guidelines and instructions for contributing.
+For a first change, pick a small example from the [issue tracker](https://github.com/eddiethedean/formatparse/issues) and reproduce it on `main`. Check the latest comments and linked pull requests. An older report may describe behavior that has already changed.
 
-## Development Setup
+## Report a problem or propose a feature
 
-1. **Fork and clone the repository**
-   ```bash
-   git clone https://github.com/your-username/formatparse.git
-   cd formatparse
-   ```
+Search the tracker first. If you can set the GitHub issue type, choose **Bug** for incorrect behavior, **Feature** for a new capability, or **Task** for a specific maintenance job.
 
-2. **Set up Rust**
+- **Bug reports** should include a runnable example, expected and actual output, Python and formatparse versions, and the operating system. For a checkout, include `git rev-parse HEAD`.
+- **Feature proposals** should show the input, proposed call and expected result. Mention existing behavior that callers depend on.
+- **Performance reports** should identify the baseline, build mode and workload. Include how you timed it and how you checked that both versions produced equivalent results.
 
-   Install [rustup](https://rustup.rs/). In this checkout, `rust-toolchain.toml`
-   selects stable Rust 1.101.0 with Clippy and rustfmt. Run `rustc --version`
-   from the repository root to verify the selected compiler.
+Report suspected vulnerabilities privately using the [security policy](https://github.com/eddiethedean/formatparse/blob/main/SECURITY.md).
 
-   Both libraries support Rust 1.83 and later. CI checks the minimum with
-   `cargo +1.83.0 build --workspace --lib --locked --features abi3`.
+## Build a working checkout
 
-3. **Set up Python environment**
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-   pip install --upgrade pip
-   pip install maturin pytest
-   pip install -e ".[test]"
-   ```
+Install Git, Python 3.11 or newer and [rustup](https://rustup.rs/). CPython 3.13 is a good starting point for both development and documentation. The repository selects Rust 1.101.0 with rustfmt and Clippy through `rust-toolchain.toml`. Both Rust libraries support Rust 1.83 and later.
 
-4. **Build the extension module** (from repo root; if `maturin develop` with `--manifest-path` errors about `_formatparse`, build from the crate directory instead):
-   ```bash
-   cd formatparse-pyo3 && maturin develop --release --features extension-module && cd ..
-   ```
+Fork the repository on GitHub. Replace `YOUR-USERNAME` with your account and choose a branch name that describes your change.
 
-## Running Tests
-
-Pytest loads only the plugins listed in `pyproject.toml` (`benchmark`, `hypothesispytest`, `pytest_cov`) when **`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`** is set. That avoids broken third-party `pytest11` plugins (for example an incompatible **pytest-asyncio**) crashing pytest before tests run. CI and `make test` set this automatically.
-
-### Python Tests
-
-Run all Python tests (uses `.venv/bin/python` when that interpreter exists):
 ```bash
-make test
+git clone https://github.com/YOUR-USERNAME/formatparse.git
+cd formatparse
+git remote add upstream https://github.com/eddiethedean/formatparse.git
+git fetch upstream main
+git switch --no-track -c fix/short-description upstream/main
 ```
 
-Faster feedback (skips `slow`, `stress`, and `benchmark` markers):
-```bash
-make test-fast
-```
+Run the remaining commands from the repository root. Use the Python version installed on your machine when creating the environment.
 
-Or manually:
-```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1   # omit on a clean venv with no conflicting plugins
-pytest tests/ -v
-```
+**macOS or Linux**
 
-Quick local run without slow tiers:
 ```bash
+python3.13 -m venv .venv
+source .venv/bin/activate
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/ -v -m "not slow and not stress and not benchmark"
 ```
 
-Run specific test files:
-```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/test_basic.py -v
+**Windows PowerShell**
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 ```
 
-Run with coverage:
-```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/ --cov=formatparse --cov-report=html --cov-report=term
-```
-
-Run benchmarks:
-```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/test_performance.py --benchmark-only
-```
-
-Run stress tests:
-```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/test_stress.py -v
-```
-
-Run property-based tests:
-```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/test_property.py -v
-```
-
-### Rust Tests
-
-Run Rust unit tests for the core crate only (fast; used on most CI matrix cells):
-```bash
-cargo test -p formatparse-core
-```
-
-Run the full Rust workspace (matches CI on **Ubuntu + Python 3.11**):
-```bash
-cargo test --workspace
-```
-
-Interpreter-linked PyO3 tests (opt-in feature; requires a working Python on `PATH` / `PYO3_PYTHON`). On macOS, linking can require the same interpreter PyO3 was configured against—use your venv’s `python`:
-```bash
-export PYO3_PYTHON="$(python -c 'import sys; print(sys.executable)')"
-cargo test -p formatparse-pyo3 --features python-tests
-```
-
-GitHub Actions runs this on **Ubuntu + Python 3.11** as a **blocking** step (same venv as `maturin develop` in that job); failures fail the workflow.
-
-Run tests for a specific module:
-```bash
-cargo test -p formatparse-core --lib types::regex
-```
-
-## Testing Guidelines
-
-### Test Coverage Expectations
-
-- **Enforced minimum**: `tool.coverage.report.fail_under` in `pyproject.toml` is checked on the **Ubuntu, Python 3.11** coverage job in CI (no `continue-on-error`). Raise it incrementally toward **90%+** as gaps close.
-- All new code must include tests
-- Critical paths should have high coverage
-- Check coverage before submitting PRs:
-  ```bash
-  export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-  pytest tests/ --cov=formatparse --cov-report=term-missing
-  ```
-
-### Writing Tests
-
-1. **Unit Tests**: Test individual functions and classes in isolation
-2. **Integration Tests**: Test components working together
-3. **Property-Based Tests**: Use Hypothesis for comprehensive input testing
-4. **Performance Tests**: Use pytest-benchmark for performance regression testing
-5. **Stress Tests**: Test with large inputs and many operations
-
-### Test Organization
-
-- Unit tests: `tests/test_*.py` (organized by module/feature)
-- Upstream-style parse splits: `tests/parse_compat/` (smaller modules collected with the rest of `tests/`)
-- Integration tests: `tests/test_integration*.py`
-- Property-based tests: `tests/test_property.py`
-- Performance tests: `tests/test_performance.py`
-- Stress tests: `tests/test_stress.py`
-- Fuzz tests: `tests/test_fuzz.py`
-
-### Markers
-
-Use pytest markers to categorize tests:
-
-- `@pytest.mark.benchmark` - Performance benchmarks
-- `@pytest.mark.slow` - Slow-running tests
-- `@pytest.mark.stress` - Stress/load tests
-
-Run tests by marker:
-```bash
-pytest -m "not slow and not stress and not benchmark"   # recommended default for local iteration
-pytest -m "not slow"  # Skip slow tests only
-pytest -m benchmark   # Run only benchmarks
-```
-
-## Performance Testing
-
-### Running Benchmarks
+**All platforms**
 
 ```bash
-pytest tests/test_performance.py --benchmark-only
+python --version
+rustc --version
+python -m pip install "maturin>=1.13.3,<2.0" pytest
+maturin develop --release --locked --extras test
+python -c "import formatparse, _formatparse; print(formatparse.__version__, _formatparse.__file__)"
+python -m pytest -q tests/test_basic.py
 ```
 
-### Performance Requirements
+Maturin reads `pyproject.toml`, installs the test dependencies and builds the native `_formatparse` extension. The import check should print the package version and a path inside the active environment. Pytest loads the plugins listed in `pyproject.toml` even with automatic plugin discovery disabled.
 
-- New code should not significantly degrade performance
-- Benchmarks are run in CI and compared against baselines
-- Performance regressions >10% will fail CI
+In a new terminal, repeat the activation and environment variable steps. **After changing Rust code**, rebuild with `maturin develop --release --locked` before running Python tests. Edits to `formatparse/` are picked up by `python -m pytest` from the repository root.
 
-### Adding Benchmarks
+## Find the right layer
 
-Add benchmarks to `tests/test_performance.py`:
+| Change | Start here | First check |
+| --- | --- | --- |
+| Format syntax, regex generation or limits | `formatparse-core/src/parser/` and `formatparse-core/src/types/` | `cargo test --locked -p formatparse-core` |
+| Matching, scans, conversions or spans | `parser/`, `types/` and `datetime/` under `formatparse-pyo3/src/` | Rebuild and run the affected Python tests |
+| Public Python calls and exports | `formatparse/api.py` and `formatparse/__init__.py` | Check signatures, return types and examples |
+| Validation or round trips | `formatparse/validation.py` and `formatparse/bidirectional.py` | Run validation or bidirectional tests |
+| Guides and API reference | `docs/user_guides/` and `docs/api/` | Build HTML and run doctests |
 
-```python
-@pytest.mark.benchmark
-def test_my_feature_benchmark(benchmark):
-    result = benchmark(my_function, arg1, arg2)
-    assert result is not None
-```
+If you change the native interface, update `_formatparse.pyi` alongside the bindings. The [architecture guide](https://formatparse.readthedocs.io/en/latest/architecture.html) explains the path from a Python call to a Rust match.
 
-## Mutation Testing
+## Test a change
 
-Mutation testing validates that tests actually catch bugs. Run periodically:
+Start with a regression test that fails on the original code. For a parser fix, check the value and its type, then check the source span when offsets matter. The [test guide](https://github.com/eddiethedean/formatparse/blob/main/tests/README.md) maps behaviors to files and shows how to compare matching paths.
 
 ```bash
-pip install -e ".[dev]"
+python -m pytest -q tests/test_basic.py::test_named_fields
+python -m pytest -q tests/test_search.py tests/test_findall_iter.py
+python -m pytest tests/ -m "not slow and not stress and not benchmark"
+```
+
+On macOS and Linux, `make test-fast` runs the filtered suite and `make test` runs all Python tests. Both prefer `.venv/bin/python`. With another environment, use `python -m pytest` directly or pass `PYTHON=python` to Make.
+
+For the full suite and a coverage report, run the following command. The Ubuntu CPython 3.11 job enforces the Python coverage threshold in `pyproject.toml`, currently 86%.
+
+```bash
+python -m pytest tests/ --cov=formatparse --cov-report=term-missing
+```
+
+### Rust and PyO3
+
+The core tests can run without a Python environment. For the workspace and interpreter tests, activate the environment first. Set `PYO3_PYTHON` to the active interpreter if PyO3 finds a different installation.
+
+```bash
+cargo test --locked -p formatparse-core
+cargo test --locked --workspace
+cargo test --locked -p formatparse-pyo3 --features python-tests
+```
+
+On macOS or Linux, use `export PYO3_PYTHON="$(command -v python)"`. In PowerShell, use `$env:PYO3_PYTHON = (Get-Command python).Source`. The `python-tests` feature links against Python. Use the default Cargo features for workspace tests and let Maturin select `extension-module` for Python builds.
+
+### Performance
+
+Build in release mode. Start with one workload, then run the benchmark file when a change affects several paths.
+
+```bash
+python -m pytest tests/test_performance.py --benchmark-only -k test_parse_simple_named_fields
+python -m pytest tests/test_performance.py --benchmark-only
+```
+
+Keep input generation and correctness checks outside the timed call. For a compiled parser, measure compilation separately from repeated calls. Include matching and failing inputs.
+
+The [benchmark workflow](https://github.com/eddiethedean/formatparse/blob/main/.github/workflows/benchmarks.yml) compares the same tests against release wheels built from the baseline and current revisions. Timing differences are advisory. Missing or invalid benchmark data can fail the job.
+
+### Optional mutation testing
+
+The [mutation workflow](https://github.com/eddiethedean/formatparse/blob/main/.github/workflows/mutation.yml) checks whether the tests catch small changes to the Python package. It runs weekly, on selected pushes and on request. To investigate locally in a POSIX shell, install the extra tool in your active environment.
+
+```bash
+python -m pip install "mutmut>=2.0"
+export MUTMUT_CONFIG=mutmut_config.py
 mutmut run
-mutmut show
+mutmut results
 ```
 
-Mutation testing runs automatically in CI on the main branch (weekly).
+## Build the documentation
 
-## Code Style
+With the extension installed, run the following from the repository root. Open `docs/_build/html/index.html` to preview the site.
 
-### Python
+```bash
+python -m pip install -r docs/requirements.txt
+python -m sphinx -W -b html docs docs/_build/html
+python -m sphinx -b doctest docs docs/_build/doctest
+python -m sphinx -b linkcheck docs docs/_build/linkcheck
+```
 
-- Follow PEP 8
-- Use `ruff` for linting and formatting:
-  ```bash
-  ruff format .
-  ruff check .
-  ```
+The documentation job runs the HTML build with warnings treated as errors and checks links. Run doctests locally when editing examples. Write executable examples with `.. doctest::` or paired `.. testcode::` and `.. testoutput::` blocks in reStructuredText. Edit this guide in `CONTRIBUTING.md`. The Sphinx site includes the same file.
 
-### Rust
+## Send a pull request
 
-- Follow Rust style guidelines
-- Use `cargo fmt` to format:
-  ```bash
-  cargo fmt
-  ```
-- Use `cargo clippy` for linting:
-  ```bash
-  cargo clippy --all-targets --all-features -- -D warnings
-  ```
+- Keep the diff focused. Review `git diff` and `git diff --check` before committing.
+- Run the tests for the layers you changed. For Rust, check `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets`. For Python, install Ruff with `python -m pip install ruff` and run `ruff check` and `ruff format --check` on the files you touched.
+- Update public docstrings, examples and the **Unreleased** section of `CHANGELOG.md` for user-visible changes.
+- Push your branch with `git push -u origin HEAD` and open a pull request against `main`. Include the original example, what changed, the checks you ran and any remaining limitations. Use `Closes #123` only when the entire issue is resolved. For partial work, use `Refs #123` and list the remaining cases.
 
-## Documentation
+The [CI workflow](https://github.com/eddiethedean/formatparse/blob/main/.github/workflows/ci.yml) tests installed wheels on Ubuntu and Windows, including Windows ARM and PyPy 3.11 on Ubuntu. The macOS matrix runs on request. Ubuntu CPython 3.11 also runs the full Rust workspace and interpreter tests. For dependency changes, check the minimum compiler with `cargo +1.83.0 build --workspace --lib --locked --features abi3`.
 
-### Code Documentation
-
-- Add docstrings to all public functions and classes
-- Use Google-style docstrings
-- Include examples in docstrings when helpful
-
-### Documentation Testing
-
-- All examples in documentation should be executable
-- Run doctests: `cd docs && python -m sphinx -b doctest . _build/doctest`
-- Doctests run automatically in CI
-
-## Submitting Changes
-
-1. **Create a branch**
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
-
-2. **Make your changes**
-   - Write code
-   - Add tests
-   - Update documentation
-   - Ensure all tests pass
-
-3. **Commit your changes**
-   ```bash
-   git add .
-   git commit -m "Description of your changes"
-   ```
-   - Use clear, descriptive commit messages
-   - Reference issues if applicable: "Fix #123: Description"
-
-4. **Push and create a Pull Request**
-   ```bash
-   git push origin feature/your-feature-name
-   ```
-   - Create PR on GitHub
-   - Fill out the PR template
-   - Link related issues
-
-## Pull Request Checklist
-
-Before submitting a PR, ensure:
-
-- [ ] All tests pass (`make test` or `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest tests/`)
-- [ ] Rust tests pass (`cargo test --workspace` on the Ubuntu + Python 3.11 model; other setups at minimum `cargo test -p formatparse-core`). On Ubuntu 3.11-equivalent setups also run `cargo test -p formatparse-pyo3 --features python-tests` with `PYO3_PYTHON` set (see **Rust Tests**); CI enforces this on Ubuntu 3.11.
-- [ ] Code coverage is maintained or improved
-- [ ] Code is formatted (`ruff format .`, `cargo fmt`)
-- [ ] No linting errors (`ruff check .`, `cargo clippy`)
-- [ ] Documentation is updated
-- [ ] Doctests pass
-- [ ] Performance benchmarks pass (if applicable)
-- [ ] Changelog is updated (if applicable)
-
-## CI/CD
-
-The project uses GitHub Actions for CI/CD:
-
-- **Tests**: Run on all PRs across multiple Python versions and platforms
-- **Coverage**: Generated on Python 3.11, Ubuntu; `fail_under` from `pyproject.toml` is enforced on that job
-- **Rust**: CI includes a standalone job **Rust · formatparse-core (Linux compile + test)** (its own row in Actions). The Python/OS matrix builds the extension with **`maturin build`** + **`pip install` the wheel** (not `maturin develop`), verifies imports, runs `cargo test`, then installs pytest/Hypothesis/plugins and runs **pytest**; open a matrix run’s **Summary** tab for the phase table. `cargo test --workspace` runs on Ubuntu + CPython 3.11; other cells run `cargo test -p formatparse-core` only. The `python-tests` step **must pass** (see **Rust Tests** below). Ubuntu **PyPy 3.11** uses the same wheel-based Python build then pytest.
-- **Benchmarks**: Run on PRs and main branch
-- **Doctests**: Run on Python 3.11, Ubuntu
-- **Mutation Testing**: Runs weekly on main branch
-
-## Getting Help
-
-- Open an issue for questions or bug reports
-- Check existing issues before creating new ones
-- Be respectful and follow the code of conduct
-
-Thank you for contributing to formatparse!
-
+Maintainers can find release steps in [RELEASING.md](https://github.com/eddiethedean/formatparse/blob/main/RELEASING.md).
