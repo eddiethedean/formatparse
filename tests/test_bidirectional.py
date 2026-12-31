@@ -126,6 +126,9 @@ def test_modify_positional_fields():
     "pattern, text, captures, edited",
     [
         ("{1:d}/{0:d}", "11/22", [11, 22], "99/22"),
+        ("{1!s}/{0!s}", "abc/def", ["abc", "def"], "99/def"),
+        ("{1!s}", "abc", ["abc"], "99"),
+        ("{2!s}/{2!s}", "abc/def", ["abc", "def"], "99/def"),
         ("{1000000:d}", "42", [42], "99"),
         ("{2:d}/{2:d}", "11/22", [11, 22], "99/22"),
         ("{{1}} {1:d}/{label}/{0:03d}", "{1} 11/abc/022", [11, 22], "{1} 99/abc/022"),
@@ -154,6 +157,26 @@ def test_numbered_fields_index_supplied_sequences(sequence):
     assert BidirectionalPattern("{2:d}").format(values) == "7"
     with pytest.raises(IndexError):
         formatter.format(sequence([7]))
+
+
+@pytest.mark.parametrize(
+    "pattern, values, expected",
+    [
+        ("{0:d}/{1:{0}}", (5, 3), "5/    3"),
+        ("{0:d}/{1:.{0}f}", [2, 3.14159], "2/3.14"),
+    ],
+)
+def test_nested_specs_index_supplied_sequences(pattern, values, expected):
+    assert BidirectionalPattern(pattern).format(values) == expected
+
+
+def test_unmatched_closing_brace_only_fails_when_formatting():
+    result = BidirectionalPattern("{0:d} }").parse("1 }")
+    assert result is not None
+    assert result.fixed == [1]
+    assert result.validate() == (True, [])
+    with pytest.raises(ValueError):
+        result.format()
 
 
 def test_mixed_named_and_positional():

@@ -108,18 +108,27 @@ class _FixedDecimal:
 
 def _prepare_capture_pattern(pattern: str) -> tuple[str, list[int]]:
     """Use one slot per positional capture, retaining indices for direct calls."""
-    if not re.search(r"\{[0-9]+[:}]", pattern):
+    if not re.search(r"\{[0-9]+[!:}]", pattern):
+        return pattern, []
+
+    try:
+        fields = list(Formatter().parse(pattern))
+    except ValueError:
+        # The native parser accepts some literal braces that only fail in format().
         return pattern, []
 
     parts = []
     indices = []
-    for literal, name, spec, conversion in Formatter().parse(pattern):
+    for literal, name, spec, conversion in fields:
         # Formatter.parse has already unescaped literal braces.
         parts.append(literal.replace("{", "{{").replace("}", "}}"))
         if name is None:
             continue
         if not name:
             # Keep str.format's error for mixed automatic and manual numbering.
+            return pattern, []
+        if spec and "{" in spec:
+            # Nested width and precision fields index the original arguments.
             return pattern, []
         if name.isascii() and name.isdecimal():
             indices.append(int(name))
