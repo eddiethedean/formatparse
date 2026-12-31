@@ -151,7 +151,9 @@ def parse(
 
     This function parses a string according to a format pattern and extracts
     named or positional fields from it. The pattern syntax is based on Python's
-    format() function syntax.
+    format() function syntax. For ordinal dates, ``%j`` must fall within the
+    supplied year (or the current year if omitted). For example,
+    ``parse("{dt:%Y/%j}", "2023/366")`` raises ``ValueError``.
 
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
     :type pattern: str

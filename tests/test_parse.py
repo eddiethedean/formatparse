@@ -332,6 +332,38 @@ def test_flexible_dates_j():
     assert r.named["dt"] == date(2023, 1, 9)
 
 
+@pytest.mark.parametrize("year", [2023, 2024, 1900, 2000])
+def test_ordinal_day_must_belong_to_year(year):
+    import calendar
+
+    for ordinal in (0, 365, 366, 367):
+        text = f"{year}/{ordinal:03d}"
+        if not 1 <= ordinal <= 365 + calendar.isleap(year):
+            with pytest.raises(ValueError):
+                parse("{dt:%Y/%j}", text)
+        else:
+            assert parse("{dt:%Y/%j}", text)["dt"] == date.fromordinal(
+                date(year, 1, 1).toordinal() + ordinal - 1
+            )
+
+
+def test_ordinal_day_inferred_year():
+    import calendar
+
+    year = date.today().year
+    if calendar.isleap(year):
+        assert parse("{dt:%j}", "366")["dt"] == date(year, 12, 31)
+    else:
+        with pytest.raises(ValueError):
+            parse("{dt:%j}", "366")
+
+
+def test_ordinal_day_with_time_and_two_digit_year():
+    with pytest.raises(ValueError):
+        parse("{dt:%y-%j %H:%M}", "23-366 09:00")
+    assert parse("{dt:%y-%j %H:%M}", "24-001 09:00")["dt"] == datetime(2024, 1, 1, 9)
+
+
 def test_flexible_dates_year_current_year_inferred():
     r = parse("{dt:%j}", "9")
     assert r.named["dt"] == date(datetime.today().year, 1, 9)

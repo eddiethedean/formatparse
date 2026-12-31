@@ -190,9 +190,11 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     let mut has_time = false;
     let mut has_date = false;
     let mut has_year = false;
+    let mut has_ordinal = false;
     while let Some(ch) = codes.next() {
         if ch == '%' {
             let Some(code) = codes.next() else { break };
+            has_ordinal |= code == 'j';
             match code {
                 'H' | 'I' | 'M' | 'S' | 'f' | 'p' | 'z' | 'X' => has_time = true,
                 'Y' | 'y' | 'G' | 'x' => {
@@ -244,6 +246,23 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
         }
         Err(err) => return Err(err),
     };
+    // strptime accepts day 366 of a common year as January 1 of the next
+    // year. Only that date can be ambiguous with a valid ordinal of 1.
+    if has_ordinal
+        && dt.getattr("month")?.extract::<u8>()? == 1
+        && dt.getattr("day")?.extract::<u8>()? == 1
+    {
+        let (regex, directives) = directive_regex(format_str, DirectiveMode::Parse)?;
+        if let Some(index) = directives.iter().rposition(|&code| code == 'j') {
+            if let Some(captures) = regex.captures(value) {
+                if &captures[index + 1] == "366" {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "Day 366 is only valid in a leap year",
+                    ));
+                }
+            }
+        }
+    }
     match (has_date, has_time) {
         (false, true) => dt.call_method0("timetz")?.into_py_any(py),
         (true, false) => dt.call_method0("date")?.into_py_any(py),
