@@ -440,6 +440,190 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
     assert benchmark(parser.parse, "bad-42 | Rome") is None
 
 
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "length, field, value, wrong_suffix",
+    [
+        pytest.param(64, "T", "1", True, id="custom-wrong-suffix"),
+        pytest.param(512, "T", "1", False, id="custom-hit"),
+        pytest.param(512, "d", "1", False, id="integer-hit"),
+        pytest.param(512, "d", "!", False, id="integer-wrong-value"),
+    ],
+)
+def test_compiled_long_literals(benchmark, length, field, value, wrong_suffix):
+    """Measure hits and late failures after a matching ASCII prefix (#291)."""
+
+    def token(text):
+        return text
+
+    token.pattern = "[0-9]+"
+    prefix, suffix = "a" * length, "b" * length
+    types = {"T": token} if field == "T" else None
+    parser = compile(prefix + "{v:" + field + "}" + suffix, extra_types=types)
+    # Warm the field regex before pytest-benchmark calibrates the loop.
+    assert parser.parse(prefix + "1" + suffix).spans == {"v": (length, length + 1)}
+    row = prefix + value + ("!" + suffix[1:] if wrong_suffix else suffix)
+    result = benchmark(parser.parse, row)
+    if wrong_suffix or value == "!":
+        assert result is None
+    else:
+        assert result.named == {"v": 1 if field == "d" else "1"}
+        assert result.spans == {"v": (length, length + 1)}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("value", ["x", "α"], ids=["ascii", "unicode"])
+@pytest.mark.parametrize("from_end", [2, 33], ids=["near-end", "outside-precheck"])
+def test_compiled_long_literal_suffix_miss(benchmark, value, from_end):
+    """A Unicode field should not force a full regex scan for an ASCII typo."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix, suffix = "a" * 512, "b" * 512
+    parser = compile(prefix + "{v:Word}" + suffix, {"Word": word})
+    assert parser.parse(prefix + value + suffix).spans == {"v": (512, 513)}
+    wrong = suffix[:-from_end] + "!" + suffix[1 - from_end :]
+    assert benchmark(parser.parse, prefix + value + wrong) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("side", ["prefix", "suffix"])
+@pytest.mark.parametrize("distance", [2, 33], ids=["near-end", "outside-precheck"])
+def test_compiled_long_literal_folded_miss(benchmark, side, distance):
+    """Reject an ASCII typo between the outside edge and a Unicode fold."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "a" * 512
+    suffix = "b" * 512
+    if side == "prefix":
+        prefix = "a" * distance + "k" + "a" * (511 - distance)
+    else:
+        suffix = "b" * (511 - distance) + "s" + "b" * distance
+    parser = compile(prefix + "{v:Word}" + suffix, {"Word": word})
+    row = prefix.replace("k", "K") + "x" + suffix.replace("s", "ſ")
+    assert parser.parse(row).spans == {"v": (512, 513)}
+    index = distance - 1 if side == "prefix" else len(row) - distance
+    wrong = row[:index] + "!" + row[index + 1 :]
+    assert benchmark(parser.parse, wrong) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("length", [512, 2048, 8192])
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize("value", ["!", "1!"], ids=["first-byte", "second-byte"])
+def test_compiled_long_literal_invalid_start_before_fold(
+    benchmark, length, field, value
+):
+    """Reject an early field miss before scanning a long folded suffix."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    tail = "b" * (length - 1)
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("id={v:" + field + "}s" + tail, extra_types=types)
+    assert parser.parse("id=1ſ" + tail).spans == {"v": (3, 4)}
+    assert benchmark(parser.parse, "id=" + value + "ſ" + tail) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("length", [2048, 8192])
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize(
+    "start", ["K!y=1", "Key=!", "Key=1!"], ids=["prefix", "first-byte", "second-byte"]
+)
+def test_compiled_long_literal_folded_prefix_miss(benchmark, length, field, start):
+    """Reject a prefix or field typo after a fold before scanning the suffix."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    suffix = "s" + "b" * (length - 1)
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("key={v:" + field + "}" + suffix, extra_types=types)
+    assert parser.parse("Key=1" + suffix.upper()).spans == {"v": (4, 5)}
+    assert benchmark(parser.parse, start + suffix.upper()) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("position", [33, 65, 257])
+def test_compiled_long_literal_folded_prefix_short_suffix(benchmark, position):
+    """Reject typos beyond the precheck in a prefix shifted by a fold."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "k" + "a" * 8191
+    parser = compile(prefix + "{v:Word}!", {"Word": word})
+    row = "K" + prefix[1 : position - 1] + "!" + prefix[position:] + "1!"
+    assert benchmark(parser.parse, row) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize("length", [32, 33])
+@pytest.mark.parametrize("miss", ["prefix", "field"])
+def test_compiled_long_literal_prefix_boundary(benchmark, field, length, miss):
+    """Keep both early exits when the prefix extends beyond the precheck."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "key=" + "a" * (length - 4)
+    tail = "b" * 8191
+    types = {"Word": word} if field == "Word" else None
+    parser = compile(prefix + "{v:" + field + "}s" + tail, extra_types=types)
+    if miss == "prefix":
+        row = "K!" + prefix[2:] + "1S" + tail.upper()
+    else:
+        row = prefix + "1!ſ" + tail
+    assert benchmark(parser.parse, row) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize("distance", [32, 33])
+def test_compiled_long_literal_suffix_miss_after_fold(benchmark, field, distance):
+    """Reject suffix typos even when the prefix needs Unicode matching."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    suffix = "s" + "b" * 8191
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("key={v:" + field + "}" + suffix, extra_types=types)
+    assert parser.parse("Key=1" + suffix).spans == {"v": (4, 5)}
+    wrong = suffix[:-distance] + "!" + suffix[1 - distance :]
+    assert benchmark(parser.parse, "Key=1" + wrong) is None
+
+
+@pytest.mark.benchmark
+def test_compile_long_literal_word(benchmark):
+    """Use a fresh cache key each round to measure parser construction alone."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    keys = count()
+
+    def setup():
+        prefix = f"{next(keys):064d}"
+        return (prefix + "{v:Word}" + "b" * 64, {"Word": word}), {}
+
+    benchmark.pedantic(compile, setup=setup, rounds=30)
+
+
 def _compiled_hex_parser(decorated, changed, prefix, suffix, pattern):
     def hex_number(value):
         return int(value, 16)

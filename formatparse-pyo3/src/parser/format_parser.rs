@@ -54,6 +54,226 @@ pub(crate) struct CompiledFields {
     prefix_len: usize,
     suffix_len: usize,
     field_filter: Option<Box<FieldFilter>>,
+    literal_field: Option<Box<LiteralField>>,
+}
+
+const MAX_LITERAL_CHECK: usize = 32;
+
+/// A single self-contained capture between fixed ASCII literals.
+struct LiteralField {
+    prefix: usize,
+    suffix: usize,
+    anchored: String,
+    sensitive: OnceLock<Option<Regex>>,
+    insensitive: OnceLock<Option<Regex>>,
+}
+
+impl LiteralField {
+    fn compile(format: &str, regex: &str, prefix: usize, suffix: usize) -> Option<Self> {
+        // Verify that removing the exact escaped literals leaves just the
+        // field wrapper. Escaped braces and flexible whitespace can add terms.
+        let group = regex
+            .strip_prefix(&regex::escape(&format[..prefix]))?
+            .strip_suffix(&regex::escape(&format[format.len() - suffix..]))?;
+        if !matches!(
+            fancy_regex::Expr::parse_tree(group).ok()?.expr,
+            fancy_regex::Expr::Group(_)
+        ) {
+            return None;
+        }
+        Some(Self {
+            prefix,
+            suffix,
+            anchored: format!("^{group}$"),
+            sensitive: OnceLock::new(),
+            insensitive: OnceLock::new(),
+        })
+    }
+
+    fn rejects_field_start(&self, format: &[u8], string: &str, fields: &CompiledFields) -> bool {
+        let filter = fields.field_filter.as_deref();
+        // For a short suffix the ordinary class filter and literal checks
+        // suffice. Avoid walking a folded prefix just to skip the sample.
+        if filter.is_some() && self.suffix <= MAX_LITERAL_CHECK {
+            return false;
+        }
+        let Some((prefix, mut rest)) = string.as_bytes().split_at_checked(self.prefix) else {
+            return true;
+        };
+        // An ASCII literal consumes one character per byte even when a
+        // case fold such as K uses more bytes in the input. The full regex
+        // still decides whether those characters actually match.
+        if !prefix.is_ascii() {
+            let mut chars = string.chars();
+            if chars.nth(self.prefix - 1).is_none() {
+                return true;
+            }
+            rest = chars.as_str().as_bytes();
+        }
+        let Some(width) = rest.len().checked_sub(self.suffix) else {
+            return true;
+        };
+        if let Some(filter) = filter {
+            if filter.rejects_start(&rest[..width]) {
+                return true;
+            }
+        } else {
+            // Only integers use this layout without a character class.
+            // Custom fills and zero-length precision bounds need the regex.
+            let spec = &fields.field_specs[0];
+            if spec.fill.is_some() || spec.precision.is_some() {
+                return false;
+            }
+            let valid_start = match rest.first() {
+                Some(b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t') => true,
+                Some(b'a'..=b'f' | b'A'..=b'F') => {
+                    matches!(spec.original_type_char, Some('x' | 'X'))
+                }
+                _ => false,
+            };
+            if !valid_start {
+                return true;
+            }
+        }
+
+        // Sample the field before scanning a long suffix. Stop at its
+        // first possible start since a fold can move that boundary left.
+        if width <= 1 || self.suffix <= MAX_LITERAL_CHECK {
+            return false;
+        }
+        let suffix_start = format[format.len() - self.suffix];
+        let mut sample = rest[..width.min(MAX_LITERAL_CHECK)]
+            .iter()
+            .copied()
+            .take_while(|b| b.is_ascii() && !b.eq_ignore_ascii_case(&suffix_start));
+        if let Some(filter) = filter {
+            sample.any(|b| !filter.allows_byte(b))
+        } else {
+            // Allow all integer radices, signs and whitespace in any order.
+            sample.any(|b| {
+                !b.is_ascii_hexdigit()
+                    && !matches!(b, b'x' | b'X' | b'o' | b'O' | b'+' | b'-' | b' ' | b'\t')
+            })
+        }
+    }
+
+    // Only build the requested mode after both literals match. Remember a
+    // failed build so later rows use the full regex without retrying.
+    fn regex(&self, sensitive: bool) -> Option<&Regex> {
+        if sensitive {
+            self.sensitive
+                .get_or_init(|| formatparse_core::build_regex(&self.anchored).ok())
+        } else {
+            self.insensitive
+                .get_or_init(|| formatparse_core::build_case_insensitive_regex(&self.anchored))
+        }
+        .as_ref()
+    }
+}
+
+enum LiteralMatch {
+    Field(std::ops::Range<usize>),
+    Mismatch,
+    Unicode,
+}
+
+const LITERAL_BLOCK: usize = 64;
+
+// A fold consumes one character, so the next ASCII run can be compared in
+// blocks again. Leave dense Unicode and the folds themselves to the regex.
+fn folded_prefix_mismatch(mut input: &str, mut expected: &[u8]) -> bool {
+    let mut folds = 0;
+    while !expected.is_empty() {
+        let n = expected.len().min(LITERAL_BLOCK);
+        let Some(actual) = input.as_bytes().get(..n) else {
+            return true;
+        };
+        let block = &expected[..n];
+        if actual == block || actual.eq_ignore_ascii_case(block) {
+            input = &input[n..];
+            expected = &expected[n..];
+            continue;
+        }
+        if actual.is_ascii() {
+            return true;
+        }
+        let i = actual
+            .iter()
+            .zip(block)
+            .position(|(a, b)| !a.eq_ignore_ascii_case(b))
+            .expect("block differs ignoring ASCII case");
+        if actual[i].is_ascii() {
+            return true;
+        }
+        folds += 1;
+        if folds == MAX_LITERAL_CHECK {
+            return false;
+        }
+        // The preceding bytes matched ASCII, so i is a character boundary
+        // even when the block ends partway through this character.
+        let mut rest = input[i..].chars();
+        rest.next();
+        input = rest.as_str();
+        expected = &expected[i + 1..];
+    }
+    false
+}
+
+// A suffix typo is conclusive only on the outside of the first fold.
+fn folded_suffix_mismatch(actual: &[u8], expected: &[u8]) -> bool {
+    let mut blocks = actual
+        .rchunks(LITERAL_BLOCK)
+        .zip(expected.rchunks(LITERAL_BLOCK));
+    let Some((a, b)) = blocks.find(|(a, b)| a != b && !a.eq_ignore_ascii_case(b)) else {
+        return false;
+    };
+    a.iter()
+        .zip(b)
+        .rfind(|(a, b)| !a.eq_ignore_ascii_case(b))
+        .is_some_and(|(byte, _)| byte.is_ascii())
+}
+
+/// Compare each end independently. Only a multibyte character in a literal
+/// can shift its boundary through case folding (e.g. K matching K).
+#[inline]
+fn check_literals(
+    format: &[u8],
+    string: &str,
+    prefix: usize,
+    suffix: usize,
+    sensitive: bool,
+) -> LiteralMatch {
+    let input = string.as_bytes();
+    if input.len() < prefix + suffix {
+        return LiteralMatch::Mismatch;
+    }
+    let end = input.len() - suffix;
+    let mut unicode = false;
+    for (actual, expected, from_end) in [
+        (&input[..prefix], &format[..prefix], false),
+        (&input[end..], &format[format.len() - suffix..], true),
+    ] {
+        if actual == expected || (!sensitive && actual.eq_ignore_ascii_case(expected)) {
+            continue;
+        }
+        if sensitive || actual.is_ascii() {
+            return LiteralMatch::Mismatch;
+        }
+        let mismatch = if from_end {
+            folded_suffix_mismatch(actual, expected)
+        } else {
+            folded_prefix_mismatch(string, expected)
+        };
+        if mismatch {
+            return LiteralMatch::Mismatch;
+        }
+        unicode = true;
+    }
+    if unicode {
+        LiteralMatch::Unicode
+    } else {
+        LiteralMatch::Field(prefix..end)
+    }
 }
 
 #[pyclass(module = "_formatparse", from_py_object)]
@@ -319,19 +539,18 @@ impl FormatParser {
         let optional = super::optional::OptionalFields::compile(&source.format)?.map(Arc::new);
         // Bound the extra work on hits. Stop at escaped braces and leave
         // flexible whitespace, Unicode literals and optional layouts to the regex.
-        const MAX_LITERAL_CHECK: usize = 32;
         let (mut prefix_len, mut suffix_len) = (0, 0);
         if optional.is_none() && field_count != 0 {
             let fmt = &source.format;
             if let Some((prefix, _)) = fmt.split_once(['{', '}']) {
                 let prefix = prefix.trim_end();
                 if prefix.is_ascii() {
-                    prefix_len = prefix.len().min(MAX_LITERAL_CHECK);
+                    prefix_len = prefix.len();
                 }
             }
             if let Some((_, suffix)) = fmt.rsplit_once(['{', '}']) {
                 if suffix.is_ascii() && suffix.trim_end() == suffix {
-                    suffix_len = suffix.len().min(MAX_LITERAL_CHECK);
+                    suffix_len = suffix.len();
                 }
             }
         }
@@ -341,6 +560,18 @@ impl FormatParser {
             && matches!(field_specs[0].field_type, FieldType::Custom(_))
         {
             FieldFilter::compile(&regex_str).map(Box::new)
+        } else {
+            None
+        };
+        // Integer grammar and a single repeated class need no surrounding
+        // context. In particular, never isolate a custom assertion or backreference.
+        let literal_field = if prefix_len + suffix_len > MAX_LITERAL_CHECK
+            && field_count == 1
+            && (field_filter.is_some() || matches!(field_specs[0].field_type, FieldType::Integer))
+            && field_specs[0].regex_lookahead.is_none()
+            && field_specs[0].regex_lookbehind.is_none()
+        {
+            LiteralField::compile(&source.format, &regex_str, prefix_len, suffix_len).map(Box::new)
         } else {
             None
         };
@@ -369,9 +600,10 @@ impl FormatParser {
                 nested_parsers,
                 field_count,
                 whole_input,
-                prefix_len,
-                suffix_len,
+                prefix_len: prefix_len.min(MAX_LITERAL_CHECK),
+                suffix_len: suffix_len.min(MAX_LITERAL_CHECK),
                 field_filter,
+                literal_field,
             }),
             name_mapping,
             function_pattern: None,
@@ -495,6 +727,18 @@ impl FormatParser {
         if self.fields.prefix_len == 0 && self.fields.suffix_len == 0 {
             return false;
         }
+        if self.fields.literal_field.is_some() {
+            return matches!(
+                check_literals(
+                    format,
+                    string,
+                    self.fields.prefix_len,
+                    self.fields.suffix_len,
+                    case_sensitive
+                ),
+                LiteralMatch::Mismatch
+            );
+        }
         // Scan from each end so a multibyte case fold (e.g. K to k)
         // reaches the regex engine before any misaligned byte comparison.
         let differs = |a: u8, b: u8| a != b && (case_sensitive || !a.eq_ignore_ascii_case(&b));
@@ -525,10 +769,15 @@ impl FormatParser {
         case_sensitive: bool,
     ) -> PyResult<Option<LayoutMatch<'t>>> {
         if self.matches_empty_defaults(string) {
-            return Ok(Some(LayoutMatch::WholeInput));
+            return Ok(Some(LayoutMatch::Direct(0..0)));
         }
         // This layout already reflects the current pattern and any per-call
         // overrides. The original parser's filter may no longer apply.
+        if let Some(field) = &self.fields.literal_field {
+            if field.rejects_field_start(self.pattern.as_bytes(), string, &self.fields) {
+                return Ok(None);
+            }
+        }
         if self
             .fields
             .field_filter
@@ -537,12 +786,33 @@ impl FormatParser {
         {
             return Ok(None);
         }
+        if let Some(field) = &self.fields.literal_field {
+            let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
+            match check_literals(
+                self.pattern.as_bytes(),
+                string,
+                field.prefix,
+                field.suffix,
+                sensitive,
+            ) {
+                LiteralMatch::Mismatch => return Ok(None),
+                LiteralMatch::Unicode => {}
+                LiteralMatch::Field(range) => {
+                    if let Some(regex) = field.regex(sensitive) {
+                        return Ok(regex
+                            .is_match(&string[range.clone()])
+                            .map_err(crate::error::fancy_regex_match_error)?
+                            .then_some(LayoutMatch::Direct(range)));
+                    }
+                }
+            }
+        }
         let regex = self.full_regex(case_sensitive);
         if self.fields.whole_input && self.optional.is_none() {
             return Ok(regex
                 .is_match(string)
                 .map_err(crate::error::fancy_regex_match_error)?
-                .then_some(LayoutMatch::WholeInput));
+                .then_some(LayoutMatch::Direct(0..string.len())));
         }
         Ok(regex
             .captures(string)
@@ -653,5 +923,178 @@ impl Clone for FormatParser {
             }),
             allows_empty_default_string_match: self.allows_empty_default_string_match,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_in_the_field_does_not_hide_literal_misses() {
+        let check = |input: &str| check_literals(b"kk{v}ss", input, 2, 2, false);
+        assert!(matches!(check("kkα!s"), LiteralMatch::Mismatch));
+        assert!(matches!(check("k!αss"), LiteralMatch::Mismatch));
+        assert!(matches!(check("Kkα!s"), LiteralMatch::Mismatch));
+        assert!(matches!(check("kkαsſ"), LiteralMatch::Unicode));
+        assert!(matches!(check("Kkαss"), LiteralMatch::Unicode));
+        assert!(matches!(check("KKαss"), LiteralMatch::Field(range) if range == (2..4)));
+    }
+
+    #[test]
+    fn ascii_typos_outside_a_unicode_fold_still_reject_the_row() {
+        let check = |input: &str| check_literals(b"aak{v}sbb", input, 3, 3, false);
+        assert!(matches!(check("A!Kxsbb"), LiteralMatch::Mismatch));
+        assert!(matches!(check("aakxſ!B"), LiteralMatch::Mismatch));
+        assert!(matches!(check("aaKxſ!B"), LiteralMatch::Mismatch));
+        assert!(matches!(check("AaKxſbB"), LiteralMatch::Unicode));
+    }
+
+    #[test]
+    fn folded_literals_check_typos_across_block_boundaries() {
+        for distance in [63, 64, 65, 127, 128, 129, 511] {
+            let edge = "a".repeat(distance);
+            let format = format!("{edge}k{{v}}s{edge}");
+            let check = |row: &str| {
+                check_literals(format.as_bytes(), row, distance + 1, distance + 1, false)
+            };
+            let typo = format!("{}!", "A".repeat(distance - 1));
+            let reversed = format!("!{}", "A".repeat(distance - 1));
+            assert!(matches!(
+                check(&format!("{typo}K1ſ{edge}")),
+                LiteralMatch::Mismatch
+            ));
+            assert!(matches!(
+                check(&format!("{edge}K1ſ{reversed}")),
+                LiteralMatch::Mismatch
+            ));
+            assert!(matches!(
+                check(&format!("{edge}K1ſ{edge}")),
+                LiteralMatch::Unicode
+            ));
+        }
+    }
+
+    #[test]
+    fn prefix_checks_resume_after_multibyte_folds() {
+        for pad in [0, LITERAL_BLOCK - 1, LITERAL_BLOCK, LITERAL_BLOCK + 1] {
+            let lead = "a".repeat(pad);
+            let tail = "b".repeat(512);
+            let prefix = format!("{lead}ks{tail}");
+            let format = format!("{prefix}{{v}}!");
+            let check = |row: &str| check_literals(format.as_bytes(), row, prefix.len(), 1, false);
+            let row = format!("{lead}Kſ{}1!", tail.to_uppercase());
+            assert!(matches!(check(&row), LiteralMatch::Unicode));
+            for offset in [0, 30, 63, 64, 65, 255, 511] {
+                let mut wrong = row.clone();
+                let i = pad + "Kſ".len() + offset;
+                wrong.replace_range(i..=i, "?");
+                assert!(matches!(check(&wrong), LiteralMatch::Mismatch));
+            }
+        }
+    }
+
+    #[test]
+    fn early_field_check_stops_at_possible_suffix_starts_and_the_sample_limit() {
+        let prefix = "a".repeat(MAX_LITERAL_CHECK + 1);
+        let tail = "b".repeat(128);
+        for kind in ["d", "Word"] {
+            let source = ComposedPattern {
+                format: format!("{prefix}{{v:{kind}}}s{tail}"),
+                custom_patterns: HashMap::from([("Word".into(), r"\w+".into())]),
+                ..Default::default()
+            };
+            let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+            let field = parser.fields.literal_field.as_ref().unwrap();
+            let rejects = |value: &str| {
+                field.rejects_field_start(
+                    parser.pattern.as_bytes(),
+                    &format!("{prefix}{value}ſ{tail}"),
+                    &parser.fields,
+                )
+            };
+            assert!(rejects("1!"));
+            assert!(rejects(&format!("{}!", "1".repeat(MAX_LITERAL_CHECK - 1))));
+            assert!(!rejects(&format!("{}!", "1".repeat(MAX_LITERAL_CHECK))));
+            assert!(!rejects("1S!"));
+            assert!(!rejects("1ſ!"));
+        }
+    }
+
+    #[test]
+    fn field_sample_follows_the_actual_end_of_a_folded_prefix() {
+        let tail = "b".repeat(128);
+        for kind in ["d", "Word"] {
+            let source = ComposedPattern {
+                format: format!("key=s{{v:{kind}}}s{tail}"),
+                custom_patterns: HashMap::from([("Word".into(), r"\w+".into())]),
+                ..Default::default()
+            };
+            let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+            let field = parser.fields.literal_field.as_ref().unwrap();
+            let rejects = |row: &str| {
+                field.rejects_field_start(parser.pattern.as_bytes(), row, &parser.fields)
+            };
+            for prefix in ["Key=s", "key=ſ", "Key=ſ"] {
+                assert!(rejects(&format!("{prefix}!S{tail}")));
+                assert!(rejects(&format!("{prefix}1!S{tail}")));
+                assert!(rejects(&format!("{prefix}1!ſ{tail}")));
+                assert!(!rejects(&format!("{prefix}1S{tail}")));
+                assert!(!rejects(&format!("{prefix}1ſ{tail}")));
+            }
+            assert!(rejects("KK"));
+            assert!(rejects(&format!("Key=s{tail}")));
+        }
+    }
+
+    #[test]
+    fn early_prefix_fold_still_checks_both_literals() {
+        let suffix = "b".repeat(128);
+        for len in [4, MAX_LITERAL_CHECK, MAX_LITERAL_CHECK + 1, 512] {
+            let pad = "a".repeat(len - 4);
+            let format = format!("key={pad}{{v}}{suffix}");
+            let check =
+                |row: &str| check_literals(format.as_bytes(), row, len, suffix.len(), false);
+            let typo = format!("K!y={pad}1{suffix}");
+            assert!(matches!(check(&typo), LiteralMatch::Mismatch));
+            let valid = format!("Key={pad}1{suffix}");
+            assert!(matches!(check(&valid), LiteralMatch::Unicode));
+            for distance in [MAX_LITERAL_CHECK, MAX_LITERAL_CHECK + 1, suffix.len()] {
+                let mut wrong = valid.clone();
+                let index = wrong.len() - distance;
+                wrong.replace_range(index..=index, "!");
+                assert!(matches!(check(&wrong), LiteralMatch::Mismatch));
+            }
+        }
+    }
+
+    #[test]
+    fn field_regexes_are_lazy_per_case_mode() {
+        let prefix = "k".repeat(64);
+        let source = ComposedPattern {
+            format: format!("{prefix}{{v:d}}!"),
+            ..Default::default()
+        };
+        let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+        let field = parser.fields.literal_field.as_ref().unwrap();
+        let row = format!("{prefix}1!");
+        assert!(parser
+            .capture_layout(&format!("{prefix}1?"), false)
+            .unwrap()
+            .is_none());
+        assert!(field.insensitive.get().is_none());
+        assert!(field.sensitive.get().is_none());
+
+        assert!(matches!(
+            parser.capture_layout(&row, false).unwrap(),
+            Some(LayoutMatch::Direct(_))
+        ));
+        assert!(matches!(field.insensitive.get(), Some(Some(_))));
+        assert!(field.sensitive.get().is_none());
+        assert!(matches!(
+            parser.capture_layout(&row, true).unwrap(),
+            Some(LayoutMatch::Direct(_))
+        ));
+        assert!(matches!(field.sensitive.get(), Some(Some(_))));
     }
 }

@@ -293,7 +293,7 @@ impl OptionalFields {
         for (i, name) in fields.field_names.iter().enumerate() {
             if !self.contains(name) {
                 let empty = match matched {
-                    LayoutMatch::WholeInput => input_len == 0,
+                    LayoutMatch::Direct(range) => range.is_empty(),
                     LayoutMatch::Regex(captures) => {
                         fields.capture(captures, i).is_some_and(|cap| {
                             if parser.capture_remainder && i + 1 == fields.field_count {

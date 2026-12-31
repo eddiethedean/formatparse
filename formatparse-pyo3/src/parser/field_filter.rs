@@ -83,9 +83,21 @@ impl FieldFilter {
     }
 
     #[inline]
+    pub(super) fn allows_byte(&self, byte: u8) -> bool {
+        self.allowed[byte as usize]
+    }
+
+    // A suffix fold can shorten the apparent field. Only a required
+    // class is guaranteed to own the first byte at a known field start.
+    #[inline]
+    pub(super) fn rejects_start(&self, candidate: &[u8]) -> bool {
+        candidate.len() < self.minimum || (self.minimum != 0 && !self.allows_byte(candidate[0]))
+    }
+
+    #[inline]
     fn allows<'a>(&'a self, c: char, last: &mut Option<&'a ClassUnicodeRange>) -> bool {
         if c.is_ascii() {
-            return self.allowed[c as usize];
+            return self.allows_byte(c as u8);
         }
         let point = c as usize;
         if let Some(word) = self.bitmap.get(point / 64) {
@@ -134,8 +146,11 @@ impl FieldFilter {
         // boundaries and make the field appear wider. Leave these rows
         // to the regex before applying any upper bound.
         let end = bytes.len() - self.suffix;
-        if !bytes[..self.prefix].is_ascii() || !bytes[end..].is_ascii() {
+        if !bytes[..self.prefix].is_ascii() {
             return false;
+        }
+        if !bytes[end..].is_ascii() {
+            return self.rejects_start(&bytes[self.prefix..end]);
         }
         if width > self.maximum_bytes {
             return true;
@@ -225,6 +240,16 @@ mod tests {
         let empty = FieldFilter::compile("code=([0-9]*)").unwrap();
         assert!(!empty.rejects("code="));
         assert!(empty.rejects("code=1x"));
+    }
+
+    #[test]
+    fn folded_suffix_leaves_a_required_field_start_in_place() {
+        let required = FieldFilter::compile(r"k(\w+)s").unwrap();
+        assert!(required.rejects("k!ſ"));
+        assert!(!required.rejects("kαſ"));
+        assert!(!required.rejects("Kαſ"));
+        let optional = FieldFilter::compile("k([0-9]*)s").unwrap();
+        assert!(!optional.rejects("kſ"));
     }
 
     #[test]
