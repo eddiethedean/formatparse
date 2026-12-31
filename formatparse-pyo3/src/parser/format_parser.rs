@@ -177,26 +177,60 @@ enum LiteralMatch {
     Unicode,
 }
 
-// Skip matching runs from the outside edge. Only the first differing
-// block can contain an ASCII typo before a multibyte fold changes alignment.
-fn mismatch_before_fold(actual: &[u8], expected: &[u8], from_end: bool) -> bool {
-    const BLOCK: usize = 64;
-    let mut blocks = actual.chunks(BLOCK).zip(expected.chunks(BLOCK));
-    let block_differs = |(a, b): &(&[u8], &[u8])| a != b && !a.eq_ignore_ascii_case(b);
-    let block = if from_end {
-        blocks.rfind(block_differs)
-    } else {
-        blocks.find(block_differs)
+const LITERAL_BLOCK: usize = 64;
+
+// A fold consumes one character, so the next ASCII run can be compared in
+// blocks again. Leave dense Unicode and the folds themselves to the regex.
+fn folded_prefix_mismatch(mut input: &str, mut expected: &[u8]) -> bool {
+    let mut folds = 0;
+    while !expected.is_empty() {
+        let n = expected.len().min(LITERAL_BLOCK);
+        let Some(actual) = input.as_bytes().get(..n) else {
+            return true;
+        };
+        let block = &expected[..n];
+        if actual == block || actual.eq_ignore_ascii_case(block) {
+            input = &input[n..];
+            expected = &expected[n..];
+            continue;
+        }
+        if actual.is_ascii() {
+            return true;
+        }
+        let i = actual
+            .iter()
+            .zip(block)
+            .position(|(a, b)| !a.eq_ignore_ascii_case(b))
+            .expect("block differs ignoring ASCII case");
+        if actual[i].is_ascii() {
+            return true;
+        }
+        folds += 1;
+        if folds == MAX_LITERAL_CHECK {
+            return false;
+        }
+        // The preceding bytes matched ASCII, so i is a character boundary
+        // even when the block ends partway through this character.
+        let mut rest = input[i..].chars();
+        rest.next();
+        input = rest.as_str();
+        expected = &expected[i + 1..];
+    }
+    false
+}
+
+// A suffix typo is conclusive only on the outside of the first fold.
+fn folded_suffix_mismatch(actual: &[u8], expected: &[u8]) -> bool {
+    let mut blocks = actual
+        .rchunks(LITERAL_BLOCK)
+        .zip(expected.rchunks(LITERAL_BLOCK));
+    let Some((a, b)) = blocks.find(|(a, b)| a != b && !a.eq_ignore_ascii_case(b)) else {
+        return false;
     };
-    let Some((a, b)) = block else { return false };
-    let mut pairs = a.iter().zip(b);
-    let differs = |(a, b): &(&u8, &u8)| !a.eq_ignore_ascii_case(b);
-    let first = if from_end {
-        pairs.rfind(differs)
-    } else {
-        pairs.find(differs)
-    };
-    first.is_some_and(|(byte, _)| byte.is_ascii())
+    a.iter()
+        .zip(b)
+        .rfind(|(a, b)| !a.eq_ignore_ascii_case(b))
+        .is_some_and(|(byte, _)| byte.is_ascii())
 }
 
 /// Compare each end independently. Only a multibyte character in a literal
@@ -225,16 +259,12 @@ fn check_literals(
         if sensitive || actual.is_ascii() {
             return LiteralMatch::Mismatch;
         }
-        // A fold shifts byte offsets but still consumes one character.
-        // Check for ASCII typos after an early fold even in long prefixes.
-        // The suffix can still reject the row independently from the end.
-        if !from_end && !actual[..prefix.min(MAX_LITERAL_CHECK)].is_ascii() {
-            for (c, &byte) in string.chars().zip(expected).take(MAX_LITERAL_CHECK) {
-                if c.is_ascii() && !(c as u8).eq_ignore_ascii_case(&byte) {
-                    return LiteralMatch::Mismatch;
-                }
-            }
-        } else if mismatch_before_fold(actual, expected, from_end) {
+        let mismatch = if from_end {
+            folded_suffix_mismatch(actual, expected)
+        } else {
+            folded_prefix_mismatch(string, expected)
+        };
+        if mismatch {
             return LiteralMatch::Mismatch;
         }
         unicode = true;
@@ -942,6 +972,25 @@ mod tests {
                 check(&format!("{edge}K1ſ{edge}")),
                 LiteralMatch::Unicode
             ));
+        }
+    }
+
+    #[test]
+    fn prefix_checks_resume_after_multibyte_folds() {
+        for pad in [0, LITERAL_BLOCK - 1, LITERAL_BLOCK, LITERAL_BLOCK + 1] {
+            let lead = "a".repeat(pad);
+            let tail = "b".repeat(512);
+            let prefix = format!("{lead}ks{tail}");
+            let format = format!("{prefix}{{v}}!");
+            let check = |row: &str| check_literals(format.as_bytes(), row, prefix.len(), 1, false);
+            let row = format!("{lead}Kſ{}1!", tail.to_uppercase());
+            assert!(matches!(check(&row), LiteralMatch::Unicode));
+            for offset in [0, 30, 63, 64, 65, 255, 511] {
+                let mut wrong = row.clone();
+                let i = pad + "Kſ".len() + offset;
+                wrong.replace_range(i..=i, "?");
+                assert!(matches!(check(&wrong), LiteralMatch::Mismatch));
+            }
         }
     }
 

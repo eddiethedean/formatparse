@@ -553,8 +553,9 @@ def test_compiled_long_literal_folded_prefix_miss(benchmark, length, field, star
 
 
 @pytest.mark.benchmark
-def test_compiled_long_literal_folded_prefix_short_suffix(benchmark):
-    """A short suffix should not require locating the end of a folded prefix."""
+@pytest.mark.parametrize("position", [33, 65, 257])
+def test_compiled_long_literal_folded_prefix_short_suffix(benchmark, position):
+    """Reject typos beyond the precheck in a prefix shifted by a fold."""
 
     @with_pattern(r"\w+")
     def word(text):
@@ -562,8 +563,7 @@ def test_compiled_long_literal_folded_prefix_short_suffix(benchmark):
 
     prefix = "k" + "a" * 8191
     parser = compile(prefix + "{v:Word}!", {"Word": word})
-    # The typo at character 33 is just outside the literal precheck.
-    row = "K" + prefix[1:32] + "!" + prefix[33:] + "1!"
+    row = "K" + prefix[1 : position - 1] + "!" + prefix[position:] + "1!"
     assert benchmark(parser.parse, row) is None
 
 
