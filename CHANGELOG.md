@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Treat lists like tuples in positional `BidirectionalPattern.format()` and `validate()`, including parsed `fixed` values (#136).
+
 ### Changed
 
 - Compiled parsers match long ASCII literals around a single integer or repeated character class faster, including when the suffix or field fails to match (#291).

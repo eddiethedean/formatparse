@@ -300,3 +300,25 @@ def test_complex_pattern():
         output = result.format()
         assert isinstance(output, str)
         assert len(output) > 0
+
+
+def test_format_fixed_list_round_trip():
+    formatter = BidirectionalPattern("{}")
+    result = formatter.parse("Alice")
+    assert result is not None
+    assert formatter.format(result.fixed) == "Alice"
+    assert formatter.format([["Alice"]]) == "['Alice']"
+
+
+def test_format_positional_list_like_tuple():
+    formatter = BidirectionalPattern("{}: {:05d}")
+    values = ["Alice", 42]
+    assert formatter.format(values) == formatter.format(tuple(values)) == "Alice: 00042"
+
+
+def test_validate_positional_list_like_tuple():
+    formatter = BidirectionalPattern("{}: {:05d}")
+    assert formatter.validate(["Alice", 42]) == (True, [])
+    invalid = ["Alice", "not a number"]
+    assert formatter.validate(invalid) == formatter.validate(tuple(invalid))
+    assert not formatter.validate(invalid)[0]

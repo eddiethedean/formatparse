@@ -102,6 +102,17 @@ You can also use the pattern's `format()` method directly:
    >>> "00042" in formatted
    True
 
+For positional fields, pass a tuple or a list to both methods. To format
+a list as a single value, wrap it in a one-element tuple.
+
+.. doctest::
+
+   >>> pair = BidirectionalPattern("{}: {:05d}")
+   >>> pair.format(["Alice", 42])
+   'Alice: 00042'
+   >>> pair.validate(["Alice", 42])
+   (True, [])
+
 Real-World Use Cases
 --------------------
 
