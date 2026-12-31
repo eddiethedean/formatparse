@@ -70,16 +70,15 @@ Use `@with_pattern` and an `extra_types` dict — see the [Custom types guide](h
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/eddiethedean/formatparse/blob/main/CONTRIBUTING.md) and the [Contributing docs page](https://formatparse.readthedocs.io/en/latest/contributing.html).
+Start with the [contributor guide](https://github.com/eddiethedean/formatparse/blob/main/CONTRIBUTING.md) to build the native extension, run your first test and submit a pull request. The [test guide](https://github.com/eddiethedean/formatparse/blob/main/tests/README.md) maps parser behavior to regression tests.
 
 ## Testing
 
-- **Python**: 740+ tests (`pytest tests/`), coverage enforced at 86%+ in CI
-- **Rust**: `formatparse-core` and `formatparse-pyo3` tests (`cargo test -p formatparse-core --all-targets`)
+From the repository root with the development environment active, run a quick Python check and the Rust core tests.
 
 ```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/
+python -m pytest -q tests/test_basic.py
+cargo test --locked -p formatparse-core
 ```
 
 ## License

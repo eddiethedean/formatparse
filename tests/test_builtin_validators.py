@@ -18,19 +18,18 @@ def test_is_valid_email_accepts_common_forms():
     is_valid_email("a@b.co")
 
 
-def test_is_valid_email_rejects():
-    with pytest.raises(ValidationError, match="non-empty string"):
-        is_valid_email("")
-    with pytest.raises(ValidationError, match="non-empty string"):
-        is_valid_email("   ")
-    with pytest.raises(ValidationError, match="invalid email"):
-        is_valid_email("not-an-email")
-    with pytest.raises(ValidationError, match="invalid email"):
-        is_valid_email("@host.com")
-    with pytest.raises(ValidationError, match="invalid email"):
-        is_valid_email("user@")
-    with pytest.raises(ValidationError, match="non-empty string"):
-        is_valid_email(None)  # type: ignore[arg-type]
+@pytest.mark.parametrize("value", ["", "   ", None])
+def test_is_valid_email_rejects_blank_or_non_string_values(value):
+    with pytest.raises(ValidationError) as excinfo:
+        is_valid_email(value)
+    assert str(excinfo.value) == "expected a non-empty string for email"
+
+
+@pytest.mark.parametrize("value", ["not-an-email", "@host.com", "user@"])
+def test_is_valid_email_rejects_malformed_addresses(value):
+    with pytest.raises(ValidationError) as excinfo:
+        is_valid_email(value)
+    assert str(excinfo.value) == "invalid email address"
 
 
 def test_is_valid_url_accepts_http_https():

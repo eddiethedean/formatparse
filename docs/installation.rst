@@ -13,19 +13,18 @@ The easiest way to install formatparse is using pip:
 From Source
 -----------
 
-To install from source, you'll need Rust and maturin:
+To install a checkout into an active Python virtual environment, install
+`rustup <https://rustup.rs/>`_ and run the following commands. Pip installs
+Maturin in an isolated build environment.
 
 .. code-block:: bash
 
-   # Clone the repository
    git clone https://github.com/eddiethedean/formatparse.git
    cd formatparse
+   python -m pip install .
 
-   # Install maturin (build tool)
-   pip install "maturin>=1.13.3,<2.0"
-
-   # Build and install in development mode
-   maturin develop --manifest-path formatparse-pyo3/Cargo.toml --release
+For an editable development environment, see :doc:`contributing` for
+setup, rebuilding the native extension and running tests.
 
 Requirements
 ------------

@@ -88,6 +88,8 @@ exclude_lines = [
 
 [tool.mutmut]
 paths_to_mutate = ["formatparse/"]
+# tests/test_compare_benchmarks.py runs the comparator from the isolated checkout.
+also_copy = ["scripts/"]
 test_command = "env PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests -x"
 
 [tool.mypy]
