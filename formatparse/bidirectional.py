@@ -105,6 +105,53 @@ class _FixedDecimal:
         return format(self.value, spec)
 
 
+_FIELD_TOKEN_RE = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
+
+
+def _resolve_optional_layout(pattern: str, named: Dict[str, Any]) -> str:
+    """Resolve optional ``{name?}`` placeholders to plain names or drop omitted segments."""
+    tokens = list(_FIELD_TOKEN_RE.finditer(pattern))
+    fields = [m for m in tokens if m.group(1) is not None]
+    if not fields:
+        return pattern
+
+    parsed: List[Tuple[re.Match[str], str, str, bool]] = []
+    has_optional = False
+    for m in fields:
+        inner = m.group(1)
+        # Split field name from optional !conversion / :format_spec.
+        sep_idx = len(inner)
+        for ch in ("!", ":"):
+            idx = inner.find(ch)
+            if idx != -1 and idx < sep_idx:
+                sep_idx = idx
+        field_name = inner[:sep_idx]
+        suffix = inner[sep_idx:]
+        is_optional = field_name.endswith("?")
+        if is_optional:
+            has_optional = True
+            field_name = field_name[:-1]
+        parsed.append((m, field_name, suffix, is_optional))
+
+    if not has_optional:
+        return pattern
+
+    out: List[str] = [pattern[: parsed[0][0].start()]]
+    first = True
+    prev_end = parsed[0][0].start()
+    for m, field_name, suffix, is_optional in parsed:
+        separator = pattern[prev_end : m.start()]
+        prev_end = m.end()
+        if is_optional and (field_name not in named or named[field_name] is None):
+            continue
+        if not first:
+            out.append(separator)
+        first = False
+        out.append(f"{{{field_name}{suffix}}}")
+    out.append(pattern[prev_end:])
+    return "".join(out)
+
+
 def _format_args_kwargs(
     pattern: str,
     field_constraints: List[FieldConstraint],
@@ -129,7 +176,8 @@ def _format_args_kwargs(
         elif pos_idx < len(fixed):
             args.append(operand(fixed[pos_idx], constraint))
             pos_idx += 1
-    return pattern.format(*args, **kwargs)
+    resolved = _resolve_optional_layout(pattern, named)
+    return resolved.format(*args, **kwargs)
 
 
 def _constraints_from_parser(parser: FormatParser) -> List[FieldConstraint]:
