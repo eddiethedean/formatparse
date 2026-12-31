@@ -87,6 +87,13 @@ impl FieldFilter {
         self.allowed[byte as usize]
     }
 
+    // A suffix fold can shorten the apparent field. Only a required
+    // class is guaranteed to own the first byte at a known field start.
+    #[inline]
+    pub(super) fn rejects_start(&self, candidate: &[u8]) -> bool {
+        candidate.len() < self.minimum || (self.minimum != 0 && !self.allows_byte(candidate[0]))
+    }
+
     #[inline]
     fn allows<'a>(&'a self, c: char, last: &mut Option<&'a ClassUnicodeRange>) -> bool {
         if c.is_ascii() {
@@ -143,9 +150,7 @@ impl FieldFilter {
             return false;
         }
         if !bytes[end..].is_ascii() {
-            // A required first character still starts at the known prefix
-            // boundary. An empty field could start directly on the fold.
-            return self.minimum != 0 && !self.allowed[bytes[self.prefix] as usize];
+            return self.rejects_start(&bytes[self.prefix..end]);
         }
         if width > self.maximum_bytes {
             return true;

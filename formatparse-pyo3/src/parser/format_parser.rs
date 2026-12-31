@@ -91,6 +91,12 @@ impl LiteralField {
     }
 
     fn rejects_field_start(&self, format: &[u8], string: &str, fields: &CompiledFields) -> bool {
+        let filter = fields.field_filter.as_deref();
+        // For a short suffix the ordinary class filter and literal checks
+        // suffice. Avoid walking a folded prefix just to skip the sample.
+        if filter.is_some() && self.suffix <= MAX_LITERAL_CHECK {
+            return false;
+        }
         let Some((prefix, mut rest)) = string.as_bytes().split_at_checked(self.prefix) else {
             return true;
         };
@@ -107,8 +113,11 @@ impl LiteralField {
         let Some(width) = rest.len().checked_sub(self.suffix) else {
             return true;
         };
-        let filter = fields.field_filter.as_deref();
-        if filter.is_none() {
+        if let Some(filter) = filter {
+            if filter.rejects_start(&rest[..width]) {
+                return true;
+            }
+        } else {
             // Only integers use this layout without a character class.
             // Custom fills and zero-length precision bounds need the regex.
             let spec = &fields.field_specs[0];
@@ -978,6 +987,7 @@ mod tests {
                 field.rejects_field_start(parser.pattern.as_bytes(), row, &parser.fields)
             };
             for prefix in ["Key=s", "key=ſ", "Key=ſ"] {
+                assert!(rejects(&format!("{prefix}!S{tail}")));
                 assert!(rejects(&format!("{prefix}1!S{tail}")));
                 assert!(rejects(&format!("{prefix}1!ſ{tail}")));
                 assert!(!rejects(&format!("{prefix}1S{tail}")));

@@ -535,8 +535,10 @@ def test_compiled_long_literal_invalid_start_before_fold(
 @pytest.mark.benchmark
 @pytest.mark.parametrize("length", [2048, 8192])
 @pytest.mark.parametrize("field", ["d", "Word"])
-@pytest.mark.parametrize("miss", ["prefix", "field"])
-def test_compiled_long_literal_folded_prefix_miss(benchmark, length, field, miss):
+@pytest.mark.parametrize(
+    "start", ["K!y=1", "Key=!", "Key=1!"], ids=["prefix", "first-byte", "second-byte"]
+)
+def test_compiled_long_literal_folded_prefix_miss(benchmark, length, field, start):
     """Reject a prefix or field typo after a fold before scanning the suffix."""
 
     @with_pattern(r"\w+")
@@ -547,8 +549,22 @@ def test_compiled_long_literal_folded_prefix_miss(benchmark, length, field, miss
     types = {"Word": word} if field == "Word" else None
     parser = compile("key={v:" + field + "}" + suffix, extra_types=types)
     assert parser.parse("Key=1" + suffix.upper()).spans == {"v": (4, 5)}
-    row = "K!y=1" if miss == "prefix" else "Key=1!"
-    assert benchmark(parser.parse, row + suffix.upper()) is None
+    assert benchmark(parser.parse, start + suffix.upper()) is None
+
+
+@pytest.mark.benchmark
+def test_compiled_long_literal_folded_prefix_short_suffix(benchmark):
+    """A short suffix should not require locating the end of a folded prefix."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "k" + "a" * 8191
+    parser = compile(prefix + "{v:Word}!", {"Word": word})
+    # The typo at character 33 is just outside the literal precheck.
+    row = "K" + prefix[1:32] + "!" + prefix[33:] + "1!"
+    assert benchmark(parser.parse, row) is None
 
 
 @pytest.mark.benchmark

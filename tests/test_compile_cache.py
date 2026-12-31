@@ -669,6 +669,21 @@ def test_short_field_before_shifted_suffix(field, value):
         assert parser.parse(row.replace("ey=", "!y=")) is None
 
 
+def test_empty_custom_field_between_folded_literals():
+    @with_pattern("[0-9]*")
+    def digits(text):
+        return text
+
+    tail = "b" * 128
+    parser = compile("key={v:Digits}s" + tail, {"Digits": digits})
+    # The first byte after the shifted prefix belongs to the suffix.
+    row = "Key=ſ" + tail
+    result = parser.parse(row)
+    assert result.named == {"v": ""}
+    assert result.spans == {"v": (4, 4)}
+    assert parser.parse(row, case_sensitive=True) is None
+
+
 def test_long_literal_field_uses_live_pattern_and_surrounding_context():
     @with_pattern("[a-z]*")
     def token(text):
