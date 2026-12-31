@@ -73,7 +73,8 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
     :raises RepeatedNameError: If a repeated field name has mismatched types
     :raises PatternParseMismatch: For some malformed patterns (missing ``}`` after a field);
         subclass of :exc:`ValueError`. :func:`parse` returns ``None`` for the same pattern.
-    :raises ValueError: For other invalid patterns or internal errors
+    :raises ValueError: If a required field is also a dictionary parent
+        (for example, ``{a} {a[b]}``), or for other invalid patterns or internal errors
 
     **Pickling:** A :class:`FormatParser` only round-trips the pattern string.
     If you compiled with ``extra_types``, unpickling yields a parser **without**

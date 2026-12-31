@@ -27,6 +27,16 @@ bracketed, so ``{a[b][c]:d}`` and ``{[a][b][c]:d}`` produce the same path.
    >>> parse("{a[b][c]:d}", "42").named
    {'a': {'b': {'c': 42}}}
 
+A required field cannot also be a dictionary parent. Both ``{a} {a[b]}``
+and ``{a[b]} {a}`` raise ``ValueError`` at compile time. The same rule applies
+at any depth, including ``{a[b]} {a[b][c]}``. Give each value its own key
+to keep both captures.
+
+.. doctest::
+
+   >>> parse("{a[b]} {a[c]}", "first second").named["a"] == {"b": "first", "c": "second"}
+   True
+
 Each key must be nonempty and unquoted. Malformed paths such as ``{a[]}``,
 ``{a[b}`` and ``{a[b]c}`` raise ``ValueError`` when the pattern is compiled.
 Quoted keys remain unsupported and raise ``NotImplementedError``.

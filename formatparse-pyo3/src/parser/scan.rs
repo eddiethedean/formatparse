@@ -83,6 +83,14 @@ impl ScanCursor {
         fields: &super::format_parser::CompiledFields,
         converters: Option<&HashMap<String, Py<PyAny>>>,
     ) -> Self {
+        // Scans require every field, including optional parents that would
+        // conflict with a dictionary. Start past the end of any input.
+        if fields.has_optional_parent {
+            return Self {
+                position: usize::MAX,
+                ..Self::default()
+            };
+        }
         let leading_pair = fields.repeated_fields.iter().find_map(|&(first, next)| {
             let spec = &fields.field_specs[first];
             if first != 0

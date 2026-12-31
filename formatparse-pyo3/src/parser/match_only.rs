@@ -60,7 +60,7 @@ impl FormatParser {
         let evaluate =
             |candidate: &FormatParser, matched: LayoutMatch<'t>| -> PyResult<Option<T>> {
                 let valid = match &matched {
-                    LayoutMatch::Direct(_) => candidate.fields.paths_compatible(optional),
+                    LayoutMatch::Direct(_) => true,
                     LayoutMatch::Regex(caps) => candidate.accepts_structure(
                         caps,
                         string,
@@ -91,6 +91,9 @@ impl FormatParser {
     ) -> PyResult<usize> {
         let regex = self.get_search_regex(case_sensitive);
         // Search uses the original layout, even for optional fields.
+        if self.fields.has_optional_parent {
+            return Ok(0);
+        }
         if !self.needs_field_checks() {
             return ScanCursor::count_without_captures(regex, string);
         }
@@ -134,12 +137,6 @@ impl FormatParser {
                         if !child.matches_full(text, case_sensitive, converters)? {
                             return Ok(false);
                         }
-                    }
-                    continue;
-                }
-                FieldCheck::Conflict(i) => {
-                    if !optional.is_some_and(|o| o.contains(&fields.field_names[i])) {
-                        return Ok(false);
                     }
                     continue;
                 }
@@ -215,15 +212,6 @@ impl CompiledFields {
             matches!((builtin(i), builtin(j)), (Some(a), Some(b)) if !builtin_equal(&a, &b, true))
         })
     }
-
-    // Empty default layouts have no regex captures, but required paths
-    // still create dictionaries. Empty optional roots are omitted.
-    fn paths_compatible(&self, optional: Option<&OptionalFields>) -> bool {
-        self.checks.iter().all(|&check| match check {
-            FieldCheck::Conflict(i) => optional.is_some_and(|o| o.contains(&self.field_names[i])),
-            _ => true,
-        })
-    }
 }
 
 struct SelectedChild<'t> {
@@ -272,21 +260,7 @@ impl SelectedChild<'_> {
                     indices.insert(key, i);
                 }
             }
-            // Sorted paths put a parent immediately before its descendants.
-            // A later bracket insertion replaces the parent scalar with a
-            // dictionary, so only its leaves belong to the resulting value.
-            let mut leaves = Vec::with_capacity(indices.len());
-            for (key, i) in indices {
-                if let (Some((FieldKey::Named(parent), _)), FieldKey::Named(path)) =
-                    (leaves.last(), &key)
-                {
-                    if path.starts_with(parent) {
-                        leaves.pop();
-                    }
-                }
-                leaves.push((key, i));
-            }
-            leaves
+            indices.into_iter().collect()
         })
     }
 }

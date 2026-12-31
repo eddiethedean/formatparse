@@ -62,9 +62,9 @@ and whether weeks start on Sunday or Monday. Matching recognizes Unicode
 decimal digits, treats ``PM`` and ``pm`` alike, and recognizes equivalent UTC
 offsets such as ``Z``, ``+0000``, and ``+00:00``.
 
-As in ``parse``, field order matters when paths overlap. A field such as
-``a[b]`` can replace a scalar ``a`` with a dictionary. A later scalar
-cannot replace that dictionary.
+Patterns with both ``{a}`` and ``{a[b]}`` raise ``ValueError`` at compile time
+in either order. A whole-string match can omit an optional parent such as
+``{a?}``. Scans use the complete layout, so ``{a?}/{a[b]}`` yields no matches.
 
 Repeated nested fields compare their child values, whether the field is
 written as ``{r:{n:d}}`` or ``{[r]:{n:d}}``. Both spellings can appear in the

@@ -216,26 +216,24 @@ def test_composed_capture_cannot_shadow_normalized_bracket_name():
 @pytest.mark.parametrize("api", [fp.parse, fp.search, fp.findall, fp.findall_iter])
 @pytest.mark.parametrize("deferred", [False, True])
 def test_bracket_sibling_preserves_earlier_child_capture(api, deferred):
-    pattern = "{person:{age:d}}|{person[name]};"
+    pattern = "{person[details]:{age:d}}|{person[name]};"
     result = api(pattern, "32|Ada;", evaluate_result=not deferred)
     if api in (fp.findall, fp.findall_iter):
         result = next(iter(result))
     if deferred:
         result = result.evaluate_result()
     assert result.path_spans == {
-        ("person",): (0, 2),
-        ("person", "age"): (0, 2),
+        ("person", "details"): (0, 2),
+        ("person", "details", "age"): (0, 2),
         ("person", "name"): (3, 6),
     }
 
 
 def test_bracket_sibling_preserves_composed_child_below_dictionary():
     child = fp.composed_type(fp.compile("{age:d}"))
-    result = fp.parse(
-        "{row[person]:Child}|{row[person][name]}", "32|Ada", {"Child": child}
-    )
+    result = fp.parse("{row[person]:Child}|{row[name]}", "32|Ada", {"Child": child})
     assert result.path_spans["row", "person", "age"] == (0, 2)
-    assert result.path_spans["row", "person", "name"] == (3, 6)
+    assert result.path_spans["row", "name"] == (3, 6)
 
 
 @pytest.mark.parametrize(
@@ -269,10 +267,9 @@ def test_equivalent_bracket_paths_keep_last_capture(pattern, deferred):
         assert set(result.field_spans) == {"a[b]", "[a][b]"}
 
 
-def test_mixed_paths_keep_last_capture_for_shared_leaf():
-    result = fp.parse("{person:{age:d}|{id:d}}|{person[age]:d}", "32|123|45")
-    assert result.path_spans["person", "age"] == (7, 9)
-    assert result.path_spans["person", "id"] == (3, 6)
+def test_bracket_path_cannot_replace_a_nested_result():
+    with pytest.raises(ValueError, match="conflicts"):
+        fp.compile("{person:{age:d}|{id:d}}|{person[age]:d}")
 
 
 def test_composed_override_supplies_its_own_child_paths():
