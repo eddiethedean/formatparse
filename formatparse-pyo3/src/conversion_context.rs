@@ -91,16 +91,17 @@ impl CapturedMatchContext<'_> {
 }
 
 /// Raw scan results store character spans and no longer own the input.
-pub(crate) fn annotate_decimal(
+pub(crate) fn annotate_raw(
     py: Python<'_>,
     err: &PyErr,
     key: String,
+    specifier: char,
     span: Option<(usize, usize)>,
 ) {
     if is_recoverable(py, err) {
         let failure = CaptureFailure {
             keys: vec![key],
-            specifier: "F".to_owned(),
+            specifier: specifier.to_string(),
             span,
         };
         let _ = failure.attach(py, err);

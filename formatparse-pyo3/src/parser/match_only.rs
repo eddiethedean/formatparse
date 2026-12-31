@@ -590,11 +590,11 @@ fn scalar_equal(
 }
 
 fn builtin_equal(x: &ConvertedScalar, y: &ConvertedScalar, allow_nan: bool) -> bool {
-    use ConvertedScalar::{Decimal, Float, Integer};
+    use ConvertedScalar::{BigInteger, Decimal, Float, Integer};
     match (x, y) {
         // Nested result equality uses ordinary Python numeric equality,
         // without the signed NaN exception for direct repetitions.
-        (Decimal(x), Decimal(y)) => {
+        (BigInteger(x, _) | Decimal(x), BigInteger(y, _) | Decimal(y)) => {
             (allow_nan
                 || !x
                     .trim()
@@ -605,7 +605,7 @@ fn builtin_equal(x: &ConvertedScalar, y: &ConvertedScalar, allow_nan: bool) -> b
         (Decimal(d), Integer(i)) | (Integer(i), Decimal(d)) => {
             super::scan::decimal_equal(d, &i.to_string())
         }
-        (Decimal(d), Float(f)) | (Float(f), Decimal(d)) => {
+        (Decimal(d) | BigInteger(d, _), Float(f)) | (Float(f), Decimal(d) | BigInteger(d, _)) => {
             // The smallest binary64 quantum is 2^-1074. Fixed-point
             // formatting at that precision preserves every binary digit.
             !f.is_nan() && super::scan::decimal_equal(d, &format!("{f:.1074}"))

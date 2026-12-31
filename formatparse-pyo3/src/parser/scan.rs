@@ -5,7 +5,7 @@ use super::raw_match::convert_value_raw;
 use crate::match_rs::{Evaluation, Match};
 use crate::result::ParseResult;
 use crate::types::builtin_convert::{
-    decimal_fill, decimal_text, parse_integer_text, trim_decimal_start,
+    decimal_fill, decimal_text, is_plain_integer, parse_integer_text, trim_decimal_start,
 };
 use crate::types::conversion::converter_key;
 use crate::unicode_offsets::ByteCharIndexCursor;
@@ -718,7 +718,8 @@ fn decimal_suffix_start(left: &str, right: &str, exact: bool) -> Option<usize> {
         // A digit suffix cannot introduce a NaN or increase a magnitude.
         return Some(digits.len());
     }
-    let width = decimal_width(target, exact)?
+    // A plain g/G integer can have more significant digits than f64 can hold.
+    let width = decimal_width(target, exact || is_plain_integer(target))?
         .saturating_sub(exponent)
         .max(0);
     if digits.len() as i64 + 1 < width {
