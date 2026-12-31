@@ -336,7 +336,7 @@ def test_flexible_dates_j():
 def test_ordinal_day_must_belong_to_year(year):
     import calendar
 
-    for ordinal in (0, 365, 366, 367):
+    for ordinal in (0, 365, 366, 367, 999):
         text = f"{year}/{ordinal:03d}"
         if not 1 <= ordinal <= 365 + calendar.isleap(year):
             with pytest.raises(ValueError):
@@ -362,6 +362,33 @@ def test_ordinal_day_with_time_and_two_digit_year():
     with pytest.raises(ValueError):
         parse("{dt:%y-%j %H:%M}", "23-366 09:00")
     assert parse("{dt:%y-%j %H:%M}", "24-001 09:00")["dt"] == datetime(2024, 1, 1, 9)
+
+
+def test_ordinal_day_compact_timestamp():
+    try:
+        datetime.strptime("12", "%k")
+    except ValueError:
+        pytest.skip("strptime does not support %k")
+
+    pattern = "{dt:%Y/%k%j%M%S}"
+    with pytest.raises(ValueError):
+        parse(pattern, "2023/1236612")
+    assert parse(pattern, "2024/1236612")["dt"] == datetime(2024, 12, 31, 12, 1, 2)
+    assert parse(pattern, "2023/1200112")["dt"] == datetime(2023, 1, 1, 12, 1, 2)
+
+
+def test_ordinal_day_deferred_evaluation():
+    match = parse("{dt:%Y/%j}", "2023/366", evaluate_result=False)
+    assert match is not None
+    with pytest.raises(ValueError):
+        match.evaluate_result()
+
+
+def test_repeated_ordinal_day_uses_last_value():
+    pattern = "{dt:%Y/%j/%j}"
+    with pytest.raises(ValueError):
+        parse(pattern, "2023/001/366")
+    assert parse(pattern, "2023/366/001")["dt"] == date(2023, 1, 1)
 
 
 def test_flexible_dates_year_current_year_inferred():

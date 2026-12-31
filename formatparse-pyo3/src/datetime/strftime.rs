@@ -229,11 +229,14 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     };
 
     let strptime = datetime_class.getattr("strptime")?;
-    let dt = match strptime.call1((value, format_str)) {
+    let unique;
+    let mut args = (value, format_str);
+    let dt = match strptime.call1(args) {
         Ok(dt) => dt,
         Err(err) if err.to_string().contains("redefinition of group name") => {
-            let (text, fmt) = unique_directives(&datetime_class, value, format_str)?;
-            strptime.call1((text, fmt))?
+            unique = unique_directives(&datetime_class, value, format_str)?;
+            args = (&unique.0, &unique.1);
+            strptime.call1(args)?
         }
         Err(err)
             if has_date
@@ -246,21 +249,18 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
         }
         Err(err) => return Err(err),
     };
-    // strptime accepts day 366 of a common year as January 1 of the next
-    // year. Only that date can be ambiguous with a valid ordinal of 1.
+    // Only January 1 can be a rolled-over day 366. time.strptime keeps the
+    // original ordinal in tm_yday and splits compact fields exactly as
+    // datetime.strptime did, including platform-specific directives like %k.
     if has_ordinal
         && dt.getattr("month")?.extract::<u8>()? == 1
         && dt.getattr("day")?.extract::<u8>()? == 1
     {
-        let (regex, directives) = directive_regex(format_str, DirectiveMode::Parse)?;
-        if let Some(index) = directives.iter().rposition(|&code| code == 'j') {
-            if let Some(captures) = regex.captures(value) {
-                if &captures[index + 1] == "366" {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "Day 366 is only valid in a leap year",
-                    ));
-                }
-            }
+        let parsed = py.import("time")?.call_method1("strptime", args)?;
+        if parsed.getattr("tm_yday")?.extract::<u16>()? == 366 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Day 366 is only valid in a leap year",
+            ));
         }
     }
     match (has_date, has_time) {
