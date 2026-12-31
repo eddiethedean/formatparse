@@ -24,13 +24,28 @@ fn bounded_integer_body(type_char: Option<char>, lo: usize, hi: usize) -> String
     }
 }
 
-fn numeric_sign(sign: Option<char>) -> &'static str {
-    match sign {
-        Some('+') => r"\+?",
-        Some('-') => "-?",
-        Some(' ') => "[- ]?",
-        _ => r"[+-]?",
+/// The `+` flag prints either sign. Keep accepting unsigned input as well.
+fn numeric_sign(spec: &FieldSpec) -> &'static str {
+    match (&spec.field_type, spec.sign) {
+        // Fixed-point fields accept a leading space with any sign flag.
+        (FieldType::Float, _) => "[-+ ]?",
+        (_, Some(' ')) => "[- ]?",
+        (_, Some('-')) => "-?",
+        (FieldType::Scientific | FieldType::GeneralNumber | FieldType::Percentage, None) => "-?",
+        _ => "[+-]?",
     }
+}
+
+/// Scientific and general formats always allow signed infinity. Only the
+/// explicit plus flag also permits a sign on NaN.
+fn scientific_or_general(spec: &FieldSpec, number: &str) -> String {
+    let sign = numeric_sign(spec);
+    let special = if spec.sign == Some('+') {
+        r"[-+]?(?:nan|NAN|inf|INF)"
+    } else {
+        r"nan|NAN|[-+]?(?:inf|INF)"
+    };
+    format!(r"{sign}{number}|{special}")
 }
 
 /// With `=` alignment, padding goes between the optional sign and the digits.
@@ -67,7 +82,7 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
         } else {
             bounded_integer_body(spec.original_type_char, lower, upper)
         };
-        with_lookaround(format!("{}{padding}{body}", numeric_sign(spec.sign)))
+        with_lookaround(format!("{}{padding}{body}", numeric_sign(spec)))
     });
     Some(OffsetSuffixField {
         // A sign specifier needs the full grammar after a complete offset.
@@ -83,7 +98,7 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
 pub(crate) fn pattern(spec: &FieldSpec) -> String {
     match &spec.field_type {
         FieldType::Integer => {
-            let sign = numeric_sign(spec.sign);
+            let sign = numeric_sign(spec);
             let padding = integer_padding(spec);
 
             let width_precision =
@@ -133,8 +148,7 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
         }
         FieldType::Float => {
             let decimal = spec.original_type_char == Some('F');
-            // A formatting sign flag never excludes a negative input.
-            let sign = "[-+ ]?";
+            let sign = numeric_sign(spec);
             let digits = match spec.precision {
                 // Zero precision also accepts integer output from str.format (#84).
                 Some(0) => r"\d+(?:\.0*)?".to_string(),
@@ -167,68 +181,17 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
         FieldType::NonWhitespace => r"\S+".to_string(),
         FieldType::NonDigits => r"[^0-9]+".to_string(),
         FieldType::NumberWithThousands => {
-            let sign = spec
-                .sign
-                .as_ref()
-                .map(|s| match s {
-                    '+' => r"\+?",
-                    '-' => "-?",
-                    ' ' => r"[- ]?",
-                    _ => r"[+-]?", // Default: allow optional + or -
-                })
-                .unwrap_or(r"[+-]?"); // Default: allow optional + or -
-                                      // Match numbers with thousands separators (comma or dot)
-                                      // Pattern: either number with valid thousands separators (1,234,567 or 1.234.567)
-                                      // or plain number without separators
-                                      // The regex matches the pattern, validation happens in conversion
-            format!(r"{}(?:\d{{1,3}}(?:[.,]\d{{3}})*|\d+)", sign)
+            let sign = numeric_sign(spec);
+            // Require a separator so scans don't stop after three plain digits.
+            format!(r"{sign}(?:\d{{1,3}}(?:[.,]\d{{3}})+|\d+)")
         }
-        FieldType::Scientific => {
-            // Scientific notation: matches floats with e/E exponent, or nan/inf
-            // Pattern matches original parse library exactly: \d*\.\d+[eE][-+]?\d+|nan|NAN|[-+]?inf|[-+]?INF
-            let sign = spec
-                .sign
-                .as_ref()
-                .map(|s| match s {
-                    '+' => r"\+?",
-                    '-' => "-?",
-                    ' ' => r"[- ]?",
-                    _ => "-?",
-                })
-                .unwrap_or("-?");
-            // Sign applies to numeric part; nan/inf have their own optional signs in the pattern
-            format!(r"{}\d*\.\d+[eE][-+]?\d+|nan|NAN|[-+]?inf|[-+]?INF", sign)
-        }
+        FieldType::Scientific => scientific_or_general(spec, r"\d*\.\d+[eE][-+]?\d+"),
         FieldType::GeneralNumber => {
-            let sign = spec
-                .sign
-                .as_ref()
-                .map(|s| match s {
-                    '+' => r"\+?",
-                    '-' => "-?",
-                    ' ' => r"[- ]?",
-                    _ => "-?",
-                })
-                .unwrap_or("-?");
-            // General number: can be int or float or scientific, or nan/inf
-            format!(
-                r"{}(?:\d+\.\d+|\.\d+|\d+\.|\d+)(?:[eE][+-]?\d+)?|nan|NAN|[-+]?inf|[-+]?INF",
-                sign
-            )
+            scientific_or_general(spec, r"(?:\d+\.\d+|\.\d+|\d+\.|\d+)(?:[eE][+-]?\d+)?")
         }
         FieldType::Percentage => {
-            let sign = spec
-                .sign
-                .as_ref()
-                .map(|s| match s {
-                    '+' => r"\+?",
-                    '-' => "-?",
-                    ' ' => r"[- ]?",
-                    _ => "-?",
-                })
-                .unwrap_or("-?");
-            // Percentage: number followed by %
-            format!(r"{}(?:\d+\.\d+|\.\d+|\d+)%", sign)
+            let sign = numeric_sign(spec);
+            format!(r"{sign}(?:\d+\.\d+|\.\d+|\d+)%")
         }
         _ => unreachable!("pattern() called with wrong field type"),
     }

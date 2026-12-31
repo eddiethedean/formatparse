@@ -281,6 +281,21 @@ You can specify alignment using ``<`` (left), ``>`` (right), or ``^`` (center):
    >>> result.named['name']
    'Alice'
 
+Numeric signs
+~~~~~~~~~~~~~
+
+The ``+`` flag accepts a plus sign, a minus sign, or no sign. Searches
+include the sign in the match.
+
+.. doctest::
+
+   >>> from formatparse import search
+   >>> result = search("{amount:+d}", "Total -10")
+   >>> result["amount"], result.span
+   (-10, (6, 9))
+   >>> parse("{amount:+d}", "10")["amount"]
+   10
+
 Width
 ~~~~~
 
