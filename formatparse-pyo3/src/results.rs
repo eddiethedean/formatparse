@@ -64,28 +64,7 @@ impl Results {
 
     /// Get an item by index (lazy conversion - only converts the requested item)
     fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python) -> PyResult<Py<PyAny>> {
-        // Try to extract as usize first (positive index)
-        if let Ok(index) = key.extract::<usize>() {
-            // Single item access - convert only this item
-            self.convert_item(index, py)
-        } else if let Ok(index) = key.extract::<isize>() {
-            let len = self.raw_data.len();
-            let actual_index = if index < 0 {
-                match (len as i128).checked_add(index as i128) {
-                    Some(sum) if sum >= 0 && (sum as usize) < len => sum as usize,
-                    _ => {
-                        return Err(PyIndexError::new_err("list index out of range"));
-                    }
-                }
-            } else {
-                let u = index as usize;
-                if u >= len {
-                    return Err(PyIndexError::new_err("list index out of range"));
-                }
-                u
-            };
-            self.convert_item(actual_index, py)
-        } else if let Ok(slice) = key.cast::<pyo3::types::PySlice>() {
+        if let Ok(slice) = key.cast::<pyo3::types::PySlice>() {
             let len = self.raw_data.len() as isize;
             let indices = slice.indices(len)?;
             let mut items: Vec<Py<PyAny>> = Vec::new();
@@ -97,12 +76,29 @@ impl Results {
                 i += indices.step;
             }
             let py_items: Vec<_> = items.iter().map(|obj| obj.bind(py)).collect();
-            Ok(PyList::new(py, py_items)?.into_py_any(py)?)
-        } else {
-            Err(PyTypeError::new_err(
-                "list indices must be integers or slices",
-            ))
+            return Ok(PyList::new(py, py_items)?.into_py_any(py)?);
         }
+        let Some(index) = crate::result::positional_index(key)? else {
+            return Err(PyTypeError::new_err(
+                "list indices must be integers or slices",
+            ));
+        };
+        let len = self.raw_data.len();
+        let actual_index = if index < 0 {
+            match (len as i128).checked_add(index as i128) {
+                Some(sum) if sum >= 0 && (sum as usize) < len => sum as usize,
+                _ => {
+                    return Err(PyIndexError::new_err("list index out of range"));
+                }
+            }
+        } else {
+            let u = index as usize;
+            if u >= len {
+                return Err(PyIndexError::new_err("list index out of range"));
+            }
+            u
+        };
+        self.convert_item(actual_index, py)
     }
 
     /// Iterator support (batch converts on first iteration)
