@@ -504,7 +504,10 @@ fn test_field_spec_integer_sign_plus() {
     spec.field_type = FieldType::Integer;
     spec.sign = Some('+');
     let pattern = spec.to_regex_pattern(&HashMap::new(), None, false);
-    assert!(pattern.contains(r"\+?"));
+    let regex = Regex::new(&format!("^{pattern}$")).unwrap();
+    for text in ["-10", "+10", "10"] {
+        assert!(regex.is_match(text).unwrap(), "{text}");
+    }
 }
 
 #[test]

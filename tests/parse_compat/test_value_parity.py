@@ -324,6 +324,29 @@ def test_explicit_sign_keeps_negative_input(api, text):
 
 
 @pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "pattern, magnitude",
+    [
+        ("{x:+d}", 10),
+        ("{x:+.2f}", 1.25),
+        ("{x:+n}", 123),
+        ("{x:+e}", 1.25),
+        ("{x:+g}", 1.25),
+        ("{x:+%}", 0.125),
+    ],
+)
+def test_plus_flag_preserves_sign_and_span(api, pattern, magnitude):
+    for value in (-magnitude, magnitude):
+        text = pattern.format(x=value)
+        result = match(api, pattern, text)
+        assert result["x"] == value
+        assert result.span == result.spans["x"] == (0, len(text))
+
+    unsigned = pattern.format(x=magnitude).removeprefix("+")
+    assert match(api, pattern, unsigned)["x"] == magnitude
+
+
+@pytest.mark.parametrize("api", APIS)
 @pytest.mark.parametrize("kind", ["f", "F"])
 def test_repeated_nan(api, kind):
     pattern = "{x:" + kind + "}|{x:" + kind + "}"
