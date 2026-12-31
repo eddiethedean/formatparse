@@ -650,6 +650,25 @@ def test_integer_starts_before_a_long_folded_suffix(spec, value, expected):
     assert result.spans == {"v": (3, 3 + len(value))}
 
 
+@pytest.mark.parametrize(
+    "field, value", [("d", "10"), ("Word", "1"), ("Word", "α"), ("Word", "")]
+)
+def test_short_field_before_shifted_suffix(field, value):
+    @with_pattern(r"\w*")
+    def word(text):
+        return text
+
+    # The two Kelvin signs move "S!" inside the apparent field bytes.
+    tail = "b" * 128
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("key={v:" + field + "}s!kk" + tail, extra_types=types)
+    for prefix in ("key=", "Key="):
+        row = prefix + value + "S!KK" + tail
+        assert parser.parse(row).spans == {"v": (4, 4 + len(value))}
+        assert parser.parse(row, case_sensitive=True) is None
+        assert parser.parse(row.replace("ey=", "!y=")) is None
+
+
 def test_long_literal_field_uses_live_pattern_and_surrounding_context():
     @with_pattern("[a-z]*")
     def token(text):

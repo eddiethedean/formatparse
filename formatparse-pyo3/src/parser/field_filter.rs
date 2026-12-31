@@ -83,9 +83,14 @@ impl FieldFilter {
     }
 
     #[inline]
+    pub(super) fn allows_byte(&self, byte: u8) -> bool {
+        self.allowed[byte as usize]
+    }
+
+    #[inline]
     fn allows<'a>(&'a self, c: char, last: &mut Option<&'a ClassUnicodeRange>) -> bool {
         if c.is_ascii() {
-            return self.allowed[c as usize];
+            return self.allows_byte(c as u8);
         }
         let point = c as usize;
         if let Some(word) = self.bitmap.get(point / 64) {

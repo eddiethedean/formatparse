@@ -57,6 +57,8 @@ pub(crate) struct CompiledFields {
     literal_field: Option<Box<LiteralField>>,
 }
 
+const MAX_LITERAL_CHECK: usize = 32;
+
 /// A single self-contained capture between fixed ASCII literals.
 struct LiteralField {
     prefix: usize,
@@ -85,6 +87,55 @@ impl LiteralField {
             anchored: format!("^{group}$"),
             sensitive: OnceLock::new(),
             insensitive: OnceLock::new(),
+        })
+    }
+
+    fn rejects_field_start(&self, format: &[u8], input: &[u8], fields: &CompiledFields) -> bool {
+        let Some(width) = input.len().checked_sub(self.prefix + self.suffix) else {
+            return true;
+        };
+        let filter = fields.field_filter.as_deref();
+        if filter.is_none() {
+            // Only integers use this layout without a character class.
+            // Custom fills and zero-length precision bounds need the regex.
+            let spec = &fields.field_specs[0];
+            if spec.fill.is_some() || spec.precision.is_some() {
+                return false;
+            }
+            let valid_start = match input.get(self.prefix) {
+                Some(b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t') => true,
+                Some(b'a'..=b'f' | b'A'..=b'F') => {
+                    matches!(spec.original_type_char, Some('x' | 'X'))
+                }
+                _ => false,
+            };
+            if !valid_start {
+                return input[..self.prefix].is_ascii();
+            }
+        }
+
+        // With a short prefix the regex can fail well before a reverse
+        // scan reaches the field. Sample only bytes that must belong to
+        // it: a fold can move the suffix left of its nominal byte offset.
+        if width <= 1
+            || self.prefix > MAX_LITERAL_CHECK
+            || self.suffix <= MAX_LITERAL_CHECK
+            || !input[..self.prefix].is_ascii()
+        {
+            return false;
+        }
+        let suffix_start = format[format.len() - self.suffix];
+        let mut sample = input[self.prefix..][..width.min(MAX_LITERAL_CHECK)]
+            .iter()
+            .copied()
+            .take_while(|b| b.is_ascii() && !b.eq_ignore_ascii_case(&suffix_start));
+        if let Some(filter) = filter {
+            return sample.any(|b| !filter.allows_byte(b));
+        }
+        // Allow all integer radices, signs and whitespace in any order.
+        sample.any(|b| {
+            !b.is_ascii_hexdigit()
+                && !matches!(b, b'x' | b'X' | b'o' | b'O' | b'+' | b'-' | b' ' | b'\t')
         })
     }
 
@@ -154,6 +205,11 @@ fn check_literals(
         }
         if sensitive || actual.is_ascii() || mismatch_before_fold(actual, expected, from_end) {
             return LiteralMatch::Mismatch;
+        }
+        // A short folded prefix needs the full regex anyway. The bounded
+        // precheck still compares the outermost suffix bytes on parse().
+        if !from_end && prefix <= MAX_LITERAL_CHECK && suffix > MAX_LITERAL_CHECK {
+            return LiteralMatch::Unicode;
         }
         unicode = true;
     }
@@ -427,7 +483,6 @@ impl FormatParser {
         let optional = super::optional::OptionalFields::compile(&source.format)?.map(Arc::new);
         // Bound the extra work on hits. Stop at escaped braces and leave
         // flexible whitespace, Unicode literals and optional layouts to the regex.
-        const MAX_LITERAL_CHECK: usize = 32;
         let (mut prefix_len, mut suffix_len) = (0, 0);
         if optional.is_none() && field_count != 0 {
             let fmt = &source.format;
@@ -662,6 +717,11 @@ impl FormatParser {
         }
         // This layout already reflects the current pattern and any per-call
         // overrides. The original parser's filter may no longer apply.
+        if let Some(field) = &self.fields.literal_field {
+            if field.rejects_field_start(self.pattern.as_bytes(), string.as_bytes(), &self.fields) {
+                return Ok(None);
+            }
+        }
         if self
             .fields
             .field_filter
@@ -671,25 +731,6 @@ impl FormatParser {
             return Ok(None);
         }
         if let Some(field) = &self.fields.literal_field {
-            // An ASCII prefix fixes the start even if a fold moves the end.
-            // An unpadded integer starts with a digit, sign, space or tab.
-            // Leave custom fills and zero-length precision bounds to the regex.
-            let spec = &self.fields.field_specs[0];
-            let bytes = string.as_bytes();
-            if matches!(spec.field_type, FieldType::Integer)
-                && spec.fill.is_none()
-                && spec.precision.is_none()
-                && bytes.get(field.prefix).is_some_and(|b| match b {
-                    b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t' => false,
-                    b'a'..=b'f' | b'A'..=b'F' => {
-                        !matches!(spec.original_type_char, Some('x' | 'X'))
-                    }
-                    _ => true,
-                })
-                && bytes[..field.prefix].is_ascii()
-            {
-                return Ok(None);
-            }
             let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
             match check_literals(
                 self.pattern.as_bytes(),
@@ -882,6 +923,46 @@ mod tests {
                 LiteralMatch::Unicode
             ));
         }
+    }
+
+    #[test]
+    fn early_field_check_stops_at_possible_suffix_starts_and_the_sample_limit() {
+        let tail = "b".repeat(128);
+        for kind in ["d", "Word"] {
+            let source = ComposedPattern {
+                format: format!("id={{v:{kind}}}s{tail}"),
+                custom_patterns: HashMap::from([("Word".into(), r"\w+".into())]),
+                ..Default::default()
+            };
+            let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+            let field = parser.fields.literal_field.as_ref().unwrap();
+            let rejects = |value: &str| {
+                field.rejects_field_start(
+                    parser.pattern.as_bytes(),
+                    format!("id={value}ſ{tail}").as_bytes(),
+                    &parser.fields,
+                )
+            };
+            assert!(rejects("1!"));
+            assert!(rejects(&format!("{}!", "1".repeat(MAX_LITERAL_CHECK - 1))));
+            assert!(!rejects(&format!("{}!", "1".repeat(MAX_LITERAL_CHECK))));
+            assert!(!rejects("1S!"));
+            assert!(!rejects("1ſ!"));
+        }
+    }
+
+    #[test]
+    fn short_folded_prefix_leaves_long_suffix_to_the_regex() {
+        let suffix = "b".repeat(128);
+        let format = format!("key={{v}}{suffix}");
+        let check = |row: &str, n| check_literals(format.as_bytes(), row.as_bytes(), 4, n, false);
+        let near = format!("Key=1{}!", &suffix[1..]);
+        let far = format!("Key=1!{}", &suffix[1..]);
+        assert!(matches!(
+            check(&near, MAX_LITERAL_CHECK),
+            LiteralMatch::Mismatch
+        ));
+        assert!(matches!(check(&far, suffix.len()), LiteralMatch::Unicode));
     }
 
     #[test]

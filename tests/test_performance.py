@@ -513,10 +513,13 @@ def test_compiled_long_literal_folded_miss(benchmark, side, distance):
 
 
 @pytest.mark.benchmark
-@pytest.mark.parametrize("length", [512, 2048])
+@pytest.mark.parametrize("length", [512, 2048, 8192])
 @pytest.mark.parametrize("field", ["d", "Word"])
-def test_compiled_long_literal_invalid_start_before_fold(benchmark, length, field):
-    """Measure an invalid field followed by a long, matching folded suffix."""
+@pytest.mark.parametrize("value", ["!", "1!"], ids=["first-byte", "second-byte"])
+def test_compiled_long_literal_invalid_start_before_fold(
+    benchmark, length, field, value
+):
+    """Reject an early field miss before scanning a long folded suffix."""
 
     @with_pattern(r"\w+")
     def word(text):
@@ -526,7 +529,24 @@ def test_compiled_long_literal_invalid_start_before_fold(benchmark, length, fiel
     types = {"Word": word} if field == "Word" else None
     parser = compile("id={v:" + field + "}s" + tail, extra_types=types)
     assert parser.parse("id=1ſ" + tail).spans == {"v": (3, 4)}
-    assert benchmark(parser.parse, "id=!ſ" + tail) is None
+    assert benchmark(parser.parse, "id=" + value + "ſ" + tail) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("length", [2048, 8192])
+@pytest.mark.parametrize("field", ["d", "Word"])
+def test_compiled_long_literal_folded_prefix_miss(benchmark, length, field):
+    """A typo after a prefix fold should avoid a long case-insensitive scan."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    suffix = "s" + "b" * (length - 1)
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("key={v:" + field + "}" + suffix, extra_types=types)
+    assert parser.parse("Key=1" + suffix.upper()).spans == {"v": (4, 5)}
+    assert benchmark(parser.parse, "K!y=1" + suffix.upper()) is None
 
 
 @pytest.mark.benchmark
