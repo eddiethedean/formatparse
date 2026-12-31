@@ -193,7 +193,14 @@ pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
     match &spec.field_type {
         FieldType::Custom(name) => name.as_str(),
         FieldType::String => "s",
-        FieldType::Integer => "d",
+        FieldType::Integer => match spec.original_type_char {
+            Some('x') => "x",
+            Some('X') => "X",
+            Some('o') => "o",
+            Some('b') => "b",
+            Some('i') => "i",
+            _ => "d",
+        },
         FieldType::Float if spec.original_type_char == Some('F') => "F",
         FieldType::Float => "f",
         FieldType::Boolean => "b",
@@ -203,8 +210,14 @@ pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
         FieldType::NonWhitespace => "S",
         FieldType::NonDigits => "D",
         FieldType::NumberWithThousands => "n",
-        FieldType::Scientific => "e",
-        FieldType::GeneralNumber => "g",
+        FieldType::Scientific => match spec.original_type_char {
+            Some('E') => "E",
+            _ => "e",
+        },
+        FieldType::GeneralNumber => match spec.original_type_char {
+            Some('G') => "G",
+            _ => "g",
+        },
         FieldType::Percentage => "%",
         FieldType::DateTimeISO => "ti",
         FieldType::DateTimeRFC2822 => "te",
