@@ -46,8 +46,10 @@ fn test_strftime_to_regex_complex() {
 
 #[test]
 fn test_strftime_to_regex_unknown() {
-    let result = strftime_to_regex("%Z");
+    let result = strftime_to_regex("%q");
     assert_eq!(result, ".+?");
+    let zone = strftime_to_regex("%Z");
+    assert_eq!(zone, ".+");
 }
 
 #[test]
