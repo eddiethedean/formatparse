@@ -186,11 +186,12 @@ fn mismatch_before_fold(actual: &[u8], expected: &[u8], from_end: bool) -> bool 
 #[inline]
 fn check_literals(
     format: &[u8],
-    input: &[u8],
+    string: &str,
     prefix: usize,
     suffix: usize,
     sensitive: bool,
 ) -> LiteralMatch {
+    let input = string.as_bytes();
     if input.len() < prefix + suffix {
         return LiteralMatch::Mismatch;
     }
@@ -203,13 +204,22 @@ fn check_literals(
         if actual == expected || (!sensitive && actual.eq_ignore_ascii_case(expected)) {
             continue;
         }
-        if sensitive || actual.is_ascii() || mismatch_before_fold(actual, expected, from_end) {
+        if sensitive || actual.is_ascii() {
             return LiteralMatch::Mismatch;
         }
-        // A short folded prefix needs the full regex anyway. The bounded
-        // precheck still compares the outermost suffix bytes on parse().
+        // A fold shifts byte offsets but still consumes one character.
+        // Check a short prefix for later ASCII typos, then leave the long
+        // suffix to the regex. The bounded precheck still checks its end.
         if !from_end && prefix <= MAX_LITERAL_CHECK && suffix > MAX_LITERAL_CHECK {
+            for (c, &byte) in string.chars().zip(expected) {
+                if c.is_ascii() && !(c as u8).eq_ignore_ascii_case(&byte) {
+                    return LiteralMatch::Mismatch;
+                }
+            }
             return LiteralMatch::Unicode;
+        }
+        if mismatch_before_fold(actual, expected, from_end) {
+            return LiteralMatch::Mismatch;
         }
         unicode = true;
     }
@@ -675,7 +685,7 @@ impl FormatParser {
             return matches!(
                 check_literals(
                     format,
-                    input,
+                    string,
                     self.fields.prefix_len,
                     self.fields.suffix_len,
                     case_sensitive
@@ -734,7 +744,7 @@ impl FormatParser {
             let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
             match check_literals(
                 self.pattern.as_bytes(),
-                string.as_bytes(),
+                string,
                 field.prefix,
                 field.suffix,
                 sensitive,
@@ -876,7 +886,7 @@ mod tests {
 
     #[test]
     fn unicode_in_the_field_does_not_hide_literal_misses() {
-        let check = |input: &str| check_literals(b"kk{v}ss", input.as_bytes(), 2, 2, false);
+        let check = |input: &str| check_literals(b"kk{v}ss", input, 2, 2, false);
         assert!(matches!(check("kkα!s"), LiteralMatch::Mismatch));
         assert!(matches!(check("k!αss"), LiteralMatch::Mismatch));
         assert!(matches!(check("Kkα!s"), LiteralMatch::Mismatch));
@@ -887,7 +897,7 @@ mod tests {
 
     #[test]
     fn ascii_typos_outside_a_unicode_fold_still_reject_the_row() {
-        let check = |input: &str| check_literals(b"aak{v}sbb", input.as_bytes(), 3, 3, false);
+        let check = |input: &str| check_literals(b"aak{v}sbb", input, 3, 3, false);
         assert!(matches!(check("A!Kxsbb"), LiteralMatch::Mismatch));
         assert!(matches!(check("aakxſ!B"), LiteralMatch::Mismatch));
         assert!(matches!(check("aaKxſ!B"), LiteralMatch::Mismatch));
@@ -900,13 +910,7 @@ mod tests {
             let edge = "a".repeat(distance);
             let format = format!("{edge}k{{v}}s{edge}");
             let check = |row: &str| {
-                check_literals(
-                    format.as_bytes(),
-                    row.as_bytes(),
-                    distance + 1,
-                    distance + 1,
-                    false,
-                )
+                check_literals(format.as_bytes(), row, distance + 1, distance + 1, false)
             };
             let typo = format!("{}!", "A".repeat(distance - 1));
             let reversed = format!("!{}", "A".repeat(distance - 1));
@@ -955,7 +959,9 @@ mod tests {
     fn short_folded_prefix_leaves_long_suffix_to_the_regex() {
         let suffix = "b".repeat(128);
         let format = format!("key={{v}}{suffix}");
-        let check = |row: &str, n| check_literals(format.as_bytes(), row.as_bytes(), 4, n, false);
+        let check = |row: &str, n| check_literals(format.as_bytes(), row, 4, n, false);
+        let typo = format!("K!y=1{suffix}");
+        assert!(matches!(check(&typo, suffix.len()), LiteralMatch::Mismatch));
         let near = format!("Key=1{}!", &suffix[1..]);
         let far = format!("Key=1!{}", &suffix[1..]);
         assert!(matches!(
