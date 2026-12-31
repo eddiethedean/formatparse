@@ -124,7 +124,8 @@ the dictionary. This rule applies in either field order.
 Scans always use the complete layout. With an optional dictionary parent
 such as ``{person?}/{person[id]:d}``, ``search``, ``findall``, ``findall_iter`` and
 ``count_matches`` raise ``ValueError`` even if the input omits the parent.
-To scan for IDs alone, use ``/{person[id]:d}``.
+To scan for bare IDs such as ``123``, use ``{person[id]:d}``. To require a
+leading slash as in ``/123``, use ``/{person[id]:d}``.
 
 Optional layouts apply at the top level. A :doc:`nested or composed parser
 <nesting_and_composition>` embeds the child's complete layout in the parent
