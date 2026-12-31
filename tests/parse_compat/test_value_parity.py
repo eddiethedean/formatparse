@@ -329,7 +329,7 @@ def test_explicit_sign_keeps_negative_input(api, text):
     [
         ("{x:+d}", 10),
         ("{x:+.2f}", 1.25),
-        ("{x:+n}", 123),
+        ("{x:+n}", 1234),
         ("{x:+e}", 1.25),
         ("{x:+g}", 1.25),
         ("{x:+%}", 0.125),
@@ -344,6 +344,23 @@ def test_plus_flag_preserves_sign_and_span(api, pattern, magnitude):
 
     unsigned = pattern.format(x=magnitude).removeprefix("+")
     assert match(api, pattern, unsigned)["x"] == magnitude
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("text", ["-1,234", "-1.234"])
+def test_plus_flag_preserves_grouped_number(api, text):
+    result = match(api, "{x:+n}", text)
+    assert result["x"] == -1234
+    assert result.span == result.spans["x"] == (0, len(text))
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("pattern", ["{x:+e}", "{x:+g}"])
+def test_plus_flag_preserves_nan_span(api, pattern):
+    for text in (pattern.format(x=math.nan), "-NAN", "nan"):
+        result = match(api, pattern, text)
+        assert math.isnan(result["x"])
+        assert result.span == result.spans["x"] == (0, len(text))
 
 
 @pytest.mark.parametrize("api", APIS)

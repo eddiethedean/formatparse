@@ -36,6 +36,18 @@ fn numeric_sign(spec: &FieldSpec) -> &'static str {
     }
 }
 
+/// Scientific and general formats always allow signed infinity. Only the
+/// explicit plus flag also permits a sign on NaN.
+fn scientific_or_general(spec: &FieldSpec, number: &str) -> String {
+    let sign = numeric_sign(spec);
+    let special = if spec.sign == Some('+') {
+        r"[-+]?(?:nan|NAN|inf|INF)"
+    } else {
+        r"nan|NAN|[-+]?(?:inf|INF)"
+    };
+    format!(r"{sign}{number}|{special}")
+}
+
 /// With `=` alignment, padding goes between the optional sign and the digits.
 fn integer_padding(spec: &FieldSpec) -> String {
     match (spec.alignment, spec.fill) {
@@ -170,18 +182,12 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
         FieldType::NonDigits => r"[^0-9]+".to_string(),
         FieldType::NumberWithThousands => {
             let sign = numeric_sign(spec);
-            // Accept plain digits or groups separated by commas or dots.
-            format!(r"{sign}(?:\d{{1,3}}(?:[.,]\d{{3}})*|\d+)")
+            // Require a separator so scans don't stop after three plain digits.
+            format!(r"{sign}(?:\d{{1,3}}(?:[.,]\d{{3}})+|\d+)")
         }
-        FieldType::Scientific => {
-            let sign = numeric_sign(spec);
-            format!(r"{sign}\d*\.\d+[eE][-+]?\d+|nan|NAN|[-+]?inf|[-+]?INF")
-        }
+        FieldType::Scientific => scientific_or_general(spec, r"\d*\.\d+[eE][-+]?\d+"),
         FieldType::GeneralNumber => {
-            let sign = numeric_sign(spec);
-            format!(
-                r"{sign}(?:\d+\.\d+|\.\d+|\d+\.|\d+)(?:[eE][+-]?\d+)?|nan|NAN|[-+]?inf|[-+]?INF"
-            )
+            scientific_or_general(spec, r"(?:\d+\.\d+|\.\d+|\d+\.|\d+)(?:[eE][+-]?\d+)?")
         }
         FieldType::Percentage => {
             let sign = numeric_sign(spec);
