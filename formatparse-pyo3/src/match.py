@@ -149,7 +149,13 @@ class FindallIter:
         return self
 
     def __next__(self):
-        item = self._raw._next(self._stream, self._converters)
+        try:
+            item = self._raw._next(self._stream, self._converters)
+        except StopIteration as exc:
+            err = RuntimeError(f"converter raised StopIteration: {exc}")
+            if hasattr(exc, "formatparse_context"):
+                err.formatparse_context = exc.formatparse_context
+            raise err from exc
         if item is None:
             self._stream.clear()
             raise StopIteration
