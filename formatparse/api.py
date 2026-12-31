@@ -151,7 +151,9 @@ def parse(
 
     This function parses a string according to a format pattern and extracts
     named or positional fields from it. The pattern syntax is based on Python's
-    format() function syntax.
+    format() function syntax. General numeric fields (``g`` and ``G``) return an
+    exact Python ``int`` for plain integers and a ``float`` for numbers with a
+    decimal point or exponent, infinity and NaN.
 
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
     :type pattern: str
