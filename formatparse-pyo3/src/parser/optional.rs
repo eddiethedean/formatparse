@@ -133,7 +133,9 @@ impl OptionalFields {
                 out.push_str(separator);
             }
             first = false;
-            if field.optional {
+            // Keep optional markers when the shorter layout must distinguish
+            // an optional dictionary parent from a required capture.
+            if field.optional && !self.has_dictionary_roots() {
                 out.push_str(&pattern[field.range.start..field.range.end - 2]);
                 out.push('}');
             } else {

@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking change** — A required field can no longer double as a dictionary parent. Patterns such as `{a} {a[b]}` now raise `ValueError` at compile time in either order, even when the parent is a nested pattern or uses a converter that returns a dictionary. Give each capture its own key. For example, replace `{person:{id:d}}|{person[name]}` with `{person[details]:{id:d}}|{person[name]}` (#174).
+- `search`, `findall`, `findall_iter` and `count_matches` now raise `ValueError` for an optional dictionary parent such as `{a?}/{a[b]}`. Whole-string matching still works when the parent is omitted (#174).
 - Compiled parsers match long ASCII literals around a single integer or repeated character class faster, including when the suffix or field fails to match (#291).
 - Compiled parsers reject invalid custom fields faster when a pattern such as `\w+` matches characters from alternating Unicode ranges above U+FFFF (#292).
 
