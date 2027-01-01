@@ -239,6 +239,32 @@ fn following_field_is_padded_float(mut chars: std::iter::Peekable<std::str::Char
     }
 }
 
+/// Returns true when any later field in the pattern is a float/decimal with a
+/// width (e.g. `{:5.1f}`, `{:12.3F}`). Only then can earlier width-only string
+/// columns lose their boundaries to the float's padding (issue #311).
+fn later_field_is_padded_float(mut chars: std::iter::Peekable<std::str::Chars>) -> bool {
+    while let Some(c) = chars.next() {
+        if c != '{' {
+            continue;
+        }
+        if chars.next_if_eq(&'{').is_some() {
+            continue;
+        }
+        let field: String = chars.by_ref().take_while(|&c| c != '}').collect();
+        let Some((_, spec_str)) = field.split_once(':') else {
+            continue;
+        };
+        if !matches!(spec_str.chars().last(), Some('f' | 'F')) {
+            continue;
+        }
+        let width_part = spec_str.split('.').next().unwrap_or("");
+        if width_part.chars().any(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
 enum OffsetSuffixEnd {
     End,
     Literal(String),
@@ -486,11 +512,14 @@ fn parse_pattern_with_boundary(
                 let (mut spec, name) = parse_field(&mut chars, nesting_depth)?;
                 // Avoid consuming leading padding belonging to a width-only string
                 // or a width-padded float/decimal field (issue #311).
+                // Strings are only adjusted when a padded float follows, so patterns
+                // without one keep their existing separator behaviour.
                 if literal_had_trailing_whitespace
                     && ((matches!(spec.field_type, FieldType::String)
                         && spec.width.is_some()
                         && spec.precision.is_none()
-                        && spec.alignment.is_none())
+                        && spec.alignment.is_none()
+                        && later_field_is_padded_float(chars.clone()))
                         || (matches!(spec.field_type, FieldType::Float) && spec.width.is_some()))
                 {
                     if let Some(last) = regex_parts.last_mut() {
@@ -1335,6 +1364,16 @@ mod width_float_boundary_tests {
             capture_groups("{:1} {:5.1f}", "A B   1.2"),
             ["A B", "  1.2"]
         );
+    }
+
+    #[test]
+    fn width_only_strings_without_a_padded_float_are_unchanged() {
+        assert_eq!(capture_groups("v: {:3}", "v:     hello"), ["hello"]);
+        assert_eq!(
+            capture_groups("name: {:5} {:d}", "name:    Bob   5"),
+            ["Bob  ", "5"]
+        );
+        assert_eq!(capture_groups("id {:5}", "id\t\tabcde"), ["abcde"]);
     }
 
     #[test]
