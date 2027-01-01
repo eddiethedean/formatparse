@@ -1,6 +1,8 @@
 """Comprehensive tests for BidirectionalPattern and BidirectionalResult"""
 
-from formatparse import BidirectionalPattern
+import pytest
+
+from formatparse import BidirectionalPattern, parse
 
 
 def test_basic_round_trip_named_fields():
@@ -118,6 +120,63 @@ def test_modify_positional_fields():
     output = result.format()
     assert "Bob" in output
     assert "25" in output
+
+
+@pytest.mark.parametrize(
+    "pattern, text, captures, edited",
+    [
+        ("{1:d}/{0:d}", "11/22", [11, 22], "99/22"),
+        ("{1!s}/{0!s}", "abc/def", ["abc", "def"], "99/def"),
+        ("{1!s}", "abc", ["abc"], "99"),
+        ("{2!s}/{2!s}", "abc/def", ["abc", "def"], "99/def"),
+        ("{1000000:d}", "42", [42], "99"),
+        ("{2:d}/{2:d}", "11/22", [11, 22], "99/22"),
+        ("{{1}} {1:d}/{label}/{0:03d}", "{1} 11/abc/022", [11, 22], "{1} 99/abc/022"),
+    ],
+)
+def test_numbered_fields_round_trip_in_capture_order(pattern, text, captures, edited):
+    formatter = BidirectionalPattern(pattern)
+    result = formatter.parse(text)
+    assert result is not None
+    assert result.fixed == captures
+    assert result.format() == text
+    raw = parse(pattern, text)
+    assert raw is not None
+    assert formatter.format(raw) == text
+    result.fixed[0] = 99
+    assert result.format() == edited
+
+
+@pytest.mark.parametrize("sequence", [tuple, list])
+def test_numbered_fields_index_supplied_sequences(sequence):
+    formatter = BidirectionalPattern("{2:d}/{0}/{2:03d}")
+    values = sequence(["abc", None, 7])
+    assert formatter.format(values) == "7/abc/007"
+    assert formatter.validate(values) == (True, [])
+    assert not formatter.validate(sequence([7, None, "abc"]))[0]
+    assert BidirectionalPattern("{2:d}").format(values) == "7"
+    with pytest.raises(IndexError):
+        formatter.format(sequence([7]))
+
+
+@pytest.mark.parametrize(
+    "pattern, values, expected",
+    [
+        ("{0:d}/{1:{0}}", (5, 3), "5/    3"),
+        ("{0:d}/{1:.{0}f}", [2, 3.14159], "2/3.14"),
+    ],
+)
+def test_nested_specs_index_supplied_sequences(pattern, values, expected):
+    assert BidirectionalPattern(pattern).format(values) == expected
+
+
+def test_unmatched_closing_brace_only_fails_when_formatting():
+    result = BidirectionalPattern("{0:d} }").parse("1 }")
+    assert result is not None
+    assert result.fixed == [1]
+    assert result.validate() == (True, [])
+    with pytest.raises(ValueError):
+        result.format()
 
 
 def test_mixed_named_and_positional():

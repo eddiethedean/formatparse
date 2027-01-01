@@ -61,8 +61,7 @@ pub(crate) fn insert_bracketed_capture(
             return Ok(equal);
         }
     }
-    insert_nested_dict(named, &path, value, py)?;
-    Ok(true)
+    insert_nested_dict(named, &path, value, py)
 }
 
 fn insert_nested_dict(
@@ -70,15 +69,15 @@ fn insert_nested_dict(
     path: &[String],
     value: Py<PyAny>,
     py: Python,
-) -> PyResult<()> {
+) -> PyResult<bool> {
     if path.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
 
     if path.len() == 1 {
         // Simple case - just insert directly
         named.insert(path[0].clone(), value);
-        return Ok(());
+        return Ok(true);
     }
 
     // Need to create nested dicts
@@ -86,17 +85,10 @@ fn insert_nested_dict(
 
     // Get or create the top-level dict
     let top_dict = if let Some(existing) = named.get(first_key) {
-        // Check if it's already a dict
-        if let Ok(dict) = existing.bind(py).cast::<PyDict>() {
-            dict.clone()
-        } else {
-            // It's not a dict, we can't nest - this is an error case
-            // For now, just replace it (this shouldn't happen in practice)
-            let new_dict = PyDict::new(py);
-            let new_dict_obj = new_dict.clone().into_py_any(py)?;
-            named.insert(first_key.clone(), new_dict_obj);
-            new_dict
-        }
+        let Ok(dict) = existing.bind(py).cast::<PyDict>() else {
+            return Ok(false);
+        };
+        dict.clone()
     } else {
         let new_dict = PyDict::new(py);
         let new_dict_obj = new_dict.clone().into_py_any(py)?;
@@ -108,15 +100,10 @@ fn insert_nested_dict(
     let mut current_dict = top_dict;
     for key in path.iter().skip(1).take(path.len() - 2) {
         let nested_dict = if let Some(existing) = current_dict.get_item(key.as_str())? {
-            if let Ok(dict) = existing.cast::<PyDict>() {
-                dict.clone()
-            } else {
-                // Not a dict, replace it
-                let new_dict = PyDict::new(py);
-                let new_dict_obj = new_dict.clone().into_py_any(py)?;
-                current_dict.set_item(key.as_str(), new_dict_obj)?;
-                new_dict
-            }
+            let Ok(dict) = existing.cast::<PyDict>() else {
+                return Ok(false);
+            };
+            dict.clone()
         } else {
             let new_dict = PyDict::new(py);
             let new_dict_obj = new_dict.clone().into_py_any(py)?;
@@ -130,5 +117,27 @@ fn insert_nested_dict(
     let final_key = &path[path.len() - 1];
     current_dict.set_item(final_key.as_str(), value)?;
 
-    Ok(())
+    Ok(true)
+}
+
+#[cfg(all(test, feature = "python-tests"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insertion_preserves_scalar_parents_at_each_depth() {
+        Python::initialize();
+        Python::attach(|py| {
+            for (parent, child) in [("a", "a[b]"), ("a[b]", "a[b][c]")] {
+                let mut named = HashMap::new();
+                let path = crate::parser::parse_field_path(parent);
+                let first = "first".into_py_any(py).unwrap();
+                assert!(insert_nested_dict(&mut named, &path, first, py).unwrap());
+                let second = "second".into_py_any(py).unwrap();
+                assert!(!insert_bracketed_capture(&mut named, child, second, py, false).unwrap());
+                let saved = get_nested_dict_value(&named, &path, py).unwrap().unwrap();
+                assert_eq!(saved.extract::<String>(py).unwrap(), "first");
+            }
+        });
+    }
 }
