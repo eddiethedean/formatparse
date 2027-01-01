@@ -256,7 +256,8 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
         FieldType::DateTimeISO => {
             // ISO 8601 format: YYYY-MM-DD, YYYY-MM-DDTHH:MM, YYYY-MM-DDTHH:MM:SS, etc.
             // Attach optional timezone to the time component and require Z to follow
-            // the time directly on a word boundary so scans do not consume prose or dates.
+            // the time directly so scans do not consume prose or dates while keeping
+            // UTC markers followed by `_` or digits.
             r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|\s*[+-]\d{2}:?\d{2}|\s*[+-]\d{4})?)?".to_string()
         }
         FieldType::DateTimeRFC2822 => {
