@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Breaking:** `extra_types` (and `with_pattern` converters) now match the exact presentation code of a field. A converter registered under `d` no longer changes `x`, `X`, `o`, `b` or `i` fields, and `e`/`g` converters no longer apply to `E`/`G` fields. Register the exact code you want to override, for example `{"i": ...}`, `{"E": ...}` or `{"G": ...}` (#318).
 - Preserve the minus sign when parsing or searching for numbers with the `+` flag, such as `{amount:+d}` (#167).
 - Match all digits of ungrouped numbers when scanning with `n` fields. For example, `findall("{count:n}", "1234")` now returns a single match for `1234` (#168, #305).
 - Treat lists like tuples in positional `BidirectionalPattern.format()` and `validate()`, including parsed `fixed` values (#136).
