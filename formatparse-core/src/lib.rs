@@ -28,5 +28,5 @@ pub use parser::{
 };
 
 pub use parser::regex::*;
-pub use types::regex::strftime_to_regex;
+pub use types::regex::{integer_min_digits, strftime_to_regex};
 pub use types::{FieldSpec, FieldType};
