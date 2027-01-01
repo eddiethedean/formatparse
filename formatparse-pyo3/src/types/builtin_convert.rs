@@ -24,6 +24,24 @@ pub enum ConvertOutcome {
     Err(String),
 }
 
+/// Strip leading `=`-alignment fill characters while keeping at least `min_digits`
+/// trailing characters required by the integer regex.
+fn trim_integer_fill(text: &str, fill: char, min_digits: usize) -> &str {
+    if !text.starts_with(fill) {
+        return text;
+    }
+    let mut rest = text;
+    let mut remaining = text.chars().count();
+    while remaining > min_digits {
+        let Some(next) = rest.strip_prefix(fill) else {
+            break;
+        };
+        rest = next;
+        remaining -= 1;
+    }
+    rest
+}
+
 /// Parse integer text using the same rules as the legacy raw/Python paths.
 pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> {
     if spec.fill.is_none() && spec.alignment != Some('=') && spec.original_type_char.is_none() {
@@ -37,13 +55,13 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     // them would eat the value 0 itself and the 0 of a 0x/0o/0b prefix.
     let fill = spec.fill.filter(|&fill_ch| fill_ch != '0');
     if let (Some(fill_ch), Some('=')) = (fill, spec.alignment) {
+        let min_digits = formatparse_core::integer_min_digits(spec);
         if trimmed_str.starts_with('-') || trimmed_str.starts_with('+') {
             let sign_char = &trimmed_str[..1];
-            let rest = &trimmed_str[1..];
-            let rest_trimmed = rest.trim_start_matches(fill_ch);
-            trimmed_str = format!("{}{}", sign_char, rest_trimmed);
+            let rest = trim_integer_fill(&trimmed_str[1..], fill_ch, min_digits);
+            trimmed_str = format!("{sign_char}{rest}");
         } else {
-            trimmed_str = trimmed_str.trim_start_matches(fill_ch).to_string();
+            trimmed_str = trim_integer_fill(&trimmed_str, fill_ch, min_digits).to_string();
         }
     }
 
@@ -301,5 +319,51 @@ impl ConvertedScalar {
             ConvertedScalar::Decimal(s) => RawValue::Decimal(s.clone()),
             ConvertedScalar::Boolean(b) => RawValue::Boolean(*b),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounded_fill_spec(
+        fill: char,
+        width: Option<usize>,
+        precision: Option<usize>,
+        type_char: char,
+    ) -> FieldSpec {
+        FieldSpec {
+            field_type: FieldType::Integer,
+            alignment: Some('='),
+            fill: Some(fill),
+            width,
+            precision,
+            original_type_char: Some(type_char),
+            ..FieldSpec::default()
+        }
+    }
+
+    #[test]
+    fn parse_integer_text_preserves_required_digits_matching_fill() {
+        let dec = bounded_fill_spec('1', Some(2), Some(2), 'd');
+        assert_eq!(parse_integer_text(&dec, "12"), Ok(12));
+        assert_eq!(parse_integer_text(&dec, "112"), Ok(12));
+        assert_eq!(parse_integer_text(&dec, "-12"), Ok(-12));
+        assert_eq!(parse_integer_text(&dec, "-112"), Ok(-12));
+        assert_eq!(parse_integer_text(&dec, "11"), Ok(11));
+        assert_eq!(parse_integer_text(&dec, "111"), Ok(11));
+        assert_eq!(parse_integer_text(&dec, "10x12"), Ok(18));
+
+        let hex = bounded_fill_spec('a', Some(2), Some(2), 'x');
+        assert_eq!(parse_integer_text(&hex, "af"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "aaf"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "aa"), Ok(170));
+        assert_eq!(parse_integer_text(&hex, "0xaf"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "a0xaf"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "-af"), Ok(-175));
+
+        let width_only = bounded_fill_spec('1', Some(2), None, 'd');
+        assert_eq!(parse_integer_text(&width_only, "1"), Ok(1));
+        assert_eq!(parse_integer_text(&width_only, "11"), Ok(1));
     }
 }
