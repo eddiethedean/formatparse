@@ -1,5 +1,8 @@
 """Comprehensive tests for BidirectionalPattern and BidirectionalResult"""
 
+from datetime import date
+from decimal import Decimal
+
 import pytest
 
 from formatparse import BidirectionalPattern, parse
@@ -242,6 +245,119 @@ def test_float_type_validation():
     result.named["value"] = "not a float"
     valid, errors = result.validate()
     assert not valid
+
+
+@pytest.mark.parametrize(
+    "spec,value",
+    [
+        ("s", 123),
+        (">12s", 123),
+        ("e", "abc"),
+        ("E", "abc"),
+        ("g", "abc"),
+        ("G", "abc"),
+        ("%", "abc"),
+        (".2%", "x"),
+        ("\n>8s", 123),
+        ("\n>8.2%", "x"),
+    ],
+)
+@pytest.mark.parametrize("named", [False, True])
+def test_explicit_format_type_validation(spec, value, named):
+    name = "value" if named else ""
+    formatter = BidirectionalPattern("{" + name + ":" + spec + "}")
+    values = {name: value} if named else [value]
+    valid, errors = formatter.validate(values)
+    assert not valid
+    assert any(f"Field '{name or 0}'" in error for error in errors)
+    with pytest.raises((ValueError, TypeError)):
+        formatter.format(values)
+
+
+@pytest.mark.parametrize(
+    "spec,value",
+    [
+        ("s", "word"),
+        ("e", 12),
+        ("E", 12.5),
+        ("g", Decimal("12.5")),
+        ("G", 12),
+        ("%", 0.125),
+        (".2%", Decimal("0.125")),
+        ("%>12.2%", 0.125),
+        ("\n>8s", "word"),
+        ("\n>8.2%", 0.125),
+    ],
+)
+def test_explicit_format_valid_values(spec, value):
+    formatter = BidirectionalPattern("{value:" + spec + "}")
+    assert formatter.validate({"value": value}) == (True, [])
+    assert formatter.format({"value": value}) == format(value, spec)
+
+
+@pytest.mark.parametrize(
+    "pattern,value",
+    [
+        ("{value}", 123),
+        ("{value:>12}", 123),
+        ("{value:s>12}", 123),
+        ("{value!s:s}", 123),
+        ("{value!r:s}", 123),
+        ("{value!a:s}", 123),
+        ("{value:%Y-%m-%d}", date(2026, 12, 31)),
+        ("{value:%Y%%}", date(2026, 12, 31)),
+    ],
+)
+def test_explicit_format_preserves_implicit_and_datetime_fields(pattern, value):
+    formatter = BidirectionalPattern(pattern)
+    assert formatter.validate({"value": value}) == (True, [])
+    assert formatter.format({"value": value}) == pattern.format(value=value)
+
+
+@pytest.mark.parametrize(
+    "spec,text,value",
+    [
+        ("s", "word", 123),
+        ("e", "1.2e+03", "abc"),
+        ("g", "12.5", "abc"),
+        ("%", "12.5%", "abc"),
+    ],
+)
+def test_changed_result_validates_explicit_format_type(spec, text, value):
+    formatter = BidirectionalPattern("{value:" + spec + "}")
+    result = formatter.parse(text)
+    assert result is not None
+    assert result.validate() == (True, [])
+    result.named["value"] = value
+    assert not result.validate()[0]
+
+
+@pytest.mark.parametrize(
+    "pattern,values,expected_type",
+    [
+        ("{{literal}} {value:s}", {"value": 123}, "str"),
+        ("{value!s:g}", {"value": 123}, "a number"),
+        ("{value!r:%}", {"value": 123}, "a number"),
+        ("{value}/{value:s}", {"value": 123}, "str"),
+        ("{outer:{inner:d}}:{value:s}", {"outer": {"inner": 12}, "value": 123}, "str"),
+    ],
+)
+def test_explicit_format_type_tracks_fields_and_conversions(
+    pattern, values, expected_type
+):
+    formatter = BidirectionalPattern(pattern)
+    valid, errors = formatter.validate(values)
+    assert not valid
+    assert len(errors) == 1
+    assert errors[0].startswith(f"Field 'value': expected {expected_type},")
+
+
+def test_explicit_format_type_numbered_fields():
+    formatter = BidirectionalPattern("{1:e} {0:s}")
+    assert formatter.validate(["word", 42]) == (True, [])
+    assert formatter.format(["word", 42]) == "4.200000e+01 word"
+    assert not formatter.validate(["word", "abc"])[0]
+    assert not formatter.validate([123, 42])[0]
 
 
 def test_parse_no_match():
