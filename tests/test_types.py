@@ -1,8 +1,11 @@
 """Comprehensive tests for type conversion"""
 
 import math
+import sys
 
 import pytest
+
+import formatparse as fp
 from formatparse import findall, parse, with_pattern
 
 
@@ -209,6 +212,69 @@ def test_general_format_integer():
     result = parse("value: {value:g}", "value: 42")
     assert result is not None
     assert result.named["value"] == 42
+
+
+@pytest.mark.parametrize("pattern", ["{n:g}", "{n:G}"])
+@pytest.mark.parametrize(
+    "expected",
+    [-(2**63) - 1, -(2**63), 2**63 - 1, 2**63, 2**63 + 1, 10**100 + 1],
+)
+def test_general_format_exact_integers(pattern, expected):
+    text = str(expected)
+    for result in (
+        parse(pattern, text),
+        fp.parse_batch(pattern, [text])[0],
+        fp.search(pattern, text),
+        findall(pattern, text)[0],
+        next(fp.findall_iter(pattern, text)),
+    ):
+        assert result is not None
+        assert type(result["n"]) is int
+        assert result["n"] == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["9223372036854775809.0", "9223372036854775809e0", "1E20", "-inf", "nan"]
+)
+def test_general_format_float_syntax(text):
+    value = parse("{n:g}", text)["n"]
+    assert type(value) is float
+    if text == "nan":
+        assert math.isnan(value)
+    else:
+        assert value == float(text)
+
+
+def test_general_format_repeated_integer_comparison():
+    pattern = "{n:+g}|{n:+g}"
+    parser = fp.compile(pattern)
+    exact = f"+0{2**63}|{2**63}.0"
+    different = f"{2**63 + 1}|{2**63}"
+    assert parser.is_match(exact)
+    assert parser.parse(exact)["n"] == 2**63
+    assert not parser.is_match(different)
+    assert parser.parse(different) is None
+    assert list(findall(pattern, different)) == []
+
+
+def test_general_format_scan_retries_beyond_float_range():
+    digits = "9" * 350
+    text = f"1{digits}|{digits}"
+    result = fp.search("{n:g}|{n:g}", text)
+    assert result.span == (1, len(text))
+    assert result["n"] == int(digits)
+
+
+def test_general_format_respects_python_integer_limit():
+    limit = sys.get_int_max_str_digits()
+    if not limit:
+        pytest.skip("Python integer string conversion limit is disabled")
+    digits = "9" * (limit + 1)
+    with pytest.raises(ValueError) as caught:
+        list(findall("{n:G}", "雪" + digits))
+    assert caught.value.formatparse_context == fp.ConversionContext(
+        ("n",), "G", (1, 1 + len(digits))
+    )
 
 
 def test_general_format_float():
