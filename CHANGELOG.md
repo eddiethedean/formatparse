@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stop integer formats with zero width or precision (such as `{x:2.0d}`, `{x:00.2d}`, and `{x:2.0x}`) from matching empty text, lone signs, or non-numeric letters while preserving the maximum digit count on zero-padded specs like `{x:00.2d}`. A zero precision with a non-zero-padded width, such as `{x:2.0d}`, now accepts any number of digits (#326).
 - Preserve the minus sign when parsing or searching for numbers with the `+` flag, such as `{amount:+d}` (#167).
 - Match all digits of ungrouped numbers when scanning with `n` fields. For example, `findall("{count:n}", "1234")` now returns a single match for `1234` (#168, #305).
 - Treat lists like tuples in positional `BidirectionalPattern.format()` and `validate()`, including parsed `fixed` values (#136).
