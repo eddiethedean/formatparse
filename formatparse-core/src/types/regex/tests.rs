@@ -368,6 +368,62 @@ fn test_field_spec_datetime_iso() {
 }
 
 #[test]
+fn test_datetime_iso_scan_boundaries_and_z_suffix() {
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::DateTimeISO;
+    let regex = Regex::new(&spec.to_regex_pattern(&HashMap::new(), None, false)).unwrap();
+
+    let matches = |text: &str| -> Vec<(usize, usize, String)> {
+        regex
+            .find_iter(text)
+            .map(|m| {
+                let m = m.unwrap();
+                (m.start(), m.end(), m.as_str().to_string())
+            })
+            .collect()
+    };
+
+    // Issue #319 cases: date-only and timestamp followed by prose or date range.
+    assert_eq!(matches("2024-01-01"), vec![(0, 10, "2024-01-01".into())]);
+    assert_eq!(
+        matches("2024-01-01 Zone A"),
+        vec![(0, 10, "2024-01-01".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01 -2024-01-31"),
+        vec![(0, 10, "2024-01-01".into()), (12, 22, "2024-01-31".into()),]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00 Zone A"),
+        vec![(0, 19, "2024-01-01T13:00:00".into())]
+    );
+
+    // Controls: attached UTC marker and spaced numeric offset.
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00 +00:00"),
+        vec![(0, 26, "2024-01-01T13:00:00 +00:00".into())]
+    );
+
+    // UTC marker followed by underscore or digit must remain attached.
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z_backup"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z5"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("backup_2024-01-01T13:00:00Z_db.tar"),
+        vec![(7, 27, "2024-01-01T13:00:00Z".into())]
+    );
+}
+
+#[test]
 fn test_global_datetime_offset_in_substring() {
     let mut spec = FieldSpec::new();
     spec.field_type = FieldType::DateTimeGlobal;
