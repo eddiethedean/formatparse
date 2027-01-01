@@ -86,7 +86,9 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
         spec.regex_lookahead.as_deref().unwrap_or(""),
     );
     let with_lookaround = |body: String| format!("{prefix}{lookbehind}{body}{suffix}");
-    let after_complete_offset = (!spec.zero_pad || spec.sign.is_some()).then(|| {
+    // Zero-padded radix fields need it too, for their optional `0x`, `0o` or `0b` prefix.
+    let radix = matches!(spec.original_type_char, Some('x' | 'X' | 'o' | 'b'));
+    let after_complete_offset = (!spec.zero_pad || spec.sign.is_some() || radix).then(|| {
         let body = if spec.zero_pad {
             zero_padded_body(spec.original_type_char, &format!("{{{lower},{upper}}}"))
         } else {

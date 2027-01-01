@@ -93,3 +93,13 @@ def test_zero_padded_radix_keeps_width_limit():
 def test_zero_padded_hex_after_datetime_offset():
     result = parse("{dt:tg}{id:04x}", "20/1/1972 10:21:36 AM +01:0000ff")
     assert result.named["id"] == 255
+
+
+@pytest.mark.parametrize("spec", ["#06x", "#06X", "#08o", "#012b"])
+@pytest.mark.parametrize("value", [0, 10, 255])
+def test_prefixed_radix_between_datetime_offset_and_literal(spec, value):
+    pattern = f"{{dt:tg}}{{id:{spec}}}!"
+    text = f"20/1/1972 10:21:36 AM +01:00{value:{spec}}!"
+    result = parse(pattern, text)
+    assert result is not None
+    assert result.named["id"] == value
