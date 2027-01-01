@@ -26,7 +26,11 @@ pub enum ConvertOutcome {
 
 /// Parse integer text using the same rules as the legacy raw/Python paths.
 pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> {
-    if spec.fill.is_none() && spec.alignment != Some('=') && spec.original_type_char.is_none() {
+    if spec.fill.is_none()
+        && spec.alignment != Some('=')
+        && spec.original_type_char.is_none()
+        && !spec.grouping
+    {
         if let Ok(n) = value.trim().parse::<i64>() {
             return Ok(n);
         }
@@ -71,6 +75,9 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     // Keep the sign when parsing. The magnitude of i64::MIN exceeds i64::MAX.
     let digit_start = trimmed_str.len() - digits.len();
     trimmed_str.replace_range(sign_len..digit_start, "");
+    if spec.grouping && radix == 10 {
+        trimmed_str.retain(|c| c != ',');
+    }
     i64::from_str_radix(&trimmed_str, radix)
         .map_err(|_| format!("Could not convert '{}' to integer", value))
 }
@@ -183,16 +190,33 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
             Err(e) => ConvertOutcome::Err(e),
         },
         // Preserve the original digits and exponent for decimal.Decimal, including scans.
-        FieldType::Float if spec.original_type_char == Some('F') => ConvertOutcome::Ok(
-            ConvertedScalar::Decimal(decimal_text(spec.decimal_padding(), value)),
-        ),
-        FieldType::Float => match value.parse::<f64>() {
-            Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),
-            Err(_) => match value.trim().parse::<f64>() {
+        FieldType::Float if spec.original_type_char == Some('F') => {
+            let cleaned: std::borrow::Cow<'_, str> = if spec.grouping {
+                std::borrow::Cow::Owned(value.replace(',', ""))
+            } else {
+                std::borrow::Cow::Borrowed(value)
+            };
+            ConvertOutcome::Ok(ConvertedScalar::Decimal(decimal_text(
+                spec.decimal_padding(),
+                &cleaned,
+            )))
+        }
+        FieldType::Float => {
+            let cleaned: std::borrow::Cow<'_, str> = if spec.grouping {
+                std::borrow::Cow::Owned(value.replace(',', ""))
+            } else {
+                std::borrow::Cow::Borrowed(value)
+            };
+            match cleaned.parse::<f64>() {
                 Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),
-                Err(_) => ConvertOutcome::Err(format!("Could not convert '{}' to float", value)),
-            },
-        },
+                Err(_) => match cleaned.trim().parse::<f64>() {
+                    Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),
+                    Err(_) => {
+                        ConvertOutcome::Err(format!("Could not convert '{}' to float", value))
+                    }
+                },
+            }
+        }
         FieldType::Boolean => {
             let b = match value.len() {
                 1 => value == "1",

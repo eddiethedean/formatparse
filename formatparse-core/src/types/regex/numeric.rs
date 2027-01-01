@@ -6,6 +6,7 @@ use crate::types::definitions::{FieldSpec, FieldType};
 use regex;
 
 const DECIMAL_DIGIT: &str = "[0-9]";
+const GROUPED_DECIMAL: &str = r"(?:\d{1,3}(?:,\d{3})+|\d+)";
 const HEX_DIGIT: &str = "[0-9a-fA-F]";
 const OCTAL_DIGIT: &str = "[0-7]";
 const BINARY_DIGIT: &str = "[01]";
@@ -137,8 +138,13 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                         // Decimal: optional leading whitespace before digits (parse#133 / #81)
                         // so values like "    0" match like str.format padding, without widening
                         // the 0x/0o/0b branches.
+                        let dec = if spec.grouping {
+                            GROUPED_DECIMAL
+                        } else {
+                            "[0-9]+"
+                        };
                         format!(
-                            r"{sign}{padding}(?:0[xX]{HEX_DIGIT}+|0[oO]{OCTAL_DIGIT}+|0[bB]{BINARY_DIGIT}+|[ \t]*{DECIMAL_DIGIT}+)"
+                            r"{sign}{padding}(?:0[xX]{HEX_DIGIT}+|0[oO]{OCTAL_DIGIT}+|0[bB]{BINARY_DIGIT}+|[ \t]*{dec})"
                         )
                     }
                 }
@@ -149,12 +155,24 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
         FieldType::Float => {
             let decimal = spec.original_type_char == Some('F');
             let sign = numeric_sign(spec);
+            let int_digits = if spec.grouping {
+                GROUPED_DECIMAL
+            } else {
+                r"\d+"
+            };
             let digits = match spec.precision {
                 // Zero precision also accepts integer output from str.format (#84).
-                Some(0) => r"\d+(?:\.0*)?".to_string(),
+                Some(0) => format!(r"{int_digits}(?:\.0*)?"),
                 // parse accepts every supplied decimal digit even with a formatting precision.
-                Some(prec) if !decimal => format!(r"\d*\.\d{{{prec}}}"),
-                _ => r"(?:\d+\.\d+|\.\d+|\d+\.)".to_string(),
+                Some(prec) if !decimal => {
+                    let opt_int = if spec.grouping {
+                        r"(?:\d{1,3}(?:,\d{3})+|\d*)"
+                    } else {
+                        r"\d*"
+                    };
+                    format!(r"{opt_int}\.\d{{{prec}}}")
+                }
+                _ => format!(r"(?:{int_digits}\.\d+|\.\d+|{int_digits}\.)"),
             };
             let number = format!(r"(?:{digits}(?:[eE][+-]?\d+)?|nan|NAN|inf|INF)");
             let inner = if let Some((align, fill)) = spec.decimal_padding() {
@@ -194,5 +212,68 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
             format!(r"{sign}(?:\d+\.\d+|\.\d+|\d+)%")
         }
         _ => unreachable!("pattern() called with wrong field type"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::pattern::parse_format_spec;
+    use regex::Regex;
+
+    fn spec_for(fmt: &str) -> FieldSpec {
+        let mut spec = FieldSpec::new();
+        parse_format_spec(fmt, &mut spec).expect("valid format spec");
+        spec
+    }
+
+    #[test]
+    fn comma_flag_is_recorded_on_field_spec() {
+        assert!(spec_for(",d").grouping);
+        assert!(spec_for(",.2f").grouping);
+        assert!(spec_for(",.2F").grouping);
+        assert!(!spec_for("d").grouping);
+        assert!(!spec_for(".2f").grouping);
+    }
+
+    #[test]
+    fn grouped_integer_matches_whole_value_and_rejects_bad_groups() {
+        let pat = pattern(&spec_for(",d"));
+        let full = Regex::new(&format!("^{pat}$")).unwrap();
+        let scan = Regex::new(&pat).unwrap();
+
+        for text in ["1,234", "-1,234", "1,234,567", "123", "1234"] {
+            assert!(full.is_match(text), "expected full match for {text}");
+        }
+        assert!(!full.is_match("1,23"));
+        assert!(!full.is_match("1234,567"));
+
+        let matches: Vec<&str> = scan.find_iter("1,234").map(|m| m.as_str()).collect();
+        assert_eq!(matches, vec!["1,234"]);
+    }
+
+    #[test]
+    fn grouped_float_and_decimal_match_whole_value() {
+        for fmt in [",.2f", ",.2F"] {
+            let pat = pattern(&spec_for(fmt));
+            let full = Regex::new(&format!("^{pat}$")).unwrap();
+            let scan = Regex::new(&pat).unwrap();
+
+            for text in ["1,234.50", "-1,234,567.89", "123.45", "1234.50"] {
+                assert!(
+                    full.is_match(text),
+                    "expected full match for {text} with {fmt}"
+                );
+            }
+            assert!(!full.is_match("1,23.50"));
+
+            let matches: Vec<&str> = scan.find_iter("1,234.50").map(|m| m.as_str()).collect();
+            assert_eq!(matches, vec!["1,234.50"]);
+        }
+
+        let pat0 = pattern(&spec_for(",.0f"));
+        let full0 = Regex::new(&format!("^{pat0}$")).unwrap();
+        assert!(full0.is_match("1,234"));
+        assert!(full0.is_match("1,234.0"));
     }
 }
