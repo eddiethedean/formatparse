@@ -375,7 +375,7 @@ impl ConverterSnapshot {
 
 pub(crate) fn uses_time_locale(pattern: &str) -> bool {
     pattern.contains('%')
-        && ["%x", "%X", "%c", "%b", "%B", "%a", "%A"]
+        && ["%x", "%X", "%c", "%b", "%B", "%a", "%A", "%p"]
             .iter()
             .any(|code| pattern.contains(code))
 }
