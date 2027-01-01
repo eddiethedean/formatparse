@@ -398,6 +398,40 @@ def test_compiled_trailing_text(benchmark, length):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("length", [64, 1024, 4096])
+@pytest.mark.parametrize(
+    "pattern, suffix, value",
+    [
+        pytest.param("{message} END", " END", None, id="literal"),
+        pytest.param("{message} {id:d}", " 42", 42, id="integer"),
+    ],
+)
+def test_compiled_leading_text(benchmark, length, pattern, suffix, value):
+    """Measure a long leading message independently of trailing text (#301)."""
+    parser = compile(pattern)
+    message = "x" * length
+    text = message + suffix
+    expected = {"message": message}
+    spans = {"message": (0, length)}
+    if value is not None:
+        expected["id"] = value
+        spans["id"] = (length + 1, len(text))
+    result = parser.parse(text)
+    assert result.named == expected
+    assert result.spans == spans
+    benchmark(parser.parse, text)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("pattern", ["{message} END", "{message} {id:d}"])
+def test_compiled_leading_text_miss(benchmark, pattern):
+    parser = compile(pattern)
+    text = "x" * 4096 + " invalid"
+    assert parser.parse(text) is None
+    benchmark(parser.parse, text)
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize(
     "pattern, text, expected",
     [
