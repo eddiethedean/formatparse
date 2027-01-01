@@ -20,6 +20,15 @@ pub(crate) fn int_width_precision_bounds(
     }
 }
 
+/// Minimum number of significant digits required by the integer regex for `spec`.
+///
+/// Used when stripping `=` alignment fill characters so required digits that happen
+/// to equal the fill character are never removed.
+pub fn integer_min_digits(spec: &FieldSpec) -> usize {
+    int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)
+        .map_or(1, |(lo, _)| lo.max(1))
+}
+
 /// Convert strftime format string to regex pattern
 pub fn strftime_to_regex(format_str: &str) -> String {
     strftime_pattern(format_str).0
@@ -50,7 +59,13 @@ pub(crate) fn strftime_pattern_with_locale(
                     'm' => r"\d{1,2}",
                     'd' => r"\d{1,2}",
                     'H' | 'I' => r"\d{1,2}",
-                    'p' => r"(?i:[ap]m)",
+                    'p' => match locale.get(&'p') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"(?i:[ap]m)",
+                    },
                     'f' => r"\d{1,6}",
                     // strptime accepts Z or a signed offset with optional seconds.
                     'z' => {
@@ -58,10 +73,34 @@ pub(crate) fn strftime_pattern_with_locale(
                     }
                     'M' => r"\d{1,2}",
                     'S' => r"\d{1,2}",
-                    'b' | 'h' => r"[A-Za-z]{3}",
-                    'B' => r"[A-Za-z]+",
-                    'a' => r"[A-Za-z]{3}",
-                    'A' => r"[A-Za-z]+",
+                    'b' | 'h' => match locale.get(&'b') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]{3}",
+                    },
+                    'B' => match locale.get(&'B') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]+",
+                    },
+                    'a' => match locale.get(&'a') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]{3}",
+                    },
+                    'A' => match locale.get(&'A') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]+",
+                    },
                     'w' => r"\d",
                     'j' => r"\d{1,3}",
                     'U' | 'W' => r"\d{2}",

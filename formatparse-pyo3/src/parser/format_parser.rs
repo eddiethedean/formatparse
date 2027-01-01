@@ -26,7 +26,6 @@ pub(super) enum FieldKey {
 #[derive(Clone, Copy)]
 pub(super) enum FieldCheck {
     Validate(usize),
-    Conflict(usize),
     Equal(usize, usize),
 }
 
@@ -48,6 +47,8 @@ pub(crate) struct CompiledFields {
     /// Outer regex capture for each field, including unnamed fields.
     pub capture_indices: Vec<usize>,
     pub has_nested_dict_fields: Vec<bool>,
+    /// Scans use the complete layout, so they cannot omit an optional parent.
+    pub(super) has_optional_parent: bool,
     pub nested_parsers: Vec<Option<Arc<FormatParser>>>,
     pub field_count: usize,
     whole_input: bool,
@@ -464,6 +465,12 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
+        let optional = super::optional::OptionalFields::compile(&source.format)?.map(Arc::new);
+        let is_optional = |i: usize| {
+            optional
+                .as_ref()
+                .is_some_and(|o| o.contains(&field_names[i]))
+        };
         let mut first_by_name = HashMap::new();
         let mut repeated_fields = Vec::new();
         let mut checks = Vec::new();
@@ -506,23 +513,34 @@ impl FormatParser {
                     checks.push(FieldCheck::Equal(first, i));
                 }
                 if has_brackets {
-                    use std::ops::Bound::{Excluded, Unbounded};
                     let path = super::parse_field_path(name);
-                    // A descendant creates a dictionary at every prefix. In
-                    // path order the first strictly greater key suffices to
-                    // detect any descendant, even on a repeated field.
-                    if first_by_path
-                        .range::<Vec<String>, _>((Excluded(&path), Unbounded))
-                        .next()
-                        .is_some_and(|(key, _)| key.starts_with(&path))
-                    {
-                        checks.push(FieldCheck::Conflict(i));
-                    }
-                    let original = *first_by_path.entry(path).or_insert(i);
-                    if first == i && original != i {
-                        checks.push(FieldCheck::Equal(original, i));
+                    let original = first_by_path.entry(path).or_insert(i);
+                    if first == i && *original != i {
+                        checks.push(FieldCheck::Equal(*original, i));
+                        // A required alias such as [a] still owns the path
+                        // when an earlier optional {a?} is omitted.
+                        if is_optional(*original) {
+                            *original = i;
+                        }
                     }
                 }
+            }
+        }
+        // Distinct paths sort immediately before their first descendant.
+        // Comparing adjacent entries catches either capture order and skips
+        // repeated names and equivalent bracket spellings.
+        let mut has_optional_parent = false;
+        for ((parent, &i), (child, &j)) in first_by_path.iter().zip(first_by_path.iter().skip(1)) {
+            if child.starts_with(parent) {
+                if is_optional(i) {
+                    has_optional_parent = true;
+                    continue;
+                }
+                return Err(PyValueError::new_err(format!(
+                    "Field '{}' conflicts with '{}': a captured value cannot also be a dictionary parent",
+                    field_names[i].as_deref().unwrap(),
+                    field_names[j].as_deref().unwrap(),
+                )));
             }
         }
         let field_count = field_specs.len();
@@ -536,7 +554,6 @@ impl FormatParser {
                 .strip_prefix('(')
                 .and_then(|s| s.strip_suffix(')'))
                 .is_some_and(|body| !body.contains(['(', ')']));
-        let optional = super::optional::OptionalFields::compile(&source.format)?.map(Arc::new);
         // Bound the extra work on hits. Stop at escaped braces and leave
         // flexible whitespace, Unicode literals and optional layouts to the regex.
         let (mut prefix_len, mut suffix_len) = (0, 0);
@@ -597,6 +614,7 @@ impl FormatParser {
                 normalized_names,
                 capture_indices,
                 has_nested_dict_fields,
+                has_optional_parent,
                 nested_parsers,
                 field_count,
                 whole_input,
@@ -642,7 +660,7 @@ impl FormatParser {
                 custom_converters: extra_types.as_ref().unwrap_or(&empty),
                 evaluation: &evaluation,
             };
-            let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref());
+            let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref())?;
             while let Some(captures) = cursor.next(regex, string)? {
                 if let Some(result) = cursor
                     .resolve(captures, regex, string, &ctx, None)
