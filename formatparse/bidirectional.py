@@ -251,6 +251,35 @@ def _constraints_from_parser(parser: FormatParser) -> List[FieldConstraint]:
     return constraints
 
 
+_EXPLICIT_PRESENTATION_RE = re.compile(
+    r"(?:.?[<>=^])?[+ -]?#?0?[0-9]*,?(?:\.[0-9]+)?([seEgG%])", re.DOTALL
+)
+
+
+def _explicit_presentations(
+    pattern: str, field_count: int
+) -> list[tuple[str, str | None]]:
+    try:
+        fields = [
+            (spec, conversion)
+            for _, name, spec, conversion in Formatter().parse(pattern)
+            if name is not None
+        ]
+    except ValueError:
+        return []
+    if len(fields) != field_count:
+        return []
+    return [
+        (
+            match.group(1)
+            if (match := _EXPLICIT_PRESENTATION_RE.fullmatch(spec))
+            else "",
+            conversion,
+        )
+        for spec, conversion in fields
+    ]
+
+
 class BidirectionalPattern:
     """A bidirectional pattern that can parse and format strings.
 
@@ -294,6 +323,9 @@ class BidirectionalPattern:
         self._extra_types: Optional[ExtraTypes] = extra_types
         self._field_constraints: List[FieldConstraint] = _constraints_from_parser(
             self._parser
+        )
+        self._presentations = _explicit_presentations(
+            pattern, len(self._field_constraints)
         )
 
     def parse(
@@ -374,6 +406,11 @@ class BidirectionalPattern:
         """
         Validate values against format constraints.
 
+        Explicit string fields require strings (or a string conversion).
+        Scientific, general-number and percentage fields require int, float or
+        Decimal values. Fields without a presentation code stay unconstrained
+        by type.
+
         Args:
             values: Dict (for named fields), tuple or list (for positional), or ParseResult
 
@@ -434,6 +471,23 @@ class BidirectionalPattern:
                 elif field_type == "f" and not isinstance(value, (int, float)):
                     errors.append(
                         f"Field '{field_name or i}': expected float, got {type(value).__name__}"
+                    )
+
+            if self._presentations:
+                presentation, conversion = self._presentations[i]
+                converts_to_string = conversion in ("s", "r", "a")
+                value_type = "str" if converts_to_string else type(value).__name__
+                if presentation == "s" and not (
+                    converts_to_string or isinstance(value, str)
+                ):
+                    errors.append(
+                        f"Field '{field_name or i}': expected str, got {value_type}"
+                    )
+                elif presentation in ("e", "E", "g", "G", "%") and (
+                    converts_to_string or not isinstance(value, (int, float, Decimal))
+                ):
+                    errors.append(
+                        f"Field '{field_name or i}': expected a number, got {value_type}"
                     )
 
             # Width/precision validation for strings
