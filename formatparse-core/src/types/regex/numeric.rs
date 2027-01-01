@@ -108,7 +108,7 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                 if let Some((lo, hi)) = width_precision {
                     // Both width and precision: bounded digit count (formatparse#82 / parse#107).
                     format!("{sign}{padding}{DECIMAL_DIGIT}{{{lo},{hi}}}")
-                } else if let Some(width) = spec.width {
+                } else if let Some(width) = spec.width.filter(|&w| w > 0) {
                     // Zero-padded: if width is specified, match 1 to width digits
                     // This allows unpadded values (e.g., '9' for {c:02d}) but rejects values exceeding width
                     format!("{sign}{padding}{DECIMAL_DIGIT}{{1,{width}}}")
