@@ -91,6 +91,8 @@ pub(crate) fn values_equal(a: &RawValue, b: &RawValue) -> Result<bool, String> {
         // exact mixed comparison, including integers above 2**53.
         (RawValue::Integer(_), RawValue::Float(_))
         | (RawValue::Float(_), RawValue::Integer(_))
+        | (RawValue::BigInteger(..), _)
+        | (_, RawValue::BigInteger(..))
         | (RawValue::Decimal(_), RawValue::Decimal(_)) => {
             return pyo3::Python::attach(|py| -> pyo3::PyResult<bool> {
                 super::repeated_equal(py, &a.to_py_object(py)?, &b.to_py_object(py)?, true)
