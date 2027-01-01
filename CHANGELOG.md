@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Accept scientific notation with an integer mantissa, such as `1e5` and `-2e+3`, in `e` and `E` fields (#312).
 - Raise `RuntimeError` (with the original `StopIteration` as its cause and the capture context) when a converter raises `StopIteration` during `findall_iter`, instead of ending the loop as if the text were exhausted (#316).
 - **Breaking:** `extra_types` (and `with_pattern` converters) now match the exact presentation code of a field. A converter registered under `d` no longer changes `x`, `X`, `o`, `b` or `i` fields, and `e`/`g` converters no longer apply to `E`/`G` fields. Register the exact code you want to override, for example `{"i": ...}`, `{"E": ...}` or `{"G": ...}` (#318).
+- Convert positive scientific-notation numbers written with a space sign, such as `{: e}` on `" 4.2e+01"`, instead of raising `ValueError` (#323).
 - Preserve plain integers beyond the signed 64-bit range in `g` and `G` fields. For example, `9223372036854775809` now returns the exact Python `int` (#212).
 - Preserve the minus sign when parsing or searching for numbers with the `+` flag, such as `{amount:+d}` (#167).
 - Match all digits of ungrouped numbers when scanning with `n` fields. For example, `findall("{count:n}", "1234")` now returns a single match for `1234` (#168, #305).

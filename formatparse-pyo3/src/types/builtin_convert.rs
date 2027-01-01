@@ -239,7 +239,7 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
                 )),
             }
         }
-        FieldType::Scientific => match value.parse::<f64>() {
+        FieldType::Scientific => match value.trim().parse::<f64>() {
             Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Float(n)),
             Err(_) => ConvertOutcome::Err(format!(
                 "Could not convert '{}' to scientific notation",
