@@ -35,7 +35,7 @@ pub(crate) fn findall_matches(
     if !has_custom_converters && evaluate_result && !has_nested_dicts && !has_nested_format_fields {
         let mut raw_results = Vec::new();
         let search_regex = parser.get_search_regex(case_sensitive);
-        let mut cursor = ScanCursor::new(&parser.fields, extra_types);
+        let mut cursor = ScanCursor::new(&parser.fields, extra_types)?;
         let mut raw_path_failed = false;
 
         while !at_limit(raw_results.len()) {
@@ -67,7 +67,7 @@ pub(crate) fn findall_matches(
     Python::attach(|py| -> PyResult<Py<PyAny>> {
         let search_regex = parser.get_search_regex(case_sensitive);
         let mut results = Vec::new();
-        let mut cursor = ScanCursor::new(&parser.fields, extra_types);
+        let mut cursor = ScanCursor::new(&parser.fields, extra_types)?;
         let evaluation = crate::match_rs::Evaluation::new(evaluate_result, extra_types)?;
         let empty = HashMap::new();
         let ctx = CapturedMatchContext {

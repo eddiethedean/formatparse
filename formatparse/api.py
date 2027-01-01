@@ -73,7 +73,8 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
     :raises RepeatedNameError: If a repeated field name has mismatched types
     :raises PatternParseMismatch: For some malformed patterns (missing ``}`` after a field);
         subclass of :exc:`ValueError`. :func:`parse` returns ``None`` for the same pattern.
-    :raises ValueError: For other invalid patterns or internal errors
+    :raises ValueError: If a required field is also a dictionary parent
+        (for example, ``{a} {a[b]}``), or for other invalid patterns or internal errors
 
     **Pickling:** A :class:`FormatParser` only round-trips the pattern string.
     If you compiled with ``extra_types``, unpickling yields a parser **without**
@@ -151,7 +152,9 @@ def parse(
 
     This function parses a string according to a format pattern and extracts
     named or positional fields from it. The pattern syntax is based on Python's
-    format() function syntax.
+    format() function syntax. General numeric fields (``g`` and ``G``) return an
+    exact Python ``int`` for plain integers and a ``float`` for numbers with a
+    decimal point or exponent, infinity and NaN.
 
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
     :type pattern: str

@@ -8,6 +8,11 @@ build:
   tools:
     python: "3.12"
     rust: "latest"
+  jobs:
+    pre_install:
+      # RTD's "latest" can differ from the toolchain pinned in rust-toolchain.toml.
+      - rustup toolchain install --no-self-update
+      - rustup component add cargo rustc rust-std
 
 sphinx:
   configuration: docs/conf.py

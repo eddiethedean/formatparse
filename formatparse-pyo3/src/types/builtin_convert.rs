@@ -8,6 +8,7 @@ use formatparse_core::{FieldSpec, FieldType};
 pub enum ConvertedScalar {
     String(String),
     Integer(i64),
+    BigInteger(String, char),
     Float(f64),
     Decimal(String),
     Boolean(bool),
@@ -192,6 +193,11 @@ fn normalize_unicode_decimal_digits(value: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+pub(crate) fn is_plain_integer(text: &str) -> bool {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Convert captured text for builtin field types without Python callables.
 pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
     match &spec.field_type {
@@ -282,6 +288,12 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
                 ConvertOutcome::Ok(ConvertedScalar::Float(f64::NEG_INFINITY))
             } else if let Ok(n) = trimmed.parse::<i64>() {
                 ConvertOutcome::Ok(ConvertedScalar::Integer(n))
+            } else if is_plain_integer(trimmed) {
+                // Preserve the digits for Python's int even when the value exceeds i64.
+                ConvertOutcome::Ok(ConvertedScalar::BigInteger(
+                    trimmed.to_owned(),
+                    spec.original_type_char.unwrap_or('g'),
+                ))
             } else if let Ok(n) = trimmed.parse::<f64>() {
                 ConvertOutcome::Ok(ConvertedScalar::Float(n))
             } else {
@@ -322,6 +334,7 @@ impl ConvertedScalar {
         match self {
             ConvertedScalar::String(s) => s.into_py_any(py),
             ConvertedScalar::Integer(n) => n.into_py_any(py),
+            ConvertedScalar::BigInteger(s, _) => crate::types::conversion::int_from_text(py, s),
             ConvertedScalar::Float(f) => f.into_py_any(py),
             ConvertedScalar::Decimal(s) => crate::types::conversion::decimal_from_text(py, s),
             ConvertedScalar::Boolean(b) => b.into_py_any(py),
@@ -333,6 +346,7 @@ impl ConvertedScalar {
         match self {
             ConvertedScalar::String(s) => RawValue::String(s.clone()),
             ConvertedScalar::Integer(n) => RawValue::Integer(*n),
+            ConvertedScalar::BigInteger(s, spec) => RawValue::BigInteger(s.clone(), *spec),
             ConvertedScalar::Float(f) => RawValue::Float(*f),
             ConvertedScalar::Decimal(s) => RawValue::Decimal(s.clone()),
             ConvertedScalar::Boolean(b) => RawValue::Boolean(*b),
