@@ -134,11 +134,19 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                         format!("{sign}{padding}(?:0[bB]{BINARY_DIGIT}+|{BINARY_DIGIT}+)")
                     }
                     _ => {
-                        // Decimal: optional leading whitespace before digits (parse#133 / #81)
-                        // so values like "    0" match like str.format padding, without widening
-                        // the 0x/0o/0b branches.
+                        // Decimal: accept leading whitespace before the sign for default
+                        // right-aligned width fields (issue #307), plus between sign and
+                        // digits (parse#133 / #81), without widening 0x/0o/0b branches.
+                        let leading = if spec.width.is_some()
+                            && spec.alignment.is_none()
+                            && spec.fill.is_none()
+                        {
+                            r"[ \t]*"
+                        } else {
+                            ""
+                        };
                         format!(
-                            r"{sign}{padding}(?:0[xX]{HEX_DIGIT}+|0[oO]{OCTAL_DIGIT}+|0[bB]{BINARY_DIGIT}+|[ \t]*{DECIMAL_DIGIT}+)"
+                            r"{leading}{sign}{padding}(?:0[xX]{HEX_DIGIT}+|0[oO]{OCTAL_DIGIT}+|0[bB]{BINARY_DIGIT}+|[ \t]*{DECIMAL_DIGIT}+)"
                         )
                     }
                 }
