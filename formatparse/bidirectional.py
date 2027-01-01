@@ -106,6 +106,65 @@ class _FixedDecimal:
         return format(self.value, spec)
 
 
+_FIELD_TOKEN_RE = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
+_OPTIONAL_NAME_RE = re.compile(r"[^\W\d]\w*\?")
+
+
+def _escaped_braces_prefix(separator: str) -> str:
+    """Keep the literal ``{{`` / ``}}`` escapes of a separator that is being dropped."""
+    idx = max(separator.rfind("{{"), separator.rfind("}}"))
+    return separator[: idx + 2] if idx != -1 else ""
+
+
+def _resolve_optional_layout(pattern: str, named: Dict[str, Any]) -> str:
+    """Resolve optional ``{name?}`` placeholders to plain names or drop omitted segments."""
+    tokens = list(_FIELD_TOKEN_RE.finditer(pattern))
+    fields = [m for m in tokens if m.group(1) is not None]
+    if not fields:
+        return pattern
+
+    parsed: List[Tuple[re.Match[str], str, str, bool]] = []
+    has_optional = False
+    for m in fields:
+        inner = m.group(1)
+        # Split field name from optional !conversion / :format_spec.
+        sep_idx = len(inner)
+        for ch in ("!", ":"):
+            idx = inner.find(ch)
+            if idx != -1 and idx < sep_idx:
+                sep_idx = idx
+        field_name = inner[:sep_idx]
+        suffix = inner[sep_idx:]
+        # Only a plain ``{name?}`` is optional for the parser; ``{b?:d}``,
+        # ``{?}`` and ``{0?}`` are required fields.
+        is_optional = not suffix and _OPTIONAL_NAME_RE.fullmatch(field_name) is not None
+        if field_name.endswith("?"):
+            has_optional = True
+            field_name = field_name[:-1]
+        parsed.append((m, field_name, suffix, is_optional))
+
+    if not has_optional:
+        return pattern
+
+    out: List[str] = [pattern[: parsed[0][0].start()]]
+    first = True
+    prev_end = parsed[0][0].start()
+    for m, field_name, suffix, is_optional in parsed:
+        separator = pattern[prev_end : m.start()]
+        prev_end = m.end()
+        if is_optional and (field_name not in named or named[field_name] is None):
+            out.append(_escaped_braces_prefix(separator))
+            continue
+        if not first:
+            out.append(separator)
+        else:
+            out.append(_escaped_braces_prefix(separator))
+        first = False
+        out.append(f"{{{field_name}{suffix}}}")
+    out.append(pattern[prev_end:])
+    return "".join(out)
+
+
 def _prepare_capture_pattern(pattern: str) -> tuple[str, list[int]]:
     """Use one slot per positional capture, retaining indices for direct calls."""
     if not re.search(r"\{[0-9]+[!:}]", pattern):
@@ -165,7 +224,8 @@ def _format_args_kwargs(
         elif pos_idx < len(fixed):
             args.append(operand(fixed[pos_idx], constraint))
             pos_idx += 1
-    return pattern.format(*args, **kwargs)
+    resolved = _resolve_optional_layout(pattern, named)
+    return resolved.format(*args, **kwargs)
 
 
 def _constraints_from_parser(parser: FormatParser) -> List[FieldConstraint]:
