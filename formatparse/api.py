@@ -808,16 +808,16 @@ def search(
         >>> result is None
         True
     """
-    # Validate pos parameter - handle negative values
+    # Negative bounds count from the end, as in string[pos:endpos] (#226)
     if pos < 0:
-        pos = 0
+        pos = max(len(string) + pos, 0)
     if pos > len(string):
         return None
 
     # Validate endpos parameter
     if endpos is not None:
         if endpos < 0:
-            endpos = 0
+            endpos = max(len(string) + endpos, 0)
         if endpos > len(string):
             endpos = len(string)
         if endpos < pos:

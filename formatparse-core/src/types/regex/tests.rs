@@ -699,6 +699,46 @@ fn test_field_spec_integer_decimal_width_2_precision_5() {
 }
 
 #[test]
+fn test_field_spec_integer_zero_width_or_precision_bounds() {
+    let custom = HashMap::new();
+    for (pattern_str, letters) in [
+        ("{x:2.0d}", "abc"),
+        ("{x:00.2d}", "abc"),
+        ("{x:2.0x}", "zzz"),
+    ] {
+        let (full, search, ..) =
+            crate::parser::pattern::parse_pattern(pattern_str, &custom, false, 0).unwrap();
+        let full_re = Regex::new(&full).unwrap();
+        let search_re = Regex::new(&search).unwrap();
+
+        assert!(
+            !full_re.is_match("").unwrap(),
+            "{pattern_str} matched empty"
+        );
+        assert!(!full_re.is_match("+").unwrap(), "{pattern_str} matched '+'");
+        assert!(!full_re.is_match("-").unwrap(), "{pattern_str} matched '-'");
+        assert_eq!(
+            search_re.find_iter(letters).count(),
+            0,
+            "{pattern_str} matched letters in {letters:?}"
+        );
+    }
+
+    // Zero-padded zero width with positive precision preserves the upper bound.
+    let (full, ..) = crate::parser::pattern::parse_pattern("{x:00.2d}", &custom, false, 0).unwrap();
+    let re = Regex::new(&full).unwrap();
+    assert!(re.is_match("7").unwrap());
+    assert!(re.is_match("42").unwrap());
+    assert!(!re.is_match("123").unwrap());
+
+    // Zero precision with non-zero-padded width accepts any number of digits.
+    let (full, ..) = crate::parser::pattern::parse_pattern("{x:2.0d}", &custom, false, 0).unwrap();
+    let re = Regex::new(&full).unwrap();
+    assert!(re.is_match("7").unwrap());
+    assert!(re.is_match("12345").unwrap());
+}
+
+#[test]
 fn test_right_aligned_width_gt_precision_rejects_fill_in_content_branch() {
     // Issue #317 + PR #331 review: full-width fill branch must require non-fill
     // content characters so over-padded inputs do not match blank or truncated values.

@@ -219,6 +219,52 @@ fn following_field_is_greedy(mut chars: std::iter::Peekable<std::str::Chars>) ->
     }
 }
 
+/// Returns true when the next field is a float/decimal with width and precision
+/// (e.g. `{:5.1f}`, `{value:5.1F}`), whose leading padding must not be consumed
+/// by a preceding greedy width-only string (issue #311).
+fn following_field_is_padded_float(mut chars: std::iter::Peekable<std::str::Chars>) -> bool {
+    loop {
+        if chars.find(|c| !c.is_whitespace()) != Some('}')
+            || chars.find(|c| !c.is_whitespace()) != Some('{')
+        {
+            return false;
+        }
+        if chars.next_if_eq(&'{').is_none() {
+            let field: String = chars.take_while(|&c| c != '}').collect();
+            let Some((_, spec_str)) = field.split_once(':') else {
+                return false;
+            };
+            return spec_str.contains('.') && matches!(spec_str.chars().last(), Some('f' | 'F'));
+        }
+    }
+}
+
+/// Returns true when any later field in the pattern is a float/decimal with a
+/// width (e.g. `{:5.1f}`, `{:12.3F}`). Only then can earlier width-only string
+/// columns lose their boundaries to the float's padding (issue #311).
+fn later_field_is_padded_float(mut chars: std::iter::Peekable<std::str::Chars>) -> bool {
+    while let Some(c) = chars.next() {
+        if c != '{' {
+            continue;
+        }
+        if chars.next_if_eq(&'{').is_some() {
+            continue;
+        }
+        let field: String = chars.by_ref().take_while(|&c| c != '}').collect();
+        let Some((_, spec_str)) = field.split_once(':') else {
+            continue;
+        };
+        if !matches!(spec_str.chars().last(), Some('f' | 'F')) {
+            continue;
+        }
+        let width_part = spec_str.split('.').next().unwrap_or("");
+        if width_part.chars().any(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
 enum OffsetSuffixEnd {
     End,
     Literal(String),
@@ -439,11 +485,12 @@ fn parse_pattern_with_boundary(
                 let had_leading_literal = !literal.trim().is_empty();
 
                 // Flush literal part
-                if !literal.is_empty() {
+                let literal_had_trailing_whitespace = if !literal.is_empty() {
                     allows_empty_default_string_match = false;
                     // If literal ends with whitespace, make it flexible to allow multiple spaces
                     // But use \s+ (one or more) instead of \s* (zero or more) to ensure we consume the space
-                    let escaped = if literal.trim_end() != literal {
+                    let has_trailing_ws = literal.trim_end() != literal;
+                    let escaped = if has_trailing_ws {
                         // Literal ends with whitespace - replace trailing whitespace with \s+
                         // to allow one or more spaces (ensures we consume at least one space)
                         let trimmed = literal.trim_end();
@@ -456,10 +503,29 @@ fn parse_pattern_with_boundary(
                     };
                     regex_parts.push(escaped);
                     literal.clear();
-                }
+                    has_trailing_ws
+                } else {
+                    false
+                };
 
                 // Parse field specification
                 let (mut spec, name) = parse_field(&mut chars, nesting_depth)?;
+                // Avoid consuming leading padding belonging to a width-only string
+                // or a width-padded float/decimal field (issue #311).
+                // Strings are only adjusted when a padded float follows, so patterns
+                // without one keep their existing separator behaviour.
+                if literal_had_trailing_whitespace
+                    && ((matches!(spec.field_type, FieldType::String)
+                        && spec.width.is_some()
+                        && spec.precision.is_none()
+                        && spec.alignment.is_none()
+                        && later_field_is_padded_float(chars.clone()))
+                        || (matches!(spec.field_type, FieldType::Float) && spec.width.is_some()))
+                {
+                    if let Some(last) = regex_parts.last_mut() {
+                        last.push('?');
+                    }
+                }
                 let child = composed_child(&spec, composed_types);
                 let raw_regex = match (&spec.field_type, child) {
                     (FieldType::Custom(name), None) => custom_patterns.get(name),
@@ -572,12 +638,22 @@ fn parse_pattern_with_boundary(
                 {
                     crate::types::regex::strftime_pattern_with_locale(fmt, locale).0
                 } else {
-                    spec.to_regex_pattern_with_context(
+                    let mut p = spec.to_regex_pattern_with_context(
                         custom_patterns,
                         next_field_is_greedy,
                         allow_empty_delimited,
                         offset_boundary,
-                    )
+                    );
+                    if matches!(spec.field_type, FieldType::String)
+                        && spec.width.is_some()
+                        && spec.precision.is_none()
+                        && spec.alignment.is_none()
+                        && following_field_is_padded_float(chars.clone())
+                        && p.ends_with(",}")
+                    {
+                        p.push('?');
+                    }
+                    p
                 };
                 let la_raw = spec.regex_lookahead.as_deref().unwrap_or("");
                 let (lb_prefix, body, la_emit) =
@@ -1074,8 +1150,9 @@ pub fn parse_format_spec(format_spec: &str, spec: &mut FieldSpec) -> Result<(), 
         }
     }
 
-    // Parse comma (thousands separator) - skip for now
+    // Parse comma (thousands separator)
     if chars.peek() == Some(&',') {
+        spec.grouping = true;
         chars.next();
     }
 
@@ -1233,5 +1310,75 @@ mod normalize_field_name_tests {
     fn deep_nested_brackets_normalize() {
         let mut m = HashMap::new();
         assert_eq!(normalize_field_name("a[b[c[d]]]", &mut m, &[]), "a_b_c_d");
+    }
+}
+
+#[cfg(test)]
+mod width_float_boundary_tests {
+    use super::parse_pattern;
+    use std::collections::HashMap;
+
+    fn capture_groups(pattern: &str, text: &str) -> Vec<String> {
+        let (anchored, ..) = parse_pattern(pattern, &HashMap::new(), true, 0).unwrap();
+        let re = regex::Regex::new(&anchored).unwrap();
+        let caps = re
+            .captures(text)
+            .unwrap_or_else(|| panic!("pattern {pattern:?} ({anchored}) did not match {text:?}"));
+        (1..caps.len())
+            .map(|i| caps.get(i).unwrap().as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn string_does_not_consume_padded_float_whitespace() {
+        assert_eq!(capture_groups("{:1} {:5.1f}", "A   1.2"), ["A", "  1.2"]);
+        assert_eq!(
+            capture_groups("{:3} {:6.1f}", "A      1.2"),
+            ["A  ", "   1.2"]
+        );
+        assert_eq!(
+            capture_groups("{key:1} {value:5.1F}", "A   1.2"),
+            ["A", "  1.2"]
+        );
+    }
+
+    #[test]
+    fn multi_column_record_preserves_field_boundaries() {
+        assert_eq!(
+            capture_groups(
+                " {:4} {:2} {:4} {:1} {:12.3f}",
+                " URUM  A    1 P   193030.186"
+            ),
+            ["URUM", " A", "   1", "P", "  193030.186"]
+        );
+    }
+
+    #[test]
+    fn width_filling_signed_and_longer_strings_still_parse() {
+        assert_eq!(capture_groups("{:1} {:5.1f}", "A 123.4"), ["A", "123.4"]);
+        assert_eq!(capture_groups("{:1} {:+6.1f}", "A   +1.2"), ["A", "  +1.2"]);
+        assert_eq!(
+            capture_groups("{:1} {:5.1f}", "ABC   1.2"),
+            ["ABC", "  1.2"]
+        );
+        assert_eq!(
+            capture_groups("{:1} {:5.1f}", "A B   1.2"),
+            ["A B", "  1.2"]
+        );
+    }
+
+    #[test]
+    fn width_only_strings_without_a_padded_float_are_unchanged() {
+        assert_eq!(capture_groups("v: {:3}", "v:     hello"), ["hello"]);
+        assert_eq!(
+            capture_groups("name: {:5} {:d}", "name:    Bob   5"),
+            ["Bob  ", "5"]
+        );
+        assert_eq!(capture_groups("id {:5}", "id\t\tabcde"), ["abcde"]);
+    }
+
+    #[test]
+    fn unconstrained_string_separator_stays_greedy() {
+        assert_eq!(capture_groups("{} {}", "a   b"), ["a", "b"]);
     }
 }
