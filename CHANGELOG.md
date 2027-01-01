@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Match all digits of ungrouped numbers when scanning with `n` fields. For example, `findall("{count:n}", "1234")` now returns a single match for `1234` (#168, #305).
 - Treat lists like tuples in positional `BidirectionalPattern.format()` and `validate()`, including parsed `fixed` values (#136).
 - Keep numbered fields in capture order when formatting parsed results, including conversions, sparse indices and repeated indices. Tuples and lists still use the field numbers as indices (#213).
+- Reject width and precision values above 1000 even when the value overflows a machine-sized integer (#188).
 
 ### Changed
 
