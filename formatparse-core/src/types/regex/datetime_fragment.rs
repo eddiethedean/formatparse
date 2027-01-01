@@ -255,8 +255,10 @@ pub(crate) fn pattern(spec: &FieldSpec, offset_boundary: OffsetBoundary) -> Stri
     match &spec.field_type {
         FieldType::DateTimeISO => {
             // ISO 8601 format: YYYY-MM-DD, YYYY-MM-DDTHH:MM, YYYY-MM-DDTHH:MM:SS, etc.
-            // Supports various separators and timezone formats (with optional space before timezone)
-            r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(?:\s*[Zz]|\s*[+-]\d{2}:?\d{2}|\s*[+-]\d{4})?".to_string()
+            // Attach optional timezone to the time component and require Z to follow
+            // the time directly so scans do not consume prose or dates while keeping
+            // UTC markers followed by `_` or digits.
+            r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|\s*[+-]\d{2}:?\d{2}|\s*[+-]\d{4})?)?".to_string()
         }
         FieldType::DateTimeRFC2822 => {
             // RFC2822: Mon, 21 Nov 2011 10:21:36 +1000 or +10:00 (optional weekday)

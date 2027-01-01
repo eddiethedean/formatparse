@@ -6,12 +6,11 @@ use crate::match_rs::Evaluation;
 use crate::types::builtin_convert::{convert_builtin_scalar, ConvertOutcome, ConvertedScalar};
 use crate::types::conversion::{converter_key, validate_alignment_precision_for_capture};
 use formatparse_core::parser::pattern::{parse_field, parse_field_path};
-use lru::LruCache;
+use hashlink::LruCache;
 use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,7 +22,7 @@ const MAX_LAYOUTS: usize = 64;
 const LAYOUT_CACHE_SIZE: usize = 256;
 type LayoutCache = LruCache<(u64, usize), Arc<FormatParser>>;
 static LAYOUTS: Lazy<Mutex<LayoutCache>> =
-    Lazy::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(LAYOUT_CACHE_SIZE).unwrap())));
+    Lazy::new(|| Mutex::new(LruCache::new(LAYOUT_CACHE_SIZE)));
 static NEXT_PARENT_ID: AtomicU64 = AtomicU64::new(0);
 
 pyo3::create_exception!(
@@ -134,7 +133,9 @@ impl OptionalFields {
                 out.push_str(separator);
             }
             first = false;
-            if field.optional {
+            // Keep optional markers when the shorter layout must distinguish
+            // an optional dictionary parent from a required capture.
+            if field.optional && !self.has_dictionary_roots() {
                 out.push_str(&pattern[field.range.start..field.range.end - 2]);
                 out.push('}');
             } else {
@@ -157,9 +158,20 @@ impl OptionalFields {
             return Ok(parser);
         }
         let parser = Arc::new(parent.shorter_layout(self.layout(&parent.pattern, keep))?);
-        // Release the mutex before dropping evicted parsers. A converter's
-        // Python finalizer can re-enter parsing.
-        let evicted = lock().push(key, Arc::clone(&parser));
+        let mut cache = lock();
+        // Another thread can populate this layout during compilation.
+        if let Some(existing) = cache.get(&key) {
+            return Ok(Arc::clone(existing));
+        }
+        // Evict explicitly so a Python finalizer can re-enter parsing after
+        // the lock is released, even when the cache is full.
+        let evicted = if cache.len() == cache.capacity() {
+            cache.remove_lru()
+        } else {
+            None
+        };
+        cache.insert(key, Arc::clone(&parser));
+        drop(cache);
         drop(evicted);
         Ok(parser)
     }
@@ -237,16 +249,21 @@ impl OptionalFields {
             if let ConvertOutcome::Ok(scalar) = convert_builtin_scalar(spec, value) {
                 let converted = match scalar.to_py_object(ctx.py) {
                     Ok(value) => value,
-                    Err(err)
-                        if matches!(scalar, ConvertedScalar::Decimal(_))
-                            && crate::conversion_context::is_conversion_error(ctx.py, &err) =>
-                    {
-                        // A deferred match can still override F. Its chosen layout
-                        // will be checked again when the caller evaluates it.
+                    Err(err) if crate::error::is_recoverable(ctx.py, &err) => {
+                        let specifier = match scalar {
+                            ConvertedScalar::Decimal(_) => 'F',
+                            ConvertedScalar::BigInteger(_, specifier) => specifier,
+                            _ => return Err(err),
+                        };
+                        // Deferred matches can still override the converter.
                         let Evaluation::Eager(state) = ctx.evaluation else {
                             continue;
                         };
-                        state.record(name.clone(), "F".to_owned(), Some((cap.start(), cap.end())));
+                        state.record(
+                            name.clone(),
+                            specifier.to_string(),
+                            Some((cap.start(), cap.end())),
+                        );
                         return Err(err);
                     }
                     Err(err) => return Err(err),
@@ -283,7 +300,7 @@ impl OptionalFields {
         for (i, name) in fields.field_names.iter().enumerate() {
             if !self.contains(name) {
                 let empty = match matched {
-                    LayoutMatch::EmptyDefaultStrings => true,
+                    LayoutMatch::Direct(range) => range.is_empty(),
                     LayoutMatch::Regex(captures) => {
                         fields.capture(captures, i).is_some_and(|cap| {
                             if parser.capture_remainder && i + 1 == fields.field_count {

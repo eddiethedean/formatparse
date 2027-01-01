@@ -1,9 +1,10 @@
+use super::field_filter::FieldFilter;
 use crate::match_rs::Evaluation;
 use crate::parser::matching::{
     capture::strftime_merge_leader_per_field, field_capture_count, match_layout,
     CapturedMatchContext, GroupCount, LayoutMatch, RegexMatchContext,
 };
-use crate::pattern_cache::ConverterSnapshot;
+use crate::pattern_cache::{ConverterSnapshot, FunctionPattern};
 use crate::result::ParseResult;
 use fancy_regex::Regex;
 use formatparse_core::parser::pattern::ComposedPattern;
@@ -14,7 +15,7 @@ use pyo3::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
-pub(super) type Converters = HashMap<String, Py<PyAny>>;
+pub(crate) type Converters = HashMap<String, Py<PyAny>>;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FieldKey {
@@ -25,7 +26,6 @@ pub(super) enum FieldKey {
 #[derive(Clone, Copy)]
 pub(super) enum FieldCheck {
     Validate(usize),
-    Conflict(usize),
     Equal(usize, usize),
 }
 
@@ -47,8 +47,234 @@ pub(crate) struct CompiledFields {
     /// Outer regex capture for each field, including unnamed fields.
     pub capture_indices: Vec<usize>,
     pub has_nested_dict_fields: Vec<bool>,
+    /// Scans use the complete layout, so they cannot omit an optional parent.
+    pub(super) has_optional_parent: bool,
     pub nested_parsers: Vec<Option<Arc<FormatParser>>>,
     pub field_count: usize,
+    whole_input: bool,
+    prefix_len: usize,
+    suffix_len: usize,
+    field_filter: Option<Box<FieldFilter>>,
+    literal_field: Option<Box<LiteralField>>,
+}
+
+const MAX_LITERAL_CHECK: usize = 32;
+
+/// A single self-contained capture between fixed ASCII literals.
+struct LiteralField {
+    prefix: usize,
+    suffix: usize,
+    anchored: String,
+    sensitive: OnceLock<Option<Regex>>,
+    insensitive: OnceLock<Option<Regex>>,
+}
+
+impl LiteralField {
+    fn compile(format: &str, regex: &str, prefix: usize, suffix: usize) -> Option<Self> {
+        // Verify that removing the exact escaped literals leaves just the
+        // field wrapper. Escaped braces and flexible whitespace can add terms.
+        let group = regex
+            .strip_prefix(&regex::escape(&format[..prefix]))?
+            .strip_suffix(&regex::escape(&format[format.len() - suffix..]))?;
+        if !matches!(
+            fancy_regex::Expr::parse_tree(group).ok()?.expr,
+            fancy_regex::Expr::Group(_)
+        ) {
+            return None;
+        }
+        Some(Self {
+            prefix,
+            suffix,
+            anchored: format!("^{group}$"),
+            sensitive: OnceLock::new(),
+            insensitive: OnceLock::new(),
+        })
+    }
+
+    fn rejects_field_start(&self, format: &[u8], string: &str, fields: &CompiledFields) -> bool {
+        let filter = fields.field_filter.as_deref();
+        // For a short suffix the ordinary class filter and literal checks
+        // suffice. Avoid walking a folded prefix just to skip the sample.
+        if filter.is_some() && self.suffix <= MAX_LITERAL_CHECK {
+            return false;
+        }
+        let Some((prefix, mut rest)) = string.as_bytes().split_at_checked(self.prefix) else {
+            return true;
+        };
+        // An ASCII literal consumes one character per byte even when a
+        // case fold such as K uses more bytes in the input. The full regex
+        // still decides whether those characters actually match.
+        if !prefix.is_ascii() {
+            let mut chars = string.chars();
+            if chars.nth(self.prefix - 1).is_none() {
+                return true;
+            }
+            rest = chars.as_str().as_bytes();
+        }
+        let Some(width) = rest.len().checked_sub(self.suffix) else {
+            return true;
+        };
+        if let Some(filter) = filter {
+            if filter.rejects_start(&rest[..width]) {
+                return true;
+            }
+        } else {
+            // Only integers use this layout without a character class.
+            // Custom fills and zero-length precision bounds need the regex.
+            let spec = &fields.field_specs[0];
+            if spec.fill.is_some() || spec.precision.is_some() {
+                return false;
+            }
+            let valid_start = match rest.first() {
+                Some(b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t') => true,
+                Some(b'a'..=b'f' | b'A'..=b'F') => {
+                    matches!(spec.original_type_char, Some('x' | 'X'))
+                }
+                _ => false,
+            };
+            if !valid_start {
+                return true;
+            }
+        }
+
+        // Sample the field before scanning a long suffix. Stop at its
+        // first possible start since a fold can move that boundary left.
+        if width <= 1 || self.suffix <= MAX_LITERAL_CHECK {
+            return false;
+        }
+        let suffix_start = format[format.len() - self.suffix];
+        let mut sample = rest[..width.min(MAX_LITERAL_CHECK)]
+            .iter()
+            .copied()
+            .take_while(|b| b.is_ascii() && !b.eq_ignore_ascii_case(&suffix_start));
+        if let Some(filter) = filter {
+            sample.any(|b| !filter.allows_byte(b))
+        } else {
+            // Allow all integer radices, signs and whitespace in any order.
+            sample.any(|b| {
+                !b.is_ascii_hexdigit()
+                    && !matches!(b, b'x' | b'X' | b'o' | b'O' | b'+' | b'-' | b' ' | b'\t')
+            })
+        }
+    }
+
+    // Only build the requested mode after both literals match. Remember a
+    // failed build so later rows use the full regex without retrying.
+    fn regex(&self, sensitive: bool) -> Option<&Regex> {
+        if sensitive {
+            self.sensitive
+                .get_or_init(|| formatparse_core::build_regex(&self.anchored).ok())
+        } else {
+            self.insensitive
+                .get_or_init(|| formatparse_core::build_case_insensitive_regex(&self.anchored))
+        }
+        .as_ref()
+    }
+}
+
+enum LiteralMatch {
+    Field(std::ops::Range<usize>),
+    Mismatch,
+    Unicode,
+}
+
+const LITERAL_BLOCK: usize = 64;
+
+// A fold consumes one character, so the next ASCII run can be compared in
+// blocks again. Leave dense Unicode and the folds themselves to the regex.
+fn folded_prefix_mismatch(mut input: &str, mut expected: &[u8]) -> bool {
+    let mut folds = 0;
+    while !expected.is_empty() {
+        let n = expected.len().min(LITERAL_BLOCK);
+        let Some(actual) = input.as_bytes().get(..n) else {
+            return true;
+        };
+        let block = &expected[..n];
+        if actual == block || actual.eq_ignore_ascii_case(block) {
+            input = &input[n..];
+            expected = &expected[n..];
+            continue;
+        }
+        if actual.is_ascii() {
+            return true;
+        }
+        let i = actual
+            .iter()
+            .zip(block)
+            .position(|(a, b)| !a.eq_ignore_ascii_case(b))
+            .expect("block differs ignoring ASCII case");
+        if actual[i].is_ascii() {
+            return true;
+        }
+        folds += 1;
+        if folds == MAX_LITERAL_CHECK {
+            return false;
+        }
+        // The preceding bytes matched ASCII, so i is a character boundary
+        // even when the block ends partway through this character.
+        let mut rest = input[i..].chars();
+        rest.next();
+        input = rest.as_str();
+        expected = &expected[i + 1..];
+    }
+    false
+}
+
+// A suffix typo is conclusive only on the outside of the first fold.
+fn folded_suffix_mismatch(actual: &[u8], expected: &[u8]) -> bool {
+    let mut blocks = actual
+        .rchunks(LITERAL_BLOCK)
+        .zip(expected.rchunks(LITERAL_BLOCK));
+    let Some((a, b)) = blocks.find(|(a, b)| a != b && !a.eq_ignore_ascii_case(b)) else {
+        return false;
+    };
+    a.iter()
+        .zip(b)
+        .rfind(|(a, b)| !a.eq_ignore_ascii_case(b))
+        .is_some_and(|(byte, _)| byte.is_ascii())
+}
+
+/// Compare each end independently. Only a multibyte character in a literal
+/// can shift its boundary through case folding (e.g. K matching K).
+#[inline]
+fn check_literals(
+    format: &[u8],
+    string: &str,
+    prefix: usize,
+    suffix: usize,
+    sensitive: bool,
+) -> LiteralMatch {
+    let input = string.as_bytes();
+    if input.len() < prefix + suffix {
+        return LiteralMatch::Mismatch;
+    }
+    let end = input.len() - suffix;
+    let mut unicode = false;
+    for (actual, expected, from_end) in [
+        (&input[..prefix], &format[..prefix], false),
+        (&input[end..], &format[format.len() - suffix..], true),
+    ] {
+        if actual == expected || (!sensitive && actual.eq_ignore_ascii_case(expected)) {
+            continue;
+        }
+        if sensitive || actual.is_ascii() {
+            return LiteralMatch::Mismatch;
+        }
+        let mismatch = if from_end {
+            folded_suffix_mismatch(actual, expected)
+        } else {
+            folded_prefix_mismatch(string, expected)
+        };
+        if mismatch {
+            return LiteralMatch::Mismatch;
+        }
+        unicode = true;
+    }
+    if unicode {
+        LiteralMatch::Unicode
+    } else {
+        LiteralMatch::Field(prefix..end)
+    }
 }
 
 #[pyclass(module = "_formatparse", from_py_object)]
@@ -70,6 +296,7 @@ pub struct FormatParser {
     pub pattern: String,
     pub(crate) optional: Option<Arc<super::optional::OptionalFields>>,
     pub(crate) source: Arc<ComposedPattern>,
+    pub(crate) group_counts: Arc<BTreeMap<String, GroupCount>>,
     // Cloning a Regex creates a fresh search cache. Share the warmed engines
     // across parsers returned by repeated compile() calls.
     pub(crate) regex: Arc<Regex>,
@@ -81,6 +308,7 @@ pub struct FormatParser {
     pub(crate) fields: Arc<CompiledFields>,
     #[allow(dead_code)]
     pub(crate) name_mapping: std::collections::HashMap<String, String>, // Map normalized -> original
+    pub(super) function_pattern: Option<Arc<FunctionPattern>>,
     pub(crate) stored_extra_types: Option<HashMap<String, Py<PyAny>>>, // Store extra_types for use during conversion
     pub(crate) allows_empty_default_string_match: bool, // True iff parse("") can use empty-field fast path (issue #16)
 }
@@ -97,17 +325,28 @@ impl FormatParser {
         let pattern_owned = crate::pattern_normalize::prepare_compiled_pattern(pattern)?;
         let mut snapshot = Python::attach(|py| ConverterSnapshot::read(py, extra_types.as_ref()));
         snapshot.source.format = pattern_owned;
-        Self::from_source(
-            Arc::new(snapshot.source),
-            extra_types,
-            Some(&snapshot.group_counts),
-        )
+        let parser = Self::from_source(Arc::new(snapshot.source), Arc::new(snapshot.group_counts))?;
+        Ok(parser.bind_converters(extra_types))
+    }
+
+    /// Only the caller's parser owns Python objects. The shared cache keeps
+    /// the compiled fragments and group counts independently of the bindings.
+    pub(crate) fn bind_converters(mut self, extra_types: Option<Converters>) -> Self {
+        self.function_pattern = extra_types
+            .as_ref()
+            .and_then(|types| FunctionPattern::new(&self, types))
+            .map(Arc::new);
+        self.stored_extra_types = extra_types;
+        self
     }
 
     /// Derive layouts from the already validated regex fragments. Evaluation
     /// overrides supply values only, even when a layout is first tried later.
     pub(super) fn shorter_layout(&self, pattern: String) -> PyResult<Self> {
-        Self::from_source(Self::source_for_pattern(&self.source, pattern), None, None)
+        Self::from_source(
+            Self::source_for_pattern(&self.source, pattern),
+            Default::default(),
+        )
     }
 
     fn source_for_pattern(source: &ComposedPattern, format: String) -> Arc<ComposedPattern> {
@@ -120,8 +359,7 @@ impl FormatParser {
 
     pub(crate) fn from_source(
         source: Arc<ComposedPattern>,
-        extra_types: Option<HashMap<String, Py<PyAny>>>,
-        group_counts: Option<&BTreeMap<String, GroupCount>>,
+        group_counts: Arc<BTreeMap<String, GroupCount>>,
     ) -> PyResult<Self> {
         let locale = crate::datetime::strftime::locale_patterns(&source.format)?;
         let (
@@ -151,36 +389,32 @@ impl FormatParser {
             )));
         }
 
-        let nested_parsers: Vec<Option<Arc<FormatParser>>> = Python::attach(|py| -> PyResult<_> {
+        let nested_parsers = {
             let mut out = Vec::with_capacity(field_specs.len());
             for spec in &field_specs {
                 if matches!(spec.field_type, FieldType::Nested) {
                     let sub = spec.nested_subpattern.as_ref().ok_or_else(|| {
                         PyValueError::new_err("internal error: nested field missing subpattern")
                     })?;
-                    let cloned_et = extra_types.as_ref().map(|m| {
-                        m.iter()
-                            .map(|(k, v)| (k.clone(), v.clone_ref(py)))
-                            .collect::<HashMap<_, _>>()
-                    });
+                    // Nested fields receive the parent's converters at evaluation
+                    // time. A second copy here would outlive the root's snapshot.
                     out.push(Some(Arc::new(Self::from_source(
                         Self::source_for_pattern(&source, sub.clone()),
-                        cloned_et,
-                        group_counts,
+                        Arc::clone(&group_counts),
                     )?)));
                 } else {
                     out.push(None);
                 }
             }
-            Ok(out)
-        })?;
+            out
+        };
         // A nested or composed pattern can reuse a name from its parent.
         // Regex name lookup would then select the last group of that name.
         // Count each field wrapper and its inner groups once, at compile time.
         let mut capture_indices = Vec::with_capacity(field_specs.len());
         let mut next = 1usize;
         for spec in &field_specs {
-            let groups = field_capture_count(spec, &source.custom_patterns, group_counts)?;
+            let groups = field_capture_count(spec, &source.custom_patterns, &group_counts)?;
             capture_indices.push(next);
             next = next
                 .checked_add(groups)
@@ -231,6 +465,12 @@ impl FormatParser {
         let search_regex_case_insensitive =
             formatparse_core::build_search_regex(regex_search_anchored.as_str(), false).ok();
 
+        let optional = super::optional::OptionalFields::compile(&source.format)?.map(Arc::new);
+        let is_optional = |i: usize| {
+            optional
+                .as_ref()
+                .is_some_and(|o| o.contains(&field_names[i]))
+        };
         let mut first_by_name = HashMap::new();
         let mut repeated_fields = Vec::new();
         let mut checks = Vec::new();
@@ -273,30 +513,90 @@ impl FormatParser {
                     checks.push(FieldCheck::Equal(first, i));
                 }
                 if has_brackets {
-                    use std::ops::Bound::{Excluded, Unbounded};
                     let path = super::parse_field_path(name);
-                    // A descendant creates a dictionary at every prefix. In
-                    // path order the first strictly greater key suffices to
-                    // detect any descendant, even on a repeated field.
-                    if first_by_path
-                        .range::<Vec<String>, _>((Excluded(&path), Unbounded))
-                        .next()
-                        .is_some_and(|(key, _)| key.starts_with(&path))
-                    {
-                        checks.push(FieldCheck::Conflict(i));
-                    }
-                    let original = *first_by_path.entry(path).or_insert(i);
-                    if first == i && original != i {
-                        checks.push(FieldCheck::Equal(original, i));
+                    let original = first_by_path.entry(path).or_insert(i);
+                    if first == i && *original != i {
+                        checks.push(FieldCheck::Equal(*original, i));
+                        // A required alias such as [a] still owns the path
+                        // when an earlier optional {a?} is omitted.
+                        if is_optional(*original) {
+                            *original = i;
+                        }
                     }
                 }
             }
         }
+        // Distinct paths sort immediately before their first descendant.
+        // Comparing adjacent entries catches either capture order and skips
+        // repeated names and equivalent bracket spellings.
+        let mut has_optional_parent = false;
+        for ((parent, &i), (child, &j)) in first_by_path.iter().zip(first_by_path.iter().skip(1)) {
+            if child.starts_with(parent) {
+                if is_optional(i) {
+                    has_optional_parent = true;
+                    continue;
+                }
+                return Err(PyValueError::new_err(format!(
+                    "Field '{}' conflicts with '{}': a captured value cannot also be a dictionary parent",
+                    field_names[i].as_deref().unwrap(),
+                    field_names[j].as_deref().unwrap(),
+                )));
+            }
+        }
         let field_count = field_specs.len();
+        // A sole custom capture between the anchors already has known bounds.
+        // Leave inner groups, padding captures and match-start resets to captures().
+        let whole_input = field_count == 1
+            && matches!(field_specs[0].field_type, FieldType::Custom(_))
+            && !field_specs[0].has_alignment_capture()
+            && !regex_str.contains(r"\K")
+            && regex_str
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .is_some_and(|body| !body.contains(['(', ')']));
+        // Bound the extra work on hits. Stop at escaped braces and leave
+        // flexible whitespace, Unicode literals and optional layouts to the regex.
+        let (mut prefix_len, mut suffix_len) = (0, 0);
+        if optional.is_none() && field_count != 0 {
+            let fmt = &source.format;
+            if let Some((prefix, _)) = fmt.split_once(['{', '}']) {
+                let prefix = prefix.trim_end();
+                if prefix.is_ascii() {
+                    prefix_len = prefix.len();
+                }
+            }
+            if let Some((_, suffix)) = fmt.rsplit_once(['{', '}']) {
+                if suffix.is_ascii() && suffix.trim_end() == suffix {
+                    suffix_len = suffix.len();
+                }
+            }
+        }
+        let field_filter = if (prefix_len != 0 || suffix_len != 0 || whole_input)
+            && optional.is_none()
+            && field_count == 1
+            && matches!(field_specs[0].field_type, FieldType::Custom(_))
+        {
+            FieldFilter::compile(&regex_str).map(Box::new)
+        } else {
+            None
+        };
+        // Integer grammar and a single repeated class need no surrounding
+        // context. In particular, never isolate a custom assertion or backreference.
+        let literal_field = if prefix_len + suffix_len > MAX_LITERAL_CHECK
+            && field_count == 1
+            && (field_filter.is_some() || matches!(field_specs[0].field_type, FieldType::Integer))
+            && field_specs[0].regex_lookahead.is_none()
+            && field_specs[0].regex_lookbehind.is_none()
+        {
+            LiteralField::compile(&source.format, &regex_str, prefix_len, suffix_len).map(Box::new)
+        } else {
+            None
+        };
         Ok(Self {
-            optional: super::optional::OptionalFields::compile(&source.format)?.map(Arc::new),
+            optional,
             pattern: source.format.clone(),
             source,
+            group_counts,
             regex: Arc::new(regex),
             regex_str,
             capture_remainder,
@@ -314,11 +614,18 @@ impl FormatParser {
                 normalized_names,
                 capture_indices,
                 has_nested_dict_fields,
+                has_optional_parent,
                 nested_parsers,
                 field_count,
+                whole_input,
+                prefix_len: prefix_len.min(MAX_LITERAL_CHECK),
+                suffix_len: suffix_len.min(MAX_LITERAL_CHECK),
+                field_filter,
+                literal_field,
             }),
             name_mapping,
-            stored_extra_types: extra_types,
+            function_pattern: None,
+            stored_extra_types: None,
             allows_empty_default_string_match,
         })
     }
@@ -347,12 +654,13 @@ impl FormatParser {
             let empty = HashMap::new();
             let ctx = CapturedMatchContext {
                 pattern: &self.pattern,
+                case_sensitive,
                 fields: &self.fields,
                 py,
                 custom_converters: extra_types.as_ref().unwrap_or(&empty),
                 evaluation: &evaluation,
             };
-            let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref());
+            let mut cursor = super::scan::ScanCursor::new(&self.fields, extra_types.as_ref())?;
             while let Some(captures) = cursor.next(regex, string)? {
                 if let Some(result) = cursor
                     .resolve(captures, regex, string, &ctx, None)
@@ -372,8 +680,14 @@ impl FormatParser {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
+        let matched = self.capture_layout(string, case_sensitive)?;
+        // Defer evaluation state (including the Python converter dictionary)
+        // until a layout matches or an optional field can still be omitted.
+        if matched.is_none() && self.optional.is_none() {
+            return Ok(None);
+        }
         let evaluation = Evaluation::new(evaluate_result, extra_types)?;
-        self.parse_with_evaluation(string, case_sensitive, extra_types, &evaluation)
+        self.finish_parse(string, matched, case_sensitive, extra_types, &evaluation)
             .map_err(|err| evaluation.annotate(err, string, Some(0)))
     }
 
@@ -384,7 +698,20 @@ impl FormatParser {
         extra_types: Option<&HashMap<String, Py<PyAny>>>,
         evaluation: &Evaluation,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if let Some(matched) = self.capture_layout(string, case_sensitive)? {
+        let matched = self.capture_layout(string, case_sensitive)?;
+        self.finish_parse(string, matched, case_sensitive, extra_types, evaluation)
+    }
+
+    /// Finish a full-pattern attempt, including any shorter optional layouts.
+    pub(super) fn finish_parse(
+        &self,
+        string: &str,
+        matched: Option<LayoutMatch<'_>>,
+        case_sensitive: bool,
+        extra_types: Option<&Converters>,
+        evaluation: &Evaluation,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if let Some(matched) = matched {
             if let Some(result) = self.evaluate_layout(
                 self,
                 string,
@@ -411,16 +738,101 @@ impl FormatParser {
         Ok(None)
     }
 
+    #[inline]
+    pub(super) fn literal_mismatch(&self, string: &str, case_sensitive: bool) -> bool {
+        let input = string.as_bytes();
+        let format = self.pattern.as_bytes();
+        if self.fields.prefix_len == 0 && self.fields.suffix_len == 0 {
+            return false;
+        }
+        if self.fields.literal_field.is_some() {
+            return matches!(
+                check_literals(
+                    format,
+                    string,
+                    self.fields.prefix_len,
+                    self.fields.suffix_len,
+                    case_sensitive
+                ),
+                LiteralMatch::Mismatch
+            );
+        }
+        // Scan from each end so a multibyte case fold (e.g. K to k)
+        // reaches the regex engine before any misaligned byte comparison.
+        let differs = |a: u8, b: u8| a != b && (case_sensitive || !a.eq_ignore_ascii_case(&b));
+        let n = self.fields.prefix_len;
+        if input.len() < n {
+            return true;
+        }
+        for (&a, &b) in input.iter().zip(format).take(n) {
+            if differs(a, b) {
+                return case_sensitive || a.is_ascii();
+            }
+        }
+        let n = self.fields.suffix_len;
+        if input.len() < n {
+            return true;
+        }
+        for (&a, &b) in input.iter().rev().zip(format.iter().rev()).take(n) {
+            if differs(a, b) {
+                return case_sensitive || a.is_ascii();
+            }
+        }
+        false
+    }
+
     pub(super) fn capture_layout<'t>(
         &self,
         string: &'t str,
         case_sensitive: bool,
     ) -> PyResult<Option<LayoutMatch<'t>>> {
         if self.matches_empty_defaults(string) {
-            return Ok(Some(LayoutMatch::EmptyDefaultStrings));
+            return Ok(Some(LayoutMatch::Direct(0..0)));
         }
-        Ok(self
-            .full_regex(case_sensitive)
+        // This layout already reflects the current pattern and any per-call
+        // overrides. The original parser's filter may no longer apply.
+        if let Some(field) = &self.fields.literal_field {
+            if field.rejects_field_start(self.pattern.as_bytes(), string, &self.fields) {
+                return Ok(None);
+            }
+        }
+        if self
+            .fields
+            .field_filter
+            .as_ref()
+            .is_some_and(|f| f.rejects(string))
+        {
+            return Ok(None);
+        }
+        if let Some(field) = &self.fields.literal_field {
+            let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
+            match check_literals(
+                self.pattern.as_bytes(),
+                string,
+                field.prefix,
+                field.suffix,
+                sensitive,
+            ) {
+                LiteralMatch::Mismatch => return Ok(None),
+                LiteralMatch::Unicode => {}
+                LiteralMatch::Field(range) => {
+                    if let Some(regex) = field.regex(sensitive) {
+                        return Ok(regex
+                            .is_match(&string[range.clone()])
+                            .map_err(crate::error::fancy_regex_match_error)?
+                            .then_some(LayoutMatch::Direct(range)));
+                    }
+                }
+            }
+        }
+        let regex = self.full_regex(case_sensitive);
+        if self.fields.whole_input && self.optional.is_none() {
+            return Ok(regex
+                .is_match(string)
+                .map_err(crate::error::fancy_regex_match_error)?
+                .then_some(LayoutMatch::Direct(0..string.len())));
+        }
+        Ok(regex
             .captures(string)
             .map_err(crate::error::fancy_regex_match_error)?
             .map(LayoutMatch::Regex))
@@ -479,21 +891,21 @@ impl FormatParser {
     /// Parse one capture slice with this parser's pattern (nested fields, issue #12).
     pub(crate) fn parse_nested_capture(
         &self,
-        py: Python<'_>,
         slice: &str,
-        custom_converters: &HashMap<String, Py<PyAny>>,
-        evaluation: &Evaluation,
+        ctx: &CapturedMatchContext<'_>,
     ) -> PyResult<Option<Py<ParseResult>>> {
+        let py = ctx.py;
         let mut merged = HashMap::new();
         if let Some(ref stored) = self.stored_extra_types {
             for (k, v) in stored {
                 merged.insert(k.clone(), v.clone_ref(py));
             }
         }
-        for (k, v) in custom_converters {
+        for (k, v) in ctx.custom_converters {
             merged.insert(k.clone(), v.clone_ref(py));
         }
-        let opt = self.parse_with_evaluation(slice, true, Some(&merged), evaluation)?;
+        let opt =
+            self.parse_with_evaluation(slice, ctx.case_sensitive, Some(&merged), ctx.evaluation)?;
         let Some(obj) = opt else {
             return Ok(None);
         };
@@ -512,6 +924,7 @@ impl Clone for FormatParser {
             optional: self.optional.clone(),
             pattern: self.pattern.clone(),
             source: Arc::clone(&self.source),
+            group_counts: Arc::clone(&self.group_counts),
             regex: Arc::clone(&self.regex),
             capture_remainder: self.capture_remainder,
             regex_str: self.regex_str.clone(),
@@ -520,6 +933,7 @@ impl Clone for FormatParser {
             search_regex_case_insensitive: self.search_regex_case_insensitive.clone(),
             fields: Arc::clone(&self.fields),
             name_mapping: self.name_mapping.clone(),
+            function_pattern: self.function_pattern.clone(),
             stored_extra_types: self.stored_extra_types.as_ref().map(|m| {
                 m.iter()
                     .map(|(k, v)| (k.clone(), v.clone_ref(py)))
@@ -527,5 +941,178 @@ impl Clone for FormatParser {
             }),
             allows_empty_default_string_match: self.allows_empty_default_string_match,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_in_the_field_does_not_hide_literal_misses() {
+        let check = |input: &str| check_literals(b"kk{v}ss", input, 2, 2, false);
+        assert!(matches!(check("kkα!s"), LiteralMatch::Mismatch));
+        assert!(matches!(check("k!αss"), LiteralMatch::Mismatch));
+        assert!(matches!(check("Kkα!s"), LiteralMatch::Mismatch));
+        assert!(matches!(check("kkαsſ"), LiteralMatch::Unicode));
+        assert!(matches!(check("Kkαss"), LiteralMatch::Unicode));
+        assert!(matches!(check("KKαss"), LiteralMatch::Field(range) if range == (2..4)));
+    }
+
+    #[test]
+    fn ascii_typos_outside_a_unicode_fold_still_reject_the_row() {
+        let check = |input: &str| check_literals(b"aak{v}sbb", input, 3, 3, false);
+        assert!(matches!(check("A!Kxsbb"), LiteralMatch::Mismatch));
+        assert!(matches!(check("aakxſ!B"), LiteralMatch::Mismatch));
+        assert!(matches!(check("aaKxſ!B"), LiteralMatch::Mismatch));
+        assert!(matches!(check("AaKxſbB"), LiteralMatch::Unicode));
+    }
+
+    #[test]
+    fn folded_literals_check_typos_across_block_boundaries() {
+        for distance in [63, 64, 65, 127, 128, 129, 511] {
+            let edge = "a".repeat(distance);
+            let format = format!("{edge}k{{v}}s{edge}");
+            let check = |row: &str| {
+                check_literals(format.as_bytes(), row, distance + 1, distance + 1, false)
+            };
+            let typo = format!("{}!", "A".repeat(distance - 1));
+            let reversed = format!("!{}", "A".repeat(distance - 1));
+            assert!(matches!(
+                check(&format!("{typo}K1ſ{edge}")),
+                LiteralMatch::Mismatch
+            ));
+            assert!(matches!(
+                check(&format!("{edge}K1ſ{reversed}")),
+                LiteralMatch::Mismatch
+            ));
+            assert!(matches!(
+                check(&format!("{edge}K1ſ{edge}")),
+                LiteralMatch::Unicode
+            ));
+        }
+    }
+
+    #[test]
+    fn prefix_checks_resume_after_multibyte_folds() {
+        for pad in [0, LITERAL_BLOCK - 1, LITERAL_BLOCK, LITERAL_BLOCK + 1] {
+            let lead = "a".repeat(pad);
+            let tail = "b".repeat(512);
+            let prefix = format!("{lead}ks{tail}");
+            let format = format!("{prefix}{{v}}!");
+            let check = |row: &str| check_literals(format.as_bytes(), row, prefix.len(), 1, false);
+            let row = format!("{lead}Kſ{}1!", tail.to_uppercase());
+            assert!(matches!(check(&row), LiteralMatch::Unicode));
+            for offset in [0, 30, 63, 64, 65, 255, 511] {
+                let mut wrong = row.clone();
+                let i = pad + "Kſ".len() + offset;
+                wrong.replace_range(i..=i, "?");
+                assert!(matches!(check(&wrong), LiteralMatch::Mismatch));
+            }
+        }
+    }
+
+    #[test]
+    fn early_field_check_stops_at_possible_suffix_starts_and_the_sample_limit() {
+        let prefix = "a".repeat(MAX_LITERAL_CHECK + 1);
+        let tail = "b".repeat(128);
+        for kind in ["d", "Word"] {
+            let source = ComposedPattern {
+                format: format!("{prefix}{{v:{kind}}}s{tail}"),
+                custom_patterns: HashMap::from([("Word".into(), r"\w+".into())]),
+                ..Default::default()
+            };
+            let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+            let field = parser.fields.literal_field.as_ref().unwrap();
+            let rejects = |value: &str| {
+                field.rejects_field_start(
+                    parser.pattern.as_bytes(),
+                    &format!("{prefix}{value}ſ{tail}"),
+                    &parser.fields,
+                )
+            };
+            assert!(rejects("1!"));
+            assert!(rejects(&format!("{}!", "1".repeat(MAX_LITERAL_CHECK - 1))));
+            assert!(!rejects(&format!("{}!", "1".repeat(MAX_LITERAL_CHECK))));
+            assert!(!rejects("1S!"));
+            assert!(!rejects("1ſ!"));
+        }
+    }
+
+    #[test]
+    fn field_sample_follows_the_actual_end_of_a_folded_prefix() {
+        let tail = "b".repeat(128);
+        for kind in ["d", "Word"] {
+            let source = ComposedPattern {
+                format: format!("key=s{{v:{kind}}}s{tail}"),
+                custom_patterns: HashMap::from([("Word".into(), r"\w+".into())]),
+                ..Default::default()
+            };
+            let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+            let field = parser.fields.literal_field.as_ref().unwrap();
+            let rejects = |row: &str| {
+                field.rejects_field_start(parser.pattern.as_bytes(), row, &parser.fields)
+            };
+            for prefix in ["Key=s", "key=ſ", "Key=ſ"] {
+                assert!(rejects(&format!("{prefix}!S{tail}")));
+                assert!(rejects(&format!("{prefix}1!S{tail}")));
+                assert!(rejects(&format!("{prefix}1!ſ{tail}")));
+                assert!(!rejects(&format!("{prefix}1S{tail}")));
+                assert!(!rejects(&format!("{prefix}1ſ{tail}")));
+            }
+            assert!(rejects("KK"));
+            assert!(rejects(&format!("Key=s{tail}")));
+        }
+    }
+
+    #[test]
+    fn early_prefix_fold_still_checks_both_literals() {
+        let suffix = "b".repeat(128);
+        for len in [4, MAX_LITERAL_CHECK, MAX_LITERAL_CHECK + 1, 512] {
+            let pad = "a".repeat(len - 4);
+            let format = format!("key={pad}{{v}}{suffix}");
+            let check =
+                |row: &str| check_literals(format.as_bytes(), row, len, suffix.len(), false);
+            let typo = format!("K!y={pad}1{suffix}");
+            assert!(matches!(check(&typo), LiteralMatch::Mismatch));
+            let valid = format!("Key={pad}1{suffix}");
+            assert!(matches!(check(&valid), LiteralMatch::Unicode));
+            for distance in [MAX_LITERAL_CHECK, MAX_LITERAL_CHECK + 1, suffix.len()] {
+                let mut wrong = valid.clone();
+                let index = wrong.len() - distance;
+                wrong.replace_range(index..=index, "!");
+                assert!(matches!(check(&wrong), LiteralMatch::Mismatch));
+            }
+        }
+    }
+
+    #[test]
+    fn field_regexes_are_lazy_per_case_mode() {
+        let prefix = "k".repeat(64);
+        let source = ComposedPattern {
+            format: format!("{prefix}{{v:d}}!"),
+            ..Default::default()
+        };
+        let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+        let field = parser.fields.literal_field.as_ref().unwrap();
+        let row = format!("{prefix}1!");
+        assert!(parser
+            .capture_layout(&format!("{prefix}1?"), false)
+            .unwrap()
+            .is_none());
+        assert!(field.insensitive.get().is_none());
+        assert!(field.sensitive.get().is_none());
+
+        assert!(matches!(
+            parser.capture_layout(&row, false).unwrap(),
+            Some(LayoutMatch::Direct(_))
+        ));
+        assert!(matches!(field.insensitive.get(), Some(Some(_))));
+        assert!(field.sensitive.get().is_none());
+        assert!(matches!(
+            parser.capture_layout(&row, true).unwrap(),
+            Some(LayoutMatch::Direct(_))
+        ));
+        assert!(matches!(field.sensitive.get(), Some(Some(_))));
     }
 }

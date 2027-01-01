@@ -239,15 +239,9 @@ def test_integer_parsing_all_values(value):
 def test_integer_with_sign(value):
     """Property: Integers with explicit signs should parse correctly"""
     pattern = "{value:+d}"
-    # Format with explicit sign
-    if value >= 0:
-        formatted = f"+{value}"
-    else:
-        formatted = f"{value}"  # Negative already has sign
-
-    result = parse(pattern, formatted)
-    if result is not None:
-        assert result.named["value"] == value or abs(result.named["value"] - value) == 0
+    result = parse(pattern, pattern.format(value=value))
+    assert result is not None
+    assert result.named["value"] == value
 
 
 @settings(max_examples=100)

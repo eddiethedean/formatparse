@@ -79,8 +79,7 @@ fn is_composed(converter: &Bound<'_, PyAny>) -> PyResult<bool> {
 }
 
 impl super::CapturedMatchContext<'_> {
-    /// Record each parser-produced child before dictionary insertion. A later
-    /// bracketed field can replace the value at the same dictionary root.
+    /// Record each parser-produced child for path spans before dictionary insertion.
     pub(crate) fn convert_capture(
         &self,
         i: usize,
@@ -98,7 +97,7 @@ impl super::CapturedMatchContext<'_> {
         };
         if let Some(parser) = &self.fields.nested_parsers[i] {
             let Some(child) = parser
-                .parse_nested_capture(py, text, converters, self.evaluation)
+                .parse_nested_capture(text, self)
                 .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?
             else {
                 return Ok(None);
@@ -117,9 +116,16 @@ impl super::CapturedMatchContext<'_> {
         };
         if let (Evaluation::Eager(state), Some(converter)) = (self.evaluation, converter) {
             if is_composed(converter)? {
-                let parser = converter.getattr("_parser")?;
+                let binding = converter.getattr("_binding")?;
+                let parser = binding.getattr("parser")?;
+                let bindings = binding.getattr("converters")?.extract::<Option<_>>()?;
                 let child = state
-                    .parse_composed(parser.cast::<FormatParser>()?, text, self.evaluation)
+                    .parse_composed(
+                        parser.cast::<FormatParser>()?,
+                        bindings.as_ref(),
+                        text,
+                        self,
+                    )
                     .inspect_err(|_| self.evaluation.nested_failure(span_key(), start))?;
                 let Some(child) = child else {
                     // ComposedType.__call__ rejects a mismatched child.

@@ -34,9 +34,10 @@ pub(crate) fn merge_call_extra_types(
     Ok(Some(merged))
 }
 
-fn validate_input(string: &str) -> PyResult<()> {
+#[inline]
+pub(super) fn validate_input(string: &str) -> PyResult<()> {
     validate_input_length(string).map_err(PyValueError::new_err)?;
-    if string.contains('\0') {
+    if memchr::memchr(0, string.as_bytes()).is_some() {
         return Err(PyValueError::new_err("Input string contains null byte"));
     }
     Ok(())
@@ -99,39 +100,41 @@ impl FormatParser {
         Ok(list)
     }
 
-    fn with_converters<T>(
-        &self,
-        extra_types: Option<Converters>,
-        run: impl FnOnce(Option<&Converters>) -> PyResult<T>,
-    ) -> PyResult<T> {
-        let merged;
-        let converters = if extra_types.is_some() {
-            merged = Python::attach(|py| {
-                merge_call_extra_types(py, &self.stored_extra_types, extra_types)
-            })?;
-            merged.as_ref()
-        } else {
-            self.stored_extra_types.as_ref()
-        };
-        run(converters)
-    }
-
+    // Keep converter merging and the general match path out of the
+    // short path for a literal mismatch.
+    #[inline(never)]
     fn with_compiled<T>(
         &self,
+        py: Python<'_>,
         extra_types: Option<Converters>,
         run: impl FnOnce(&Self, Option<&Converters>) -> PyResult<T>,
     ) -> PyResult<T> {
-        self.with_converters(extra_types, |converters| {
-            let cached = self.refreshed(converters)?;
-            run(cached.as_deref().unwrap_or(self), converters)
-        })
+        let merged;
+        let (converters, function) = if extra_types.is_some() {
+            // An override can replace the function with an arbitrary callable.
+            merged = merge_call_extra_types(py, &self.stored_extra_types, extra_types)?;
+            (merged.as_ref(), None)
+        } else {
+            (
+                self.stored_extra_types.as_ref(),
+                self.function_pattern.as_ref(),
+            )
+        };
+        let cached = match (function, converters) {
+            (Some(function), Some(types)) => function.refresh(py, self, types)?,
+            _ => self.refreshed(converters)?,
+        };
+        run(cached.as_deref().unwrap_or(self), converters)
     }
 
     fn refreshed(&self, converters: Option<&Converters>) -> PyResult<Option<Arc<Self>>> {
-        if converters.is_some() || crate::pattern_cache::uses_time_locale(&self.pattern) {
+        if crate::pattern_cache::uses_time_locale(&self.pattern) {
             return get_or_create_normalized_parser(&self.pattern, converters).map(Some);
         }
-        Ok(None)
+        match converters {
+            Some(types) => crate::pattern_cache::refresh_converters(self, types),
+            None => Ok(None),
+        }
     }
 
     /// Both compiled calls and composed captures use the child's own converters
@@ -148,6 +151,18 @@ impl FormatParser {
         let result =
             parser.parse_with_evaluation(string, case_sensitive, converters, evaluation)?;
         crate::result::normalize_optional_python_result_spans(result, string)
+    }
+
+    pub(super) fn parse_validated(
+        &self,
+        string: &str,
+        case_sensitive: bool,
+        converters: Option<&Converters>,
+        evaluate_result: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let evaluation = Evaluation::new(evaluate_result, converters)?;
+        self.parse_compiled(string, case_sensitive, converters, &evaluation)
+            .map_err(|err| evaluation.annotate(err, string, Some(0)))
     }
 }
 
@@ -200,6 +215,7 @@ impl FormatParser {
                     optional: None,
                     pattern: String::new(),
                     source: Default::default(),
+                    group_counts: Default::default(),
                     regex: Arc::clone(&EMPTY_REGEX),
                     regex_str: String::new(),
                     capture_remainder: false,
@@ -208,6 +224,7 @@ impl FormatParser {
                     search_regex_case_insensitive: None,
                     fields: Default::default(),
                     name_mapping: HashMap::new(),
+                    function_pattern: None,
                     stored_extra_types: None,
                     allows_empty_default_string_match: false,
                 })
@@ -220,18 +237,42 @@ impl FormatParser {
     /// Merges ``extra_types`` from compile time with any ``extra_types`` passed here
     /// (call-time wins on duplicate keys).
     #[pyo3(signature = (string, case_sensitive=false, extra_types=None, evaluate_result=true))]
+    #[inline]
     fn parse(
         &self,
-        string: &str,
+        py: Python<'_>,
+        string: &Bound<'_, PyString>,
         case_sensitive: bool,
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        validate_input(string)?;
-        self.with_converters(extra_types, |converters| {
-            let evaluation = Evaluation::new(evaluate_result, converters)?;
-            self.parse_compiled(string, case_sensitive, converters, &evaluation)
-                .map_err(|err| evaluation.annotate(err, string, Some(0)))
+        // Empty input needs no UTF-8 conversion or validation. Still run
+        // the parser since a converter or an optional field can match it.
+        let string = if string.is(pyo3::intern!(py, "")) {
+            ""
+        } else {
+            let utf8 = string.to_str()?;
+            validate_input(utf8)?;
+            utf8
+        };
+        // A fixed literal can rule out the match, but a changed converter
+        // must still report invalid metadata, even on a rejected row.
+        let mismatch = self.literal_mismatch(string, case_sensitive);
+        if mismatch && extra_types.is_none() {
+            if let (Some(function), Some(types)) =
+                (&self.function_pattern, &self.stored_extra_types)
+            {
+                function.validate_miss(py, self, types)?;
+                return Ok(None);
+            }
+        }
+        self.with_compiled(py, extra_types, |parser, converters| {
+            if mismatch {
+                return Ok(None);
+            }
+            let result =
+                parser.parse_internal(string, case_sensitive, converters, evaluate_result)?;
+            crate::result::normalize_optional_python_result_spans(result, string)
         })
     }
 
@@ -240,12 +281,13 @@ impl FormatParser {
     #[pyo3(signature = (string, case_sensitive=false, extra_types=None))]
     fn is_match(
         &self,
+        py: Python<'_>,
         string: &str,
         case_sensitive: bool,
         extra_types: Option<Converters>,
     ) -> PyResult<bool> {
         validate_input(string)?;
-        self.with_compiled(extra_types, |parser, converters| {
+        self.with_compiled(py, extra_types, |parser, converters| {
             parser.matches_full(string, case_sensitive, converters)
         })
     }
@@ -254,12 +296,13 @@ impl FormatParser {
     #[pyo3(signature = (string, case_sensitive=false, extra_types=None))]
     fn count_matches(
         &self,
+        py: Python<'_>,
         string: &str,
         case_sensitive: bool,
         extra_types: Option<Converters>,
     ) -> PyResult<usize> {
         validate_input(string)?;
-        self.with_compiled(extra_types, |parser, converters| {
+        self.with_compiled(py, extra_types, |parser, converters| {
             parser.count_structural(string, case_sensitive, converters)
         })
     }
@@ -279,7 +322,7 @@ impl FormatParser {
             ));
         }
         let items = strings.try_iter()?;
-        self.with_compiled(extra_types, |parser, converters| {
+        self.with_compiled(strings.py(), extra_types, |parser, converters| {
             items
                 .map(|item| {
                     let item = item?;
@@ -333,6 +376,17 @@ impl FormatParser {
         list.into_py_any(py)
     }
 
+    /// Keep the converter bindings on the Python ComposedType, where the GC
+    /// can follow cycles. The caller's parser must retain its own bindings.
+    fn _for_composition(slf: PyRef<'_, Self>) -> PyResult<(Py<Self>, Option<Converters>)> {
+        if slf.stored_extra_types.is_none() {
+            return Ok((slf.into(), None));
+        }
+        let mut child = (*slf).clone();
+        let types = child.stored_extra_types.take();
+        Ok((Py::new(slf.py(), child)?, types))
+    }
+
     /// Raw regex body for this pattern (no ``^``/``$``, no ``(?s)`` prefix).
     ///
     /// Intended for **composition** (GitHub issue #7): embed this string as a custom
@@ -350,9 +404,12 @@ impl FormatParser {
             }
             Err(error) => return Err(error),
         };
+        // A manually embedded regex only needs the compiled layout. Retaining
+        // its bound converters here can hide a cycle from Python's collector.
+        let (layout, _) = Self::_for_composition(slf)?;
         Ok(custom
             .getattr("_RegexSubpattern")?
-            .call1((pattern, slf))?
+            .call1((pattern, layout))?
             .unbind())
     }
 

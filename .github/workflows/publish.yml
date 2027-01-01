@@ -19,8 +19,8 @@ on:
 
 env:
   MATURIN_PROFILE: release
-  # Use the dependency feature directly so dispatch can also build older tags.
-  WHEEL_FEATURES: extension-module,pyo3/abi3-py38
+  WHEEL_FEATURES: extension-module,abi3
+  WHEEL_TAG: cp311-abi3
   MATURIN_PIP_SPEC: "maturin>=1.13.3,<2.0"
 
 permissions:
@@ -46,10 +46,19 @@ jobs:
         with:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
 
+      - name: Preserve the wheel ABI for older release tags
+        if: inputs.release_tag
+        shell: bash
+        run: |
+          if ! grep -q 'pyo3/abi3-py311' formatparse-pyo3/Cargo.toml; then
+            echo "WHEEL_FEATURES=extension-module,pyo3/abi3-py38" >> "$GITHUB_ENV"
+            echo "WHEEL_TAG=cp38-abi3" >> "$GITHUB_ENV"
+          fi
+
       - name: Build wheel (Linux - manylinux)
         if: runner.os == 'Linux'
         run: |
-          # Keep the glibc 2.17 baseline of the previous CPython 3.8 wheel.
+          # Keep the glibc 2.17 baseline.
           docker run --rm \
             -v "$PWD:/io" \
             -w /io \
@@ -106,7 +115,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.architecture }}
-          path: dist/formatparse-*-cp38-abi3-*.whl
+          path: dist/formatparse-*-${{ env.WHEEL_TAG }}-*.whl
           if-no-files-found: error
           retention-days: 7
 
@@ -196,16 +205,19 @@ jobs:
           python-version: "3.12"
 
       - name: Verify release tag against the workspace version
-        if: github.ref_type == 'tag' || inputs.release_tag
         env:
-          TAG: ${{ inputs.release_tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         shell: python
         run: |
           import os
           import tomllib
           from pathlib import Path
 
-          tag = os.environ["TAG"]
+          tag = os.environ.get("RELEASE_TAG")
+          if not tag:
+              if os.environ["GITHUB_REF_TYPE"] != "tag":
+                  raise SystemExit("Select a release tag or supply an existing release_tag before publishing.")
+              tag = os.environ["GITHUB_REF_NAME"]
           manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
           version = manifest["workspace"]["package"]["version"]
           if tag != f"v{version}":

@@ -51,6 +51,59 @@ fn test_strftime_to_regex_unknown() {
 }
 
 #[test]
+fn test_strftime_pattern_with_locale_names() {
+    let locale = HashMap::from([
+        ('B', r"(?i:(?:märz|juni))".to_string()),
+        ('b', r"(?i:(?:mars|févr\.|janv\.))".to_string()),
+        ('a', r"(?i:(?:sam\.|lun\.))".to_string()),
+        ('A', r"(?i:(?:土曜日|日曜日))".to_string()),
+        ('p', r"(?i:(?:午前|午後))".to_string()),
+    ]);
+
+    let (de_month, bounded) = super::strftime_pattern_with_locale("%Y-%B-%d", &locale);
+    assert!(!bounded);
+    let de_re = Regex::new(&format!(r"\A{de_month}\z")).unwrap();
+    assert!(de_re.is_match("2024-März-02").unwrap());
+    assert!(de_re.is_match("2024-märz-02").unwrap());
+
+    let (fr_month, bounded) = super::strftime_pattern_with_locale("%Y-%b-%d", &locale);
+    assert!(!bounded);
+    let fr_re = Regex::new(&format!(r"\A{fr_month}\z")).unwrap();
+    assert!(fr_re.is_match("2024-mars-02").unwrap());
+    assert!(fr_re.is_match("2024-févr.-02").unwrap());
+    assert!(fr_re.is_match("2024-janv.-02").unwrap());
+
+    let (fr_h_month, bounded) = super::strftime_pattern_with_locale("%Y-%h-%d", &locale);
+    assert!(!bounded);
+    assert_eq!(fr_h_month, fr_month);
+
+    let (fr_weekday, bounded) = super::strftime_pattern_with_locale("%Y-%m-%d %a", &locale);
+    assert!(!bounded);
+    let fr_wd_re = Regex::new(&format!(r"\A{fr_weekday}\z")).unwrap();
+    assert!(fr_wd_re.is_match("2024-03-02 sam.").unwrap());
+
+    let (ja_weekday, bounded) = super::strftime_pattern_with_locale("%A", &locale);
+    assert!(!bounded);
+    let ja_wd_re = Regex::new(&format!(r"\A{ja_weekday}\z")).unwrap();
+    assert!(ja_wd_re.is_match("土曜日").unwrap());
+
+    let (ja_meridiem, bounded) = super::strftime_pattern_with_locale("%p", &locale);
+    assert!(!bounded);
+    let ja_p_re = Regex::new(&format!(r"\A{ja_meridiem}\z")).unwrap();
+    assert!(ja_p_re.is_match("午前").unwrap());
+    assert!(ja_p_re.is_match("午後").unwrap());
+}
+
+#[test]
+fn test_strftime_pattern_with_locale_empty_meridiem() {
+    let locale = HashMap::from([('p', "(?i:)".to_string())]);
+    let (pattern, bounded) = super::strftime_pattern_with_locale("%H:%M %p", &locale);
+    assert!(!bounded);
+    let re = Regex::new(&format!(r"\A{pattern}\z")).unwrap();
+    assert!(re.is_match("10:30 ").unwrap());
+}
+
+#[test]
 fn test_field_spec_indent_block_matches_multiline_regex() {
     let mut ml = FieldSpec::new();
     ml.field_type = FieldType::Multiline;
@@ -368,6 +421,62 @@ fn test_field_spec_datetime_iso() {
 }
 
 #[test]
+fn test_datetime_iso_scan_boundaries_and_z_suffix() {
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::DateTimeISO;
+    let regex = Regex::new(&spec.to_regex_pattern(&HashMap::new(), None, false)).unwrap();
+
+    let matches = |text: &str| -> Vec<(usize, usize, String)> {
+        regex
+            .find_iter(text)
+            .map(|m| {
+                let m = m.unwrap();
+                (m.start(), m.end(), m.as_str().to_string())
+            })
+            .collect()
+    };
+
+    // Issue #319 cases: date-only and timestamp followed by prose or date range.
+    assert_eq!(matches("2024-01-01"), vec![(0, 10, "2024-01-01".into())]);
+    assert_eq!(
+        matches("2024-01-01 Zone A"),
+        vec![(0, 10, "2024-01-01".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01 -2024-01-31"),
+        vec![(0, 10, "2024-01-01".into()), (12, 22, "2024-01-31".into()),]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00 Zone A"),
+        vec![(0, 19, "2024-01-01T13:00:00".into())]
+    );
+
+    // Controls: attached UTC marker and spaced numeric offset.
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00 +00:00"),
+        vec![(0, 26, "2024-01-01T13:00:00 +00:00".into())]
+    );
+
+    // UTC marker followed by underscore or digit must remain attached.
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z_backup"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z5"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("backup_2024-01-01T13:00:00Z_db.tar"),
+        vec![(7, 27, "2024-01-01T13:00:00Z".into())]
+    );
+}
+
+#[test]
 fn test_global_datetime_offset_in_substring() {
     let mut spec = FieldSpec::new();
     spec.field_type = FieldType::DateTimeGlobal;
@@ -504,7 +613,10 @@ fn test_field_spec_integer_sign_plus() {
     spec.field_type = FieldType::Integer;
     spec.sign = Some('+');
     let pattern = spec.to_regex_pattern(&HashMap::new(), None, false);
-    assert!(pattern.contains(r"\+?"));
+    let regex = Regex::new(&format!("^{pattern}$")).unwrap();
+    for text in ["-10", "+10", "10"] {
+        assert!(regex.is_match(text).unwrap(), "{text}");
+    }
 }
 
 #[test]
@@ -584,4 +696,150 @@ fn test_field_spec_integer_decimal_width_2_precision_5() {
     spec.precision = Some(5);
     let pattern = spec.to_regex_pattern(&HashMap::new(), None, false);
     assert!(pattern.contains(r"[0-9]{2,5}"), "pattern: {}", pattern);
+}
+
+#[test]
+fn test_right_aligned_width_gt_precision_rejects_fill_in_content_branch() {
+    // Issue #317 + PR #331 review: full-width fill branch must require non-fill
+    // content characters so over-padded inputs do not match blank or truncated values.
+    let (_, search_s, ..) = crate::parse_pattern("{x:>5.2s}", &HashMap::new(), false, 0).unwrap();
+    let re_s = Regex::new(&search_s).unwrap();
+
+    // Exact padded cell matches full cell
+    let m = re_s.captures("   AB").unwrap().unwrap();
+    assert_eq!(m.name("x").unwrap().as_str(), "   AB");
+
+    // Over-padded input: full-width branch must not match 5 spaces at (0, 5)
+    let m = re_s.captures("      AB").unwrap().unwrap();
+    let cap = m.name("x").unwrap().as_str();
+    assert_eq!(
+        cap.trim_start_matches(' '),
+        if cap == "  " { "" } else { "AB" },
+        "must not capture 5-space blank cell at (0, 5), got {cap:?}"
+    );
+    assert_ne!(cap, "     ");
+
+    // Simulate findall scan with validation (all-fill allowed only when len == width)
+    let scan_values = |re: &Regex, text: &str, fill: char, width: usize| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while let Some(m) = re.captures_from_pos(text, pos).unwrap() {
+            let full = m.get(0).unwrap();
+            let raw = m.name("x").unwrap().as_str();
+            let content = raw.trim_start_matches(fill);
+            let valid = if content.is_empty() {
+                raw.chars().count() == width
+            } else {
+                !raw.ends_with(fill) && content.chars().count() <= 2 && raw.chars().count() <= width
+            };
+            if valid {
+                out.push(content.to_string());
+            }
+            pos = if full.end() > pos {
+                full.end()
+            } else {
+                pos + 1
+            };
+        }
+        out
+    };
+
+    assert_eq!(scan_values(&re_s, "   AB", ' ', 5), vec!["AB"]);
+    assert_eq!(scan_values(&re_s, "      AB", ' ', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_s, &format!("AB{}CD", " ".repeat(10)), ' ', 5),
+        vec!["AB", "CD"]
+    );
+
+    // Literal prefix with exact vs over-padded input
+    let (_, search_id, ..) =
+        crate::parse_pattern("ID:{x:>5.2s}", &HashMap::new(), false, 0).unwrap();
+    let re_id = Regex::new(&search_id).unwrap();
+    assert_eq!(scan_values(&re_id, "ID:   AB", ' ', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_id, "ID:    AB", ' ', 5),
+        Vec::<String>::new()
+    );
+
+    // Custom fill character
+    let (_, search_star, ..) =
+        crate::parse_pattern("{x:*>5.2s}", &HashMap::new(), false, 0).unwrap();
+    let re_star = Regex::new(&search_star).unwrap();
+    assert_eq!(scan_values(&re_star, "***AB", '*', 5), vec!["AB"]);
+    assert_eq!(scan_values(&re_star, "******AB", '*', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_star, &format!("AB{}CD", "*".repeat(10)), '*', 5),
+        vec!["AB", "CD"]
+    );
+
+    // Multiline and IndentBlock use the same non-fill guard
+    let (_, search_ml, ..) = crate::parse_pattern("{x:>5.2ml}", &HashMap::new(), false, 0).unwrap();
+    let re_ml = Regex::new(&search_ml).unwrap();
+    assert_eq!(scan_values(&re_ml, "   AB", ' ', 5), vec!["AB"]);
+    assert_eq!(scan_values(&re_ml, "      AB", ' ', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_ml, &format!("AB{}CD", " ".repeat(10)), ' ', 5),
+        vec!["AB", "CD"]
+    );
+
+    // Anchored parse still accepts shorter content and all-fill exact-width cells
+    let (anchored_s, ..) = crate::parse_pattern("{x:>5.2s}", &HashMap::new(), true, 0).unwrap();
+    let re_anchored = Regex::new(&anchored_s).unwrap();
+    assert_eq!(
+        re_anchored
+            .captures("    A")
+            .unwrap()
+            .unwrap()
+            .name("x")
+            .unwrap()
+            .as_str(),
+        "    A"
+    );
+    assert_eq!(
+        re_anchored
+            .captures("     ")
+            .unwrap()
+            .unwrap()
+            .name("x")
+            .unwrap()
+            .as_str(),
+        "     "
+    );
+}
+
+#[test]
+fn test_integer_min_digits_respects_bounds() {
+    use super::integer_min_digits;
+
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::Integer;
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.width = Some(2);
+    spec.precision = Some(2);
+    spec.alignment = Some('=');
+    spec.fill = Some('1');
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(4);
+    spec.precision = Some(2);
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(2);
+    spec.precision = Some(5);
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(2);
+    spec.precision = None;
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.zero_pad = true;
+    spec.width = Some(30);
+    spec.precision = Some(2);
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.zero_pad = false;
+    spec.width = Some(0);
+    spec.precision = Some(0);
+    assert_eq!(integer_min_digits(&spec), 1);
 }

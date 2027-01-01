@@ -1,5 +1,6 @@
 """Composition MVP: embed compiled parsers via extra_types (GitHub issue #7)."""
 
+import copy
 import pickle
 from datetime import timedelta
 
@@ -18,6 +19,18 @@ from formatparse import (
 )
 
 
+def test_composed_pickle_omits_local_converter_but_copy_keeps_it():
+    @with_pattern("[0-9]+")
+    def increment(text):
+        return int(text) + 1
+
+    converter = composed_type(compile("{n:d}", {"d": increment}))
+    restored = pickle.loads(pickle.dumps(converter))
+    assert restored("41")["n"] == 41
+    assert converter("41")["n"] == 42
+    assert copy.copy(converter)("41")["n"] == 42
+
+
 def test_composed_log_line_nested_parse_result():
     ts = compile("{year:d}-{month:02d}-{day:02d}")
     log = compile(
@@ -33,6 +46,38 @@ def test_composed_log_line_nested_parse_result():
     assert inner.named["year"] == 2024
     assert inner.named["month"] == 1
     assert inner.named["day"] == 15
+
+
+@pytest.mark.parametrize("api", [parse, search, findall, findall_iter])
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_composed_nested_repeats_inherit_case_sensitivity(api, evaluate):
+    child = compile("{a:{x}ID{y}}|{a:{x}ID{y}}!")
+    types = {"Child": composed_type(child)}
+
+    def capture(row, case_sensitive):
+        result = api(
+            "{wrapped:Child}",
+            row,
+            extra_types=types,
+            case_sensitive=case_sensitive,
+            evaluate_result=evaluate,
+        )
+        if api in (findall, findall_iter):
+            (result,) = result
+        if not evaluate:
+            result = result.evaluate_result()
+        return result["wrapped"]["a"].named
+
+    row = "oneidtwoIDthree|oneidtwoIDthree!"
+    assert capture(row, True) == {"x": "oneidtwo", "y": "three"}
+    assert capture(row, False) == {"x": "one", "y": "twoIDthree"}
+
+    # Only the first delimiter differs in case. In strict mode this changes
+    # the split point, so the two children no longer have equal values.
+    mixed = "oneidtwoIDthree|oneIDtwoIDthree!"
+    assert capture(mixed, False) == {"x": "one", "y": "twoIDthree"}
+    with pytest.raises(ValueError, match="Composed sub-parser did not match"):
+        capture(mixed, True)
 
 
 def test_composed_type_exposes_pattern_and_group_count():

@@ -324,6 +324,65 @@ def test_explicit_sign_keeps_negative_input(api, text):
 
 
 @pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "pattern, magnitude",
+    [
+        ("{x:+d}", 10),
+        ("{x:+.2f}", 1.25),
+        ("{x:+n}", 1234),
+        ("{x:+e}", 1.25),
+        ("{x:+g}", 1.25),
+        ("{x:+%}", 0.125),
+    ],
+)
+def test_plus_flag_preserves_sign_and_span(api, pattern, magnitude):
+    for value in (-magnitude, magnitude):
+        text = pattern.format(x=value)
+        result = match(api, pattern, text)
+        assert result["x"] == value
+        assert result.span == result.spans["x"] == (0, len(text))
+
+    unsigned = pattern.format(x=magnitude).removeprefix("+")
+    assert match(api, pattern, unsigned)["x"] == magnitude
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("1234", 1234),
+        ("123456", 123456),
+        ("+123456", 123456),
+        ("-123456", -123456),
+        ("1,234,567", 1234567),
+        ("1.234.567", 1234567),
+    ],
+)
+def test_n_matches_one_complete_number(api, text, expected):
+    result = match(api, "{x:n}", text)
+    assert isinstance(result["x"], int)
+    assert result["x"] == expected
+    assert result.span == result.spans["x"] == (0, len(text))
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("text", ["-1,234", "-1.234"])
+def test_plus_flag_preserves_grouped_number(api, text):
+    result = match(api, "{x:+n}", text)
+    assert result["x"] == -1234
+    assert result.span == result.spans["x"] == (0, len(text))
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("pattern", ["{x:+e}", "{x:+g}"])
+def test_plus_flag_preserves_nan_span(api, pattern):
+    for text in (pattern.format(x=math.nan), "-NAN", "nan"):
+        result = match(api, pattern, text)
+        assert math.isnan(result["x"])
+        assert result.span == result.spans["x"] == (0, len(text))
+
+
+@pytest.mark.parametrize("api", APIS)
 @pytest.mark.parametrize("kind", ["f", "F"])
 def test_repeated_nan(api, kind):
     pattern = "{x:" + kind + "}|{x:" + kind + "}"
@@ -1177,6 +1236,7 @@ def test_compact_time_after_repeated_offset(api, fmt, text, clock):
         ("X=7F", "-xXx1.2"),
         ("É>6F", "éÉé1.2"),
         ("K>6F", "KkK1.2"),
+        ("K>8F", "kKKkK1.2"),
     ],
 )
 def test_case_insensitive_decimal_fill(api, spec, text):
@@ -1242,12 +1302,13 @@ def test_adjacent_retries_keep_first_matching_suffix(
 
 
 @pytest.mark.parametrize("api", ALL_SCANS)
-@pytest.mark.parametrize("fill,pad", [("X", "x"), ("K", "K"), ("É", "é")])
+@pytest.mark.parametrize("fill,pad", [("X", "x"), ("K", "K"), ("K", "kKK"), ("É", "é")])
 def test_deferred_case_folded_padding_keeps_retry_spans(api, fill, pad):
     field = "{x:" + fill + ">8F}"
-    text = pad * 1000 + "12.0|2.0"
+    padding = pad * 1000
+    text = padding + "12.0|2.0"
     (item,) = deferred_items(api, field + "|" + field, text)
-    assert item.evaluate_result().span == (1001, len(text))
+    assert item.evaluate_result().span == (len(padding) + 1, len(text))
 
 
 @pytest.mark.parametrize("api", APIS)

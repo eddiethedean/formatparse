@@ -222,6 +222,13 @@ pub(crate) fn converter_key(spec: &FieldSpec) -> &str {
     }
 }
 
+pub(crate) fn int_from_text(py: Python, value: &str) -> PyResult<Py<PyAny>> {
+    Ok(py
+        .get_type::<pyo3::types::PyInt>()
+        .call1((value,))?
+        .unbind())
+}
+
 pub(crate) fn decimal_from_text(py: Python, value: &str) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("decimal")?

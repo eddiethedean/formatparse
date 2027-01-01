@@ -12,6 +12,8 @@ class ParseResult:
     named: dict[str, Any]
     span: tuple[int, int]
     @property
+    def pattern_name(self) -> str | None: ...
+    @property
     def fixed(self) -> tuple[Any, ...]: ...
     @property
     def start(self) -> int: ...
@@ -80,6 +82,7 @@ class FormatParser:
     def capture_metadata(self) -> list[CaptureMetadata]: ...
     @property
     def field_constraints(self) -> list[dict[str, Any]]: ...
+    def _for_composition(self) -> tuple[FormatParser, dict[str, Any] | None]: ...
     @property
     def regex_subpattern(self) -> str: ...
     @property
@@ -90,6 +93,12 @@ class FormatParser:
     def format(self) -> Format: ...
     def __getstate__(self) -> dict[str, Any]: ...
     def __setstate__(self, state: dict[str, Any]) -> None: ...
+
+class MultiFormatParser:
+    def __init__(self, entries: Sequence[tuple[str, FormatParser]]) -> None: ...
+    def parse(
+        self, string: str, case_sensitive: bool = False
+    ) -> ParseResult | None: ...
 
 class FindallIter:
     def __iter__(self) -> Iterator[ParseResult]: ...
@@ -120,6 +129,30 @@ def parse(
     case_sensitive: bool = False,
     evaluate_result: bool = True,
 ) -> ParseResult | None: ...
+
+class _BatchParser:
+    def __init__(
+        self,
+        pattern: str,
+        extra_types: Mapping[str, Any] | None,
+        case_sensitive: bool,
+        evaluate_result: bool,
+        collect_errors: bool,
+        workers: int,
+    ) -> None: ...
+    def read_chunk(
+        self,
+        source: Iterator[str],
+        start: int,
+        extra_types: Mapping[str, Any] | None,
+        storage: type | None,
+    ) -> tuple[
+        list[Any],
+        BaseException | None,
+        bool,
+    ]: ...
+    def close(self) -> None: ...
+
 def parse_batch(
     pattern: str,
     strings: Sequence[str],
@@ -128,7 +161,12 @@ def parse_batch(
     evaluate_result: bool = True,
     *,
     collect_errors: bool = False,
-) -> list[ParseResult | BatchConversionError | None]: ...
+    workers: int = 1,
+) -> (
+    list[ParseResult | None]
+    | list[Match | None]
+    | list[ParseResult | BatchConversionError | None]
+): ...
 def search(
     pattern: str,
     string: str,

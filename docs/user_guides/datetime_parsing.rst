@@ -37,6 +37,22 @@ digits after validation.
    >>> parse("{t:ti}", "2024-01-15T10:30:45.123")["t"].microsecond
    123000
 
+12-hour and 24-hour Times
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In ``:tt``, ``:ta`` and ``:tg``, an hour followed by ``AM`` or ``PM`` must be
+between 1 and 12. Conversion raises ``ValueError`` for times such as
+``13:00 AM`` and ``00:30 PM``. Without a suffix, hours range from 0 to 23.
+
+.. doctest::
+
+   >>> parse("{t:tt}", "12:30 AM")["t"].hour
+   0
+   >>> parse("{t:tt}", "12:30 PM")["t"].hour
+   12
+   >>> parse("{t:tt}", "13:00")["t"].hour
+   13
+
 HTTP Date Format (``:th``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -64,6 +80,10 @@ The weekday is optional. If supplied, it must match the local calendar date
 in the email header, even when the UTC date differs
 (`RFC 2822 section 3.3 <https://www.rfc-editor.org/rfc/rfc2822.html#section-3.3>`_).
 A mismatch raises ``ValueError`` when the field is converted.
+
+The RFC 2822 zone ``-0000`` indicates UTC with no local timezone information
+and returns a naive datetime, matching Python's ``email.utils.parsedate_to_datetime``.
+The zone ``+0000`` returns an aware datetime with a zero offset.
 
 .. doctest::
 

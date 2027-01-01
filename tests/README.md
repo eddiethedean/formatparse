@@ -1,39 +1,69 @@
-# Test layout
+# Testing formatparse
 
-Pytest collects `tests/test_*.py`. Use the same environment as CI: build the native extension (`maturin develop` from `formatparse-pyo3/`), install optional test deps (`pip install -e ".[test]"`), and set `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+Follow the [contributor guide](../CONTRIBUTING.md) to build the extension and install the test dependencies. Run commands from the repository root with your virtual environment active and `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` set. Rebuild after Rust changes with `maturin develop --release --locked`.
 
-## Inventory (by theme, rough line count)
+## Choose a test file
 
-| Theme | Files (approx. lines) |
-|--------|-------------------------|
-| Parse API / upstream parity | `test_parse.py` (~670), `parse_compat/test_parse_numbers.py`, `test_basic.py`, `test_result.py`, `test_parsetype.py` |
-| Search / findall / iter | `test_search.py`, `test_findall.py`, `test_findall_iter.py`, `test_results.py` |
-| Compile / cache / formatparser | `test_formatparser.py`, `test_compile_cache.py`, `test_pattern.py` |
-| Types / numbers / alignment | `test_types.py`, `test_alignment_precision.py`, `test_integer_*.py`, `test_float_zero_precision.py`, `test_fill_character.py` |
-| Datetime | `test_datetime.py` |
-| Multiline / brace / pattern | `test_multiline.py`, `test_brace_delimited.py`, `test_pattern_continuations.py`, `test_indent_block.py` (native `:blk` probe in `conftest.py`) |
-| Validation / pipeline | `test_validation.py`, `test_validation_pipeline.py`, `test_parse_with_validation.py`, `test_builtin_validators.py` |
-| Composition / nested format | `test_composition.py`, `test_nested_format.py` |
-| Bidirectional | `test_bidirectional.py` |
-| Integration | `test_integration.py`, `test_integration_comprehensive.py` |
-| Security / stress / perf / fuzz / memory | `test_security.py`, `test_stress.py`, `test_performance.py`, `test_fuzz.py`, `test_memory.py` |
-| Property-based | `test_property.py` (~825) |
-| Misc bugs / unicode / errors | `test_bugs.py`, `test_unicode.py`, `test_errors.py`, `test_lookaround.py`, `test_parse_batch.py` |
+Add the smallest case that demonstrates the behavior to the closest existing module. Use `tests/conftest.py` for fixtures shared across modules.
 
-## Large files (split candidates)
+| Behavior | Test files under `tests/` |
+| --- | --- |
+| Parsing and compatibility with `parse` | `test_basic.py`, `test_parse.py`, `parse_compat/test_parse_numbers.py`, `parse_compat/test_value_parity.py` |
+| Search, scanning and iteration | `test_search.py`, `test_findall.py`, `test_findall_iter.py`, `test_results.py` |
+| Captures and source offsets | `test_capture_metadata.py`, `test_field_spans.py`, `test_path_spans.py`, `test_repeated_spans.py`, `test_unicode_spans.py` |
+| Compilation, caching and multiple formats | `test_formatparser.py`, `test_compile_cache.py`, `test_compile_many.py`, `test_pattern.py` |
+| Numbers, alignment and dates | `test_types.py`, `test_integer_*.py`, `test_alignment_precision.py`, `test_fill_character.py`, `test_datetime.py` |
+| Nested, optional and multiline patterns | `test_nested_format.py`, `test_composition.py`, `test_optional_fields.py`, `test_multiline.py`, `test_indent_block.py` |
+| Batch, streaming and match-only calls | `test_parse_batch.py`, `test_batch_stream.py`, `test_match_only.py` |
+| Validation and round trips | `test_validation.py`, `test_validation_pipeline.py`, `test_builtin_validators.py`, `test_bidirectional.py` |
+| Errors and conversion context | `test_errors.py`, `test_conversion_context.py` |
+| Generated inputs and larger workloads | `test_property.py`, `test_fuzz.py`, `test_stress.py`, `test_memory.py`, `test_performance.py` |
 
-- `test_parse.py` — upstream-style suite; numeric cases live in `parse_compat/test_parse_numbers.py`.
-- `test_property.py` — Hypothesis-heavy.
-- `test_integration_comprehensive.py` — broad scenarios.
+## Write a regression test
 
-## CI vs local Rust
+For a scan bug, assert the result you expect from each API. Comparing two scanners only to each other can hide a shared failure. This example checks that a rejected candidate leaves a later overlapping match available, even after a multibyte character.
 
-GitHub Actions separates **Rust compile** from **Rust test** and **Python build** from **Python test** in the matrix job: `cargo build -p formatparse-core --all-targets` runs before the Python venv. **Python build** is `maturin build` (wheel into `dist/`) + `pip install` that wheel + an import check—**no pytest** in the venv until the Rust `cargo test` steps finish. **Python test** then installs pytest/Hypothesis/plugins and runs **pytest**. On **Ubuntu + CPython 3.11**, after the Python build it also runs `cargo build --workspace --all-targets` and `cargo test -p formatparse-pyo3 --features python-tests --no-run`, then **runs** `cargo test` (full workspace plus `python-tests` execution), then installs pytest deps, then **pytest**. Other matrix cells run `cargo test -p formatparse-core` only after the shared core compile step.
+```python
+import pytest
+import formatparse as fp
 
-A separate job **Rust · formatparse-core (Linux compile + test)** appears as its own row in the Actions run (parallel to the matrix). Open a matrix job and use the **Summary** tab for a phase table (compile vs test).
 
-**PyPy 3.11** on Ubuntu uses the same **maturin build** + wheel install + pytest flow; it does not run the full-workspace `cargo test` job (see **PyO3 `python-tests`** below).
+@pytest.mark.parametrize("scan", [fp.findall, fp.findall_iter])
+def test_scan_retries_after_unequal_fields(scan):
+    text = "雪1,2,2"
+    matches = list(scan("{n:d},{n:d}", text))
+    assert len(matches) == 1
+    result = matches[0]
+    assert result["n"] == 2
+    assert result.span == (3, 6)
+    assert text[slice(*result.span)] == "2,2"
+```
 
-## PyO3 `python-tests`
+Choose additional cases that exercise the changed code.
 
-Opt-in Rust tests that embed a Python interpreter (`RawValue::to_py_object`, etc.): `cargo test -p formatparse-pyo3 --features python-tests` with `PYO3_PYTHON` set to your venv interpreter. On **Ubuntu + CPython 3.11**, CI first compiles those targets with `cargo test … --no-run`, then runs the same `cargo test` without `--no-run` (venv Python matches the wheel installed after `maturin build`).
+- For offsets, check Python character indices with non-ASCII text before the capture. Distinguish `result.span` for the whole match from `result.spans` for individual fields.
+- For conversion, check the value and its type. If the API supports deferred results, call `evaluate_result()` on the raw match and check when errors surface.
+- For caching, reuse a compiled parser and try another caller with a different converter. Verify that each gets its own values.
+- For a Rust grammar change, put a focused test next to the Rust implementation and cover the public behavior in Python.
+
+## Run focused checks
+
+```bash
+python -m pytest -q tests/test_basic.py::test_named_fields
+python -m pytest -q tests/test_unicode_spans.py -k search
+python -m pytest -q tests/parse_compat/ -x
+python -m pytest -q tests/test_property.py
+```
+
+Use `-x` to stop at the first failure and `--lf` to rerun failures. If Hypothesis finds a counterexample, keep the minimized input as a regression test when it illustrates a specific bug.
+
+## Run broader checks
+
+```bash
+python -m pytest tests/ -m "not slow and not stress and not benchmark"
+python -m pytest tests/ -m stress
+python -m pytest tests/test_performance.py --benchmark-only
+python -m pytest tests/
+```
+
+Mark expensive tests with `@pytest.mark.slow`, load tests with `@pytest.mark.stress` and benchmarks with `@pytest.mark.benchmark` so contributors can select them consistently. See the [contributor guide](../CONTRIBUTING.md) for coverage, Rust tests and CI.

@@ -82,6 +82,7 @@ from __future__ import annotations
 from ._native import (
     FindallIter,
     FormatParser,
+    MultiFormatParser,
     OptionalFieldLimitError,
     ParseResult,
     PatternParseMismatch,
@@ -91,6 +92,7 @@ from ._version import __version__
 from .api import (
     ValidatedParser,
     compile,
+    compile_many,
     findall,
     findall_iter,
     parse,
@@ -134,9 +136,11 @@ __all__ = [
     "PatternParseMismatch",
     "ParseResult",
     "FormatParser",
+    "MultiFormatParser",
     "FindallIter",
     "Results",
     "compile",
+    "compile_many",
     "parse",
     "parse_with_validation",
     "parse_batch",

@@ -14,6 +14,8 @@ When the substring after ``:`` in a field is a **balanced** nested brace pattern
 example ``{outer:{inner:d}}``), the inner pattern is compiled and matched as part of the
 outer capture, then parsed again. Nested groups appear as :class:`~formatparse.ParseResult`
 objects under ``ParseResult.named``. Maximum nesting depth when compiling is **10**.
+Nested patterns inherit the outer call's ``case_sensitive`` setting at every
+depth, including when you defer evaluation.
 
 .. code-block:: python
 
@@ -68,16 +70,16 @@ If two captures have the same tuple path, the last one in the input
 wins, even when the bracket spellings differ. A merged datetime spans all
 its fragments. Its final fragment determines which capture comes last.
 
-Names can repeat at different nesting levels. A later bracketed field
-can replace a child in ``named``, but ``path_spans`` keeps the earlier
-child's captures as well.
+Names can repeat at different nesting levels. A nested or composed result
+occupies its entire path. To store it alongside another value, use sibling
+keys such as ``person[details]`` and ``person[name]``.
 
 .. doctest::
 
-   >>> result = parse("{id:d}|{person:{id:d}}|{person[name]}", "12|345|Ada")
+   >>> result = parse("{id:d}|{person[details]:{id:d}}|{person[name]}", "12|345|Ada")
    >>> result.path_spans[("id",)]
    (0, 2)
-   >>> result.path_spans[("person", "id")]
+   >>> result.path_spans[("person", "details", "id")]
    (3, 6)
    >>> result.path_spans[("person", "name")]
    (7, 10)
@@ -103,7 +105,8 @@ Composition with ``composed_type``
 
 Use :func:`~formatparse.composed_type` to wrap a compiled :class:`~formatparse.FormatParser`
 and pass it in ``extra_types`` so one field is parsed by the child parser and returns a
-nested :class:`~formatparse.ParseResult`.
+nested :class:`~formatparse.ParseResult`. The child parser inherits the parent's
+``case_sensitive`` setting and uses its own converters.
 
 .. code-block:: python
 

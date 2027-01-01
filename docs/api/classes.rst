@@ -19,6 +19,14 @@ FormatParser
 
 See :doc:`native_reference` for member details when autoclass output is limited.
 
+MultiFormatParser
+-----------------
+
+.. autoclass:: formatparse.MultiFormatParser
+   :members:
+
+See :func:`formatparse.compile_many` for examples.
+
 Results
 -------
 

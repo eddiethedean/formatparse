@@ -33,11 +33,11 @@ and :func:`~formatparse.findall` default to ``case_sensitive=False``. Pass
 Custom types stopped working after I changed the regex
 ------------------------------------------------------
 
-``parse``, ``search``, ``findall``, and ``compile`` cache compiled parsers by pattern
-and a fingerprint of each converter's ``pattern`` and ``regex_group_count``. Mutating
-a live converter without changing the ``extra_types`` dict identity can reuse a stale
-entry. Use a fresh dict or new converter objects. See `issue #29
-<https://github.com/eddiethedean/formatparse/issues/29>`_ and :doc:`custom_types`.
+If you changed a converter's ``pattern``, check that ``regex_group_count`` still
+matches the number of capturing groups. The next ``parser.parse`` call reads
+both attributes. If you replaced a function in the original ``extra_types``
+dict, compile again or pass the updated mapping to ``parser.parse``. See
+:doc:`custom_types`.
 
 Pickled ``FormatParser`` loses custom types
 -------------------------------------------

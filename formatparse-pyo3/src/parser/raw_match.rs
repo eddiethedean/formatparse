@@ -23,6 +23,7 @@ pub struct RawMatchData {
 pub enum RawValue {
     String(String),
     Integer(i64),
+    BigInteger(String, char),
     Float(f64),
     Decimal(String),
     Boolean(bool),
@@ -87,6 +88,7 @@ impl RawValue {
         match self {
             RawValue::String(s) => s.into_py_any(py),
             RawValue::Integer(n) => n.into_py_any(py),
+            RawValue::BigInteger(s, _) => crate::types::conversion::int_from_text(py, s),
             RawValue::Decimal(s) => crate::types::conversion::decimal_from_text(py, s),
             RawValue::Float(f) => f.into_py_any(py),
             RawValue::Boolean(b) => b.into_py_any(py),
@@ -104,12 +106,14 @@ impl RawMatchData {
         key: impl ToString,
     ) -> PyResult<Py<PyAny>> {
         value.to_py_object(py).inspect_err(|err| {
-            // Only F still needs a fallible conversion after the raw scan.
-            if matches!(value, RawValue::Decimal(_)) {
-                let key = key.to_string();
-                let span = self.field_spans.occurrences(&key).first().copied();
-                crate::conversion_context::annotate_decimal(py, err, key, span);
-            }
+            let specifier = match value {
+                RawValue::Decimal(_) => 'F',
+                RawValue::BigInteger(_, specifier) => *specifier,
+                _ => return,
+            };
+            let key = key.to_string();
+            let span = self.field_spans.occurrences(&key).first().copied();
+            crate::conversion_context::annotate_raw(py, err, key, specifier, span);
         })
     }
 

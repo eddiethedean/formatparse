@@ -7,6 +7,7 @@ Run without benchmarks: pytest tests/test_performance.py --benchmark-skip
 
 import copy
 import pickle
+from itertools import count
 
 import pytest
 
@@ -14,11 +15,103 @@ from formatparse import (
     BatchConversionError,
     BidirectionalPattern,
     compile,
+    compile_many,
     findall,
     parse,
     parse_batch,
     search,
+    with_pattern,
 )
+
+
+def _event_formats(size, prefix="EVT"):
+    return {f"event{i}": f"{prefix}{i:02d} {{value:d}}" for i in range(size)}
+
+
+def _compile_loop(patterns, extra_types=None):
+    return [(name, compile(pattern, extra_types)) for name, pattern in patterns.items()]
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1, 4, 16, 64])
+@pytest.mark.parametrize("builder", [compile_many, _compile_loop])
+def test_compile_many_construction(benchmark, size, builder):
+    # Give both builders fresh cache keys, outside the timed section.
+    prefix = "M" if builder is compile_many else "L"
+    prefixes = count()
+
+    def setup():
+        patterns = _event_formats(size, f"{prefix}-{size}-{next(prefixes)}-")
+        return (patterns,), {}
+
+    benchmark.pedantic(builder, setup=setup, rounds=10)
+
+
+def _benchmark_dispatch(benchmark, patterns, row, strategy, extra_types=None):
+    if strategy == "many":
+        parser = compile_many(patterns, extra_types)
+        result = benchmark(parser.parse, row)
+        return (result.pattern_name if result is not None else None), result
+
+    parsers = _compile_loop(patterns, extra_types)
+
+    def loop(text):
+        for key, parser in parsers:
+            match = parser.parse(text)
+            if match is not None:
+                return key, match
+        return None, None
+
+    return benchmark(loop, row)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1, 4, 16, 64])
+@pytest.mark.parametrize("workload", ["first", "last", "miss"])
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+def test_compile_many_parse(benchmark, size, workload, strategy):
+    patterns = _event_formats(size)
+    index = {"first": 0, "last": size - 1, "miss": 99}[workload]
+    row = f"EVT{index:02d} 42"
+    name, result = _benchmark_dispatch(benchmark, patterns, row, strategy)
+    if workload == "miss":
+        assert name is result is None
+    else:
+        assert name == f"event{index}"
+        assert result.named == {"value": 42}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+@pytest.mark.parametrize("converter_count", [1, 8])
+@pytest.mark.parametrize("workload", ["miss", "last"])
+def test_compile_many_converters(benchmark, strategy, converter_count, workload):
+    @with_pattern("[0-9]+")
+    def number(text):
+        return int(text)
+
+    types = {f"Num{i}": number for i in range(converter_count)}
+    patterns = {
+        f"event{i}": f"EVT{i:02d} {{value:Num{i % converter_count}}}" for i in range(64)
+    }
+    row = "EVT99 42" if workload == "miss" else "EVT63 42"
+    name, result = _benchmark_dispatch(benchmark, patterns, row, strategy, types)
+    if workload == "miss":
+        assert name is result is None
+    else:
+        assert name == "event63"
+        assert result["value"] == 42
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("strategy", ["many", "loop"])
+def test_compile_many_long_first_hit(benchmark, strategy):
+    patterns = {"log": "LOG {msg}"}
+    patterns.update({f"end{i}": f"{{msg}} END{i}" for i in range(63)})
+    message = "x" * 100_000
+    name, result = _benchmark_dispatch(benchmark, patterns, "LOG " + message, strategy)
+    assert name == "log"
+    assert result["msg"] == message
 
 
 @pytest.mark.benchmark
@@ -328,6 +421,528 @@ def test_compiled_custom_converter(benchmark, pattern, text, expected):
         assert result is None
     else:
         assert result.named == expected
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("initial_pattern", [None, "[0-9]+"], ids=["added", "changed"])
+def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_pattern):
+    """Measure repeated misses after the first lookup of a new pattern."""
+
+    def hex_number(value):
+        return int(value, 16)
+
+    if initial_pattern is not None:
+        hex_number.pattern = initial_pattern
+    parser = compile("{n:HexNumber}", extra_types={"HexNumber": hex_number})
+    hex_number.pattern = "[0-9a-f]+"
+    assert parser.parse("-1") is None
+    assert parser.parse("ff").named == {"n": 255}
+    assert benchmark(parser.parse, "bad-42 | Rome") is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "length, field, value, wrong_suffix",
+    [
+        pytest.param(64, "T", "1", True, id="custom-wrong-suffix"),
+        pytest.param(512, "T", "1", False, id="custom-hit"),
+        pytest.param(512, "d", "1", False, id="integer-hit"),
+        pytest.param(512, "d", "!", False, id="integer-wrong-value"),
+    ],
+)
+def test_compiled_long_literals(benchmark, length, field, value, wrong_suffix):
+    """Measure hits and late failures after a matching ASCII prefix (#291)."""
+
+    def token(text):
+        return text
+
+    token.pattern = "[0-9]+"
+    prefix, suffix = "a" * length, "b" * length
+    types = {"T": token} if field == "T" else None
+    parser = compile(prefix + "{v:" + field + "}" + suffix, extra_types=types)
+    # Warm the field regex before pytest-benchmark calibrates the loop.
+    assert parser.parse(prefix + "1" + suffix).spans == {"v": (length, length + 1)}
+    row = prefix + value + ("!" + suffix[1:] if wrong_suffix else suffix)
+    result = benchmark(parser.parse, row)
+    if wrong_suffix or value == "!":
+        assert result is None
+    else:
+        assert result.named == {"v": 1 if field == "d" else "1"}
+        assert result.spans == {"v": (length, length + 1)}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("value", ["x", "α"], ids=["ascii", "unicode"])
+@pytest.mark.parametrize("from_end", [2, 33], ids=["near-end", "outside-precheck"])
+def test_compiled_long_literal_suffix_miss(benchmark, value, from_end):
+    """A Unicode field should not force a full regex scan for an ASCII typo."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix, suffix = "a" * 512, "b" * 512
+    parser = compile(prefix + "{v:Word}" + suffix, {"Word": word})
+    assert parser.parse(prefix + value + suffix).spans == {"v": (512, 513)}
+    wrong = suffix[:-from_end] + "!" + suffix[1 - from_end :]
+    assert benchmark(parser.parse, prefix + value + wrong) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("side", ["prefix", "suffix"])
+@pytest.mark.parametrize("distance", [2, 33], ids=["near-end", "outside-precheck"])
+def test_compiled_long_literal_folded_miss(benchmark, side, distance):
+    """Reject an ASCII typo between the outside edge and a Unicode fold."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "a" * 512
+    suffix = "b" * 512
+    if side == "prefix":
+        prefix = "a" * distance + "k" + "a" * (511 - distance)
+    else:
+        suffix = "b" * (511 - distance) + "s" + "b" * distance
+    parser = compile(prefix + "{v:Word}" + suffix, {"Word": word})
+    row = prefix.replace("k", "K") + "x" + suffix.replace("s", "ſ")
+    assert parser.parse(row).spans == {"v": (512, 513)}
+    index = distance - 1 if side == "prefix" else len(row) - distance
+    wrong = row[:index] + "!" + row[index + 1 :]
+    assert benchmark(parser.parse, wrong) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("length", [512, 2048, 8192])
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize("value", ["!", "1!"], ids=["first-byte", "second-byte"])
+def test_compiled_long_literal_invalid_start_before_fold(
+    benchmark, length, field, value
+):
+    """Reject an early field miss before scanning a long folded suffix."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    tail = "b" * (length - 1)
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("id={v:" + field + "}s" + tail, extra_types=types)
+    assert parser.parse("id=1ſ" + tail).spans == {"v": (3, 4)}
+    assert benchmark(parser.parse, "id=" + value + "ſ" + tail) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("length", [2048, 8192])
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize(
+    "start", ["K!y=1", "Key=!", "Key=1!"], ids=["prefix", "first-byte", "second-byte"]
+)
+def test_compiled_long_literal_folded_prefix_miss(benchmark, length, field, start):
+    """Reject a prefix or field typo after a fold before scanning the suffix."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    suffix = "s" + "b" * (length - 1)
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("key={v:" + field + "}" + suffix, extra_types=types)
+    assert parser.parse("Key=1" + suffix.upper()).spans == {"v": (4, 5)}
+    assert benchmark(parser.parse, start + suffix.upper()) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("position", [33, 65, 257])
+def test_compiled_long_literal_folded_prefix_short_suffix(benchmark, position):
+    """Reject typos beyond the precheck in a prefix shifted by a fold."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "k" + "a" * 8191
+    parser = compile(prefix + "{v:Word}!", {"Word": word})
+    row = "K" + prefix[1 : position - 1] + "!" + prefix[position:] + "1!"
+    assert benchmark(parser.parse, row) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize("length", [32, 33])
+@pytest.mark.parametrize("miss", ["prefix", "field"])
+def test_compiled_long_literal_prefix_boundary(benchmark, field, length, miss):
+    """Keep both early exits when the prefix extends beyond the precheck."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    prefix = "key=" + "a" * (length - 4)
+    tail = "b" * 8191
+    types = {"Word": word} if field == "Word" else None
+    parser = compile(prefix + "{v:" + field + "}s" + tail, extra_types=types)
+    if miss == "prefix":
+        row = "K!" + prefix[2:] + "1S" + tail.upper()
+    else:
+        row = prefix + "1!ſ" + tail
+    assert benchmark(parser.parse, row) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("field", ["d", "Word"])
+@pytest.mark.parametrize("distance", [32, 33])
+def test_compiled_long_literal_suffix_miss_after_fold(benchmark, field, distance):
+    """Reject suffix typos even when the prefix needs Unicode matching."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    suffix = "s" + "b" * 8191
+    types = {"Word": word} if field == "Word" else None
+    parser = compile("key={v:" + field + "}" + suffix, extra_types=types)
+    assert parser.parse("Key=1" + suffix).spans == {"v": (4, 5)}
+    wrong = suffix[:-distance] + "!" + suffix[1 - distance :]
+    assert benchmark(parser.parse, "Key=1" + wrong) is None
+
+
+@pytest.mark.benchmark
+def test_compile_long_literal_word(benchmark):
+    """Use a fresh cache key each round to measure parser construction alone."""
+
+    @with_pattern(r"\w+")
+    def word(text):
+        return text
+
+    keys = count()
+
+    def setup():
+        prefix = f"{next(keys):064d}"
+        return (prefix + "{v:Word}" + "b" * 64, {"Word": word}), {}
+
+    benchmark.pedantic(compile, setup=setup, rounds=30)
+
+
+def _compiled_hex_parser(decorated, changed, prefix, suffix, pattern):
+    def hex_number(value):
+        return int(value, 16)
+
+    initial = "[0-9]+" if changed else pattern
+    if decorated:
+        with_pattern(initial)(hex_number)
+    else:
+        hex_number.pattern = initial
+    parser = compile(
+        prefix + "{n:HexNumber}" + suffix, extra_types={"HexNumber": hex_number}
+    )
+    hit = prefix + "ff" + suffix
+    if changed:
+        assert parser.parse(hit) is None
+        hex_number.pattern = pattern
+    assert parser.parse(hit).named == {"n": 255}
+    assert parser.parse(prefix + "zz" + suffix) is None
+    return parser
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "prefix, suffix, miss",
+    [
+        pytest.param("code=", "", "bad-42 | Rome", id="wrong-prefix"),
+        pytest.param("code=", "", "code=bad-42 | Rome", id="wrong-value"),
+        pytest.param(
+            "service:invoice:status=",
+            "",
+            "service:invoice:status=bad-42 | Rome",
+            id="long-prefix-wrong-value",
+        ),
+        pytest.param(
+            "code=", ":end", "code=bad-42 | Rome:end", id="suffix-wrong-value"
+        ),
+    ],
+)
+def test_compiled_custom_converter_prefix_miss(
+    benchmark, decorated, changed, prefix, suffix, miss
+):
+    """Measure wrong literals separately from values rejected by the live regex."""
+    parser = _compiled_hex_parser(decorated, changed, prefix, suffix, "[0-9a-f]+")
+    assert benchmark(parser.parse, miss) is None
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "prefix, suffix, pattern, value",
+    [
+        pytest.param("code=", ":end", "[0-9a-f]{2,4}", "ab" * 16 + "42", id="overlong"),
+        pytest.param("", "", "[0-9a-f]{2,4}", "deadbeef" * 4, id="bare-overlong"),
+        pytest.param("code=", "", "[0-9a-f]+", "é", id="non-ascii"),
+        pytest.param("", "", "[0-9a-f]+", "ＦＦ", id="bare-non-ascii"),
+        pytest.param("", "", "[0-9a-f]+", "a" * 16 + "!" + "a" * 16, id="bare-middle"),
+        pytest.param("", "", "[0-9a-f]+", "a" * 31 + "!a", id="bare-penultimate"),
+        pytest.param("", "", "[0-9a-f]+", "a" * 32 + "!", id="bare-late"),
+    ],
+)
+def test_compiled_custom_converter_class_miss(
+    benchmark, decorated, changed, prefix, suffix, pattern, value
+):
+    """Measure length, non-ASCII and late failures in a hex field."""
+    parser = _compiled_hex_parser(decorated, changed, prefix, suffix, pattern)
+    miss = prefix + value + suffix
+    assert benchmark(parser.parse, miss) is None
+
+
+@pytest.mark.benchmark
+def test_compiled_custom_converter_long_hex_hit(benchmark):
+    """Track the cost of checking a long standalone field on a successful match."""
+    parser = _compiled_hex_parser(True, True, "", "", "[0-9a-f]+")
+    value = "a" * 32
+    assert benchmark(parser.parse, value).named == {"n": int(value, 16)}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "pattern, suffix, hit, miss",
+    [
+        pytest.param(r"\d{2,4}", ":end", "١٢٣٤", "١٢٣٤٥", id="overlong-digits"),
+        pytest.param(r"\d{2,4}", ":end", "1٢3٤", "1٢3٤5", id="mixed-digits"),
+        pytest.param("[a-z]+", "", "Kſ", "é", id="folded-letters"),
+        pytest.param("[a-z]+", "", "ſ", "ł", id="shared-two-byte"),
+        pytest.param("[a-z]+", "", "K", "€", id="shared-three-byte"),
+        pytest.param("[a-z]+", ":end", "KKa", "KKé", id="after-two-letters"),
+        pytest.param("[a-z]+", ":end", "ſſaa", "ſſ!a", id="after-two-interior"),
+        pytest.param(r"\d+", ":end", "١١٢", "١١é", id="after-two-digits"),
+        pytest.param(r"\d{1,4}", ":end", "١١٢", "١١é", id="after-two-bounded"),
+        pytest.param("[a-z]+", ":end", "ſſſ", "ſſł", id="after-two-shared-letter"),
+        pytest.param("[a-z]+", ":end", "KKK", "KK€", id="after-two-shared-symbol"),
+        pytest.param("[a-z]+", ":end", "ſſK", "ſſŪ", id="after-two-mixed-bytes"),
+        pytest.param("[a-z]+", ":end", "KKſ", "KKℿ", id="after-two-mixed-symbol"),
+        pytest.param("[a-z]+", ":end", "ſſſſK", "ſſſſŪ", id="after-four-letters"),
+        pytest.param("[a-z]+", ":end", "KKKKſ", "KKKKℿ", id="after-four-symbols"),
+        pytest.param("[a-z]+", ":end", "ſKſKab", "ſKſKŪb", id="after-four-interior"),
+        pytest.param("[a-z]+", ":end", "K" * 9, "K" * 8 + "ℿ", id="after-eight"),
+        pytest.param(
+            r"\w{1,8}", ":end", "α雪" * 4, "α雪" * 4 + "α", id="overlong-word-8"
+        ),
+        pytest.param(
+            r"\w{1,32}", ":end", "α雪" * 16, "α雪" * 16 + "α", id="overlong-word-32"
+        ),
+        pytest.param(
+            r"\d{1,32}", ":end", "٢३" * 16, "٢३" * 16 + "२", id="overlong-digits-32"
+        ),
+        pytest.param("[a-z]{1,64}", ":end", "K" * 64, "K" * 65, id="overlong-fold-64"),
+        pytest.param(
+            "[a-z]{1,256}", ":end", "K" * 256, "K" * 257, id="overlong-fold-256"
+        ),
+        pytest.param(r"\w+", ":end", "α雪" * 4, "α雪" * 4 + "!a", id="after-8-word"),
+        pytest.param(r"\w+", ":end", "α雪" * 6, "α雪" * 6 + "!a", id="after-12-word"),
+        pytest.param(r"\w+", ":end", "α雪" * 16, "α雪" * 16 + "!a", id="after-32-word"),
+        pytest.param(r"\w+", ":end", "α雪" * 32, "α雪" * 32 + "!a", id="after-64-word"),
+        pytest.param(r"\d+", ":end", "٢३" * 16, "٢३" * 16 + "x1", id="after-32-digits"),
+        pytest.param(r"\w+", ":end", "é" * 32, "é" * 32 + "×", id="after-32-shared"),
+        pytest.param(
+            r"\w+", ":end", "α雪" * 18, "α雪" * 16 + "×α雪α雪", id="after-32-interior"
+        ),
+        pytest.param(
+            "[a-z]+", ":end", "a" * 64 + "K", "a" * 64 + "Ūb", id="after-64-ascii"
+        ),
+        pytest.param("[a-z]+", ":end", "K" * 64, "K" * 64 + "ℿ", id="after-64-fold"),
+        pytest.param("[a-z]{1,64}", ":end", "ab", "!" + "a" * 64, id="invalid-first"),
+        pytest.param(
+            "[a-z]{1,64}", ":end", "K", "!" + "K" * 63, id="invalid-first-wide"
+        ),
+    ],
+)
+def test_compiled_custom_converter_unicode_miss(
+    benchmark, decorated, changed, pattern, suffix, hit, miss
+):
+    """Reject an impossible value even when the class admits some Unicode."""
+    _benchmark_token_miss(
+        benchmark, decorated, changed, pattern, "code=", suffix, hit, miss
+    )
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "limit, invalid, fill",
+    [
+        pytest.param(31, "a!", "K", id="below-sample"),
+        pytest.param(32, "ł", "a", id="shared-lead"),
+        pytest.param(32, "K!", "K", id="wide-prefix"),
+        pytest.param(32, "a!", "K", id="ascii-prefix"),
+        pytest.param(32, "Ū", "K", id="mixed-bytes"),
+        pytest.param(33, "Ū", "K", id="above-sample"),
+        pytest.param(128, "K!", "K", id="long-wide-prefix"),
+        pytest.param(256, "Ū", "K", id="long-mixed-bytes"),
+    ],
+)
+def test_compiled_custom_converter_unicode_bound_miss(
+    benchmark, decorated, changed, limit, invalid, fill
+):
+    """The field has the allowed character count but an invalid character."""
+    pattern = rf"[a-z]{{1,{limit}}}"
+    miss = invalid + fill * (limit - len(invalid))
+    _benchmark_token_miss(
+        benchmark, decorated, changed, pattern, "code=", ":end", fill * limit, miss
+    )
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize("changed", [False, True], ids=["original", "changed"])
+@pytest.mark.parametrize(
+    "character_class, char", [("[a-z]", "a"), (r"\d", "1")], ids=["letters", "digits"]
+)
+@pytest.mark.parametrize(
+    "limit, prefix, suffix",
+    [(33, "", ""), (64, "", ""), (64, "code=", ":end")],
+    ids=["bare-33", "bare-64", "literals-64"],
+)
+def test_compiled_custom_converter_ascii_bound_miss(
+    benchmark, decorated, changed, character_class, char, limit, prefix, suffix
+):
+    """All characters are valid and only the repetition bound can reject the row."""
+    pattern = rf"{character_class}{{1,{limit}}}"
+    hit = char * limit
+    _benchmark_token_miss(
+        benchmark, decorated, changed, pattern, prefix, suffix, hit, hit + char
+    )
+
+
+def _benchmark_token_miss(
+    benchmark, decorated, changed, pattern, prefix, suffix, hit, miss
+):
+
+    def token(value):
+        return value
+
+    initial = "[!]+" if changed else pattern
+    if decorated:
+        with_pattern(initial)(token)
+    else:
+        token.pattern = initial
+    parser = compile(prefix + "{v:Token}" + suffix, extra_types={"Token": token})
+    valid = prefix + hit + suffix
+    if changed:
+        assert parser.parse(valid) is None
+        token.pattern = pattern
+    result = parser.parse(valid)
+    assert result.named == {"v": hit}
+    assert result.spans == {"v": (len(prefix), len(prefix) + len(hit))}
+    assert benchmark(parser.parse, prefix + miss + suffix) is None
+
+
+def _benchmark_middle_miss(benchmark, pattern, half):
+    _benchmark_token_miss(
+        benchmark, True, True, pattern, "code=", ":end", half * 2, half + "!" + half
+    )
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "half",
+    [
+        pytest.param("𐐀" * 8, id="repeated"),
+        pytest.param("𐐀𐐁" * 4, id="same-range"),
+        pytest.param("𐐀𐌰" * 4, id="deseret-gothic"),
+        pytest.param("𐐀𐌀" * 4, id="deseret-old-italic"),
+        pytest.param("𐐀𝟙" * 4, id="deseret-digit"),
+        pytest.param("𐐀𐌰𝟙𠀀" * 2, id="four-ranges"),
+        pytest.param("𠀀𰀀" * 4, id="planes-2-and-3"),
+        pytest.param("α雪" * 4, id="greek-han"),
+    ],
+)
+def test_compiled_custom_converter_short_word_miss(benchmark, half):
+    """Compare repeated and alternating ranges with a miss inside the sample."""
+    _benchmark_middle_miss(benchmark, r"\w+", half)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "pattern, half",
+    [
+        pytest.param(r"\w+", "雪" + "a" * 30, id="word-start"),
+        pytest.param(r"\w+", "a" * 15 + "雪" + "a" * 15, id="word-middle"),
+        pytest.param(r"\w+", "a" * 29 + "雪", id="word-end"),
+        pytest.param(r"\d+", "１" + "1" * 30, id="digits-start"),
+        pytest.param(r"\d+", "1" * 29 + "１", id="digits-end"),
+    ],
+)
+def test_compiled_custom_converter_mostly_ascii_miss(benchmark, pattern, half):
+    """A single wide character in each half sends ASCII runs through Unicode checks."""
+    _benchmark_middle_miss(benchmark, pattern, half)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("count", [252, 253, 255, 512])
+def test_compiled_custom_converter_fragmented_class_miss(benchmark, count):
+    """Adding distant singletons must keep Greek and Han lookups fast."""
+    extra = "".join(chr(0x20000 + i * 256) for i in range(count))
+    _benchmark_middle_miss(benchmark, f"[α雪{extra}]+", "α雪" * 4)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    "pattern, value, suffix",
+    [
+        pytest.param(r"\w+", "é" * 32, "", id="word"),
+        pytest.param(r"\d+", "١٢" * 16, "", id="digits"),
+        pytest.param(r"\w+", "α雪" * 16, ":end", id="mixed-word"),
+        pytest.param(r"\d+", "٢३" * 16, ":end", id="mixed-digits"),
+        pytest.param(r"\w+", "𐐀" * 32, ":end", id="supplementary-word"),
+        pytest.param(r"\d+", "𝟙" * 32, ":end", id="supplementary-digits"),
+    ],
+)
+def test_compiled_custom_converter_unicode_hit(benchmark, pattern, value, suffix):
+    """Measure the extra work on valid long Unicode fields."""
+
+    @with_pattern("[!]+")
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}" + suffix, {"Token": token})
+    row = "code=" + value + suffix
+    assert parser.parse(row) is None
+    token.pattern = pattern
+    assert parser.parse(row).spans == {"v": (5, 37)}
+    assert benchmark(parser.parse, row).named == {"v": value}
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize("decorated", [False, True], ids=["plain", "decorated"])
+@pytest.mark.parametrize(
+    "pattern, hit, miss",
+    [
+        pytest.param("{n:HexNumber}", "ff", "", id="empty"),
+        pytest.param("code={n:HexNumber}", "code=ff", "bad-42 | Rome", id="prefix"),
+        pytest.param("{n:HexNumber}:end", "ff:end", "bad-42", id="suffix"),
+    ],
+)
+def test_compiled_custom_converter_miss_after_deletion(
+    benchmark, decorated, pattern, hit, miss
+):
+    """Measure repeated misses with the default custom field regex."""
+
+    def hex_number(value):
+        return int(value, 16)
+
+    if decorated:
+        with_pattern("[0-9]+")(hex_number)
+    else:
+        hex_number.pattern = "[0-9]+"
+    parser = compile(pattern, extra_types={"HexNumber": hex_number})
+    assert parser.parse(hit) is None
+    del hex_number.pattern
+    assert parser.parse(hit).named == {"n": 255}
+    assert benchmark(parser.parse, miss) is None
 
 
 @pytest.mark.benchmark

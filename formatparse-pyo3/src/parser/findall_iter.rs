@@ -54,7 +54,7 @@ impl FindallIter {
             && !has_nested_dicts
             && !has_nested_format_fields;
         Ok(Self {
-            cursor: ScanCursor::new(&parser.fields, Some(&extra_types)),
+            cursor: ScanCursor::new(&parser.fields, Some(&extra_types))?,
             parser,
             haystack,
             case_sensitive,
@@ -139,6 +139,7 @@ impl FindallIter {
             }
             let ctx = CapturedMatchContext {
                 pattern: &self.parser.pattern,
+                case_sensitive: self.case_sensitive,
                 fields: &self.parser.fields,
                 py,
                 custom_converters: extra_types.as_ref().unwrap_or(&self.extra_types),

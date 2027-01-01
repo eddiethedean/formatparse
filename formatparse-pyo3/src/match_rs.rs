@@ -76,13 +76,13 @@ impl Evaluation {
 /// Keep one input for bounded replay instead of a capture copy per layout.
 struct DeferredLayouts {
     input: String,
-    case_sensitive: bool,
     parser: crate::parser::FormatParser,
 }
 
 /// Owned components for constructing a [`Match`].
 pub struct MatchInit {
     pub pattern: String,
+    pub case_sensitive: bool,
     pub(crate) fields: Arc<CompiledFields>,
     pub captures: Vec<Option<String>>,
     pub span: (usize, usize),
@@ -97,6 +97,7 @@ pub struct Match {
     deferred_scan: Option<Box<crate::parser::scan::DeferredScan>>,
     #[pyo3(get)]
     pattern: String,
+    case_sensitive: bool,
     fields: Arc<CompiledFields>,
     captures: Vec<Option<String>>, // Raw captured strings
     pub span: (usize, usize),
@@ -123,6 +124,7 @@ impl Match {
         let converters = &extra_types.unwrap_or_default();
         let ctx = crate::parser::matching::CapturedMatchContext {
             pattern: &self.pattern,
+            case_sensitive: self.case_sensitive,
             fields: &self.fields,
             py,
             custom_converters: converters,
@@ -134,7 +136,7 @@ impl Match {
         if let Some(deferred) = &self.deferred_layouts {
             let result = deferred.parser.parse_internal(
                 &deferred.input,
-                deferred.case_sensitive,
+                self.case_sensitive,
                 Some(converters),
                 true,
             )?;
@@ -253,6 +255,7 @@ impl Match {
     ) -> Self {
         Self {
             pattern: ctx.pattern.to_owned(),
+            case_sensitive: ctx.case_sensitive,
             fields: ctx.fields.clone(),
             span,
             deferred_scan: Some(Box::new(scan)),
@@ -267,10 +270,10 @@ impl Match {
         parser.stored_extra_types = None;
         Self {
             pattern: ctx.original.pattern.clone(),
+            case_sensitive: ctx.case_sensitive,
             span: (0, ctx.string.len()),
             deferred_layouts: Some(Box::new(DeferredLayouts {
                 input: ctx.string.to_owned(),
-                case_sensitive: ctx.case_sensitive,
                 parser,
             })),
             ..Self::default()
@@ -282,6 +285,7 @@ impl Match {
             deferred_layouts: None,
             deferred_scan: None,
             pattern: init.pattern,
+            case_sensitive: init.case_sensitive,
             fields: init.fields,
             captures: init.captures,
             span: init.span,

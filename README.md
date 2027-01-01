@@ -1,7 +1,7 @@
 # formatparse
 
 [![PyPI version](https://badge.fury.io/py/formatparse.svg)](https://badge.fury.io/py/formatparse)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Rust](https://img.shields.io/badge/rust-1.83+-orange.svg)](https://www.rust-lang.org/)
 [![Documentation](https://readthedocs.org/projects/formatparse/badge/?version=latest)](https://formatparse.readthedocs.io/)
@@ -47,6 +47,19 @@ print(result.named["name"], result.named["age"])  # Alice 30
 
 More examples: [Getting Started](https://formatparse.readthedocs.io/en/latest/user_guides/getting_started.html).
 
+### Parse a log with several record formats
+
+[`compile_many`](https://formatparse.readthedocs.io/en/latest/api/core_functions.html#formatparse.compile_many) tries formats in mapping order. Put a catch-all last, or omit it to get `None` for unrecognized lines.
+
+```python
+from formatparse import compile_many
+
+events = compile_many({"error": "ERROR {code:d}: {message}", "other": "{text}"})
+event = events.parse("ERROR 404: Not found")
+assert event.pattern_name == "error"
+assert event.named == {"code": 404, "message": "Not found"}
+```
+
 ### Malformed patterns: `parse` vs `compile`
 
 For some invalid patterns (for example a missing `}` after a field), [`parse`](https://formatparse.readthedocs.io/en/latest/api/core_functions.html#formatparse.parse) returns `None` while [`compile`](https://formatparse.readthedocs.io/en/latest/api/core_functions.html#formatparse.compile) raises [`PatternParseMismatch`](https://formatparse.readthedocs.io/en/latest/api/exceptions.html#formatparse.PatternParseMismatch). See the [migration guide](https://formatparse.readthedocs.io/en/latest/user_guides/migration_from_parse.html).
@@ -57,16 +70,15 @@ Use `@with_pattern` and an `extra_types` dict — see the [Custom types guide](h
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/eddiethedean/formatparse/blob/main/CONTRIBUTING.md) and the [Contributing docs page](https://formatparse.readthedocs.io/en/latest/contributing.html).
+Start with the [contributor guide](https://github.com/eddiethedean/formatparse/blob/main/CONTRIBUTING.md) to build the native extension, run your first test and submit a pull request. The [test guide](https://github.com/eddiethedean/formatparse/blob/main/tests/README.md) maps parser behavior to regression tests.
 
 ## Testing
 
-- **Python**: 740+ tests (`pytest tests/`), coverage enforced at 86%+ in CI
-- **Rust**: `formatparse-core` and `formatparse-pyo3` tests (`cargo test -p formatparse-core --all-targets`)
+From the repository root with the development environment active, run a quick Python check and the Rust core tests.
 
 ```bash
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-pytest tests/
+python -m pytest -q tests/test_basic.py
+cargo test --locked -p formatparse-core
 ```
 
 ## License

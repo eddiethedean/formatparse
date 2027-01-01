@@ -1,16 +1,17 @@
 //! Conversion metadata is built only on the error path. The original PyErr
 //! still unwinds the selected layout so a failure never triggers a retry.
 
+use crate::error::is_recoverable;
 use crate::match_rs::Evaluation;
 use crate::parser::matching::CapturedMatchContext;
-use crate::parser::optional::OptionalFieldLimitError;
 use crate::parser::FormatParser;
 use crate::types::conversion::converter_key;
 use crate::unicode_offsets::char_len;
-use pyo3::exceptions::{PyException, PyMemoryError, PyRecursionError};
+use pyo3::exceptions::PyRecursionError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct ConversionState {
@@ -32,16 +33,16 @@ impl ConversionState {
     pub(crate) fn parse_composed(
         &self,
         parser: &Bound<'_, FormatParser>,
+        converters: Option<&HashMap<String, Py<PyAny>>>,
         text: &str,
-        evaluation: &Evaluation,
+        ctx: &CapturedMatchContext<'_>,
     ) -> PyResult<Option<Py<PyAny>>> {
         if self.active.borrow().iter().any(|p| parser.is(p)) {
             return Err(PyRecursionError::new_err("recursive composed parser"));
         }
         let child = parser.try_borrow()?;
         self.active.borrow_mut().push(parser.clone().unbind());
-        let result =
-            child.parse_compiled(text, false, child.stored_extra_types.as_ref(), evaluation);
+        let result = child.parse_compiled(text, ctx.case_sensitive, converters, ctx.evaluation);
         self.active.borrow_mut().pop();
         result
     }
@@ -89,24 +90,18 @@ impl CapturedMatchContext<'_> {
     }
 }
 
-pub(crate) fn is_conversion_error(py: Python<'_>, err: &PyErr) -> bool {
-    err.is_instance_of::<PyException>(py)
-        && !err.is_instance_of::<PyMemoryError>(py)
-        && !err.is_instance_of::<PyRecursionError>(py)
-        && !err.is_instance_of::<OptionalFieldLimitError>(py)
-}
-
 /// Raw scan results store character spans and no longer own the input.
-pub(crate) fn annotate_decimal(
+pub(crate) fn annotate_raw(
     py: Python<'_>,
     err: &PyErr,
     key: String,
+    specifier: char,
     span: Option<(usize, usize)>,
 ) {
-    if is_conversion_error(py, err) {
+    if is_recoverable(py, err) {
         let failure = CaptureFailure {
             keys: vec![key],
-            specifier: "F".to_owned(),
+            specifier: specifier.to_string(),
             span,
         };
         let _ = failure.attach(py, err);
@@ -130,7 +125,7 @@ impl Evaluation {
             return None;
         };
         let failure = context.error.take()?;
-        is_conversion_error(py, err).then_some(failure)
+        is_recoverable(py, err).then_some(failure)
     }
 
     /// Enrich only the original conversion exception, after nested captures

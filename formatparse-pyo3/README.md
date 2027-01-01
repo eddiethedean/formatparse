@@ -13,11 +13,11 @@ Pattern compilation and regex generation live in [`formatparse-core`](https://cr
 
 ## Building locally
 
-From the repository root (with a Python venv):
+Follow the [contributor guide](https://github.com/eddiethedean/formatparse/blob/main/CONTRIBUTING.md) for the initial setup. After changing Rust code, rebuild from the repository root with your Python environment active.
 
 ```bash
-cd formatparse-pyo3
-maturin develop --release --features extension-module
+maturin develop --release --locked
+python -m pytest -q tests/test_basic.py
 ```
 
-See the repository `README.md` and `CONTRIBUTING.md` for full development setup.
+The root `pyproject.toml` selects the crate and enables `extension-module`.

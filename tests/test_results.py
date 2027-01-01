@@ -266,3 +266,53 @@ def test_results_evaluate_result_false():
     # Verify content - collect all matches
     content = "".join(m.evaluate_result().fixed[0] for m in results)
     assert content == "abc"
+
+
+def test_to_list_clear_does_not_affect_iteration():
+    """Clearing the returned list must not clear the iteration cache (#178)."""
+    results = findall("{:d}", "1 2")
+    returned = results.to_list()
+    returned.clear()
+    assert [result.fixed[0] for result in results] == [1, 2]
+    assert len(results) == 2
+
+
+def test_to_list_reverse_and_append_do_not_affect_iteration():
+    """Reversing/appending the returned list must not affect Results (#178)."""
+    results = findall("{:d}", "1 2")
+    returned = results.to_list()
+    returned.reverse()
+    returned.append("extra")
+    assert [result.fixed[0] for result in results] == [1, 2]
+    assert len(results) == 2
+
+
+def test_to_list_returns_new_list_with_shared_elements():
+    """Each to_list() call returns a new list sharing the same elements."""
+    results = findall("{:d}", "1 2")
+    first = results.to_list()
+    second = results.to_list()
+    assert first is not second
+    assert first[0] is second[0]
+    assert first[1] is second[1]
+
+
+def test_to_list_clear_does_not_affect_partial_iteration():
+    """Clearing to_list() must not disturb an in-progress iterator (#178)."""
+    results = findall("{:d}", "1 2")
+    iterator = iter(results)
+    assert next(iterator).fixed[0] == 1
+    returned = results.to_list()
+    returned.clear()
+    assert [result.fixed[0] for result in iterator] == [2]
+    assert [result.fixed[0] for result in results] == [1, 2]
+
+
+def test_reentrant_iteration_during_slice_raises_runtime_error():
+    results = findall("{:d}", "1 2")
+    iterator = iter(results)
+    class Index:
+        def __index__(self):
+            return next(iterator).fixed[0]
+    with pytest.raises(RuntimeError, match="Already borrowed"):
+        _ = results[:Index()]

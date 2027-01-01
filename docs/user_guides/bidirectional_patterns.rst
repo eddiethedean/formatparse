@@ -102,6 +102,38 @@ You can also use the pattern's `format()` method directly:
    >>> "00042" in formatted
    True
 
+For positional fields, pass a tuple or a list to both methods. To format
+a list as a single value, wrap it in a one-element tuple.
+
+.. doctest::
+
+   >>> pair = BidirectionalPattern("{}: {:05d}")
+   >>> pair.format(["Alice", 42])
+   'Alice: 00042'
+   >>> pair.validate(["Alice", 42])
+   (True, [])
+
+Numbered fields
+~~~~~~~~~~~~~~~
+
+Parsing stores positional values in ``fixed`` from left to right. Each
+occurrence has its own value, even when a number repeats. You can edit
+those values without filling gaps in the numbering. When you pass a tuple
+or list directly to ``format()`` or ``validate()``, the numbers instead
+select indices in that sequence.
+
+.. doctest::
+
+   >>> numbered = BidirectionalPattern("{2:d}/{0:d}/{2:d}")
+   >>> parsed = numbered.parse("11/22/33")
+   >>> parsed.fixed
+   [11, 22, 33]
+   >>> parsed.fixed[0] = 44
+   >>> parsed.format()
+   '44/22/33'
+   >>> numbered.format([11, 22, 33])
+   '33/11/33'
+
 Real-World Use Cases
 --------------------
 

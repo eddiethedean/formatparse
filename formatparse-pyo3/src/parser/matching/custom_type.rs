@@ -47,13 +47,13 @@ impl GroupCount {
 pub(crate) fn field_capture_count(
     spec: &FieldSpec,
     patterns: &HashMap<String, String>,
-    declarations: Option<&BTreeMap<String, GroupCount>>,
+    declarations: &BTreeMap<String, GroupCount>,
 ) -> PyResult<usize> {
     let mut groups = 0;
     if let FieldType::Custom(name) = &spec.field_type {
         if let Some(pattern) = patterns.get(name) {
             groups = count_capturing_groups(pattern);
-            if let Some(declared) = declarations.and_then(|counts| counts.get(name)) {
+            if let Some(declared) = declarations.get(name) {
                 declared.validate(name, groups)?;
             }
         }

@@ -42,6 +42,7 @@ pub fn match_layout(
     let fields = ctx.fields;
     let selected = CapturedMatchContext {
         pattern: &ctx.original.pattern,
+        case_sensitive: ctx.case_sensitive,
         fields,
         py: ctx.py,
         custom_converters: ctx.custom_converters,
@@ -52,8 +53,11 @@ pub fn match_layout(
             .is_some_and(|opt| opt.contains(&fields.field_names[i]))
     };
     match matched {
-        LayoutMatch::EmptyDefaultStrings => {
-            materialize(&selected, (0, 0), |i| (!omitted(i)).then_some(("", 0)))
+        LayoutMatch::Direct(range) => {
+            let text = &ctx.string[range.clone()];
+            materialize(&selected, (0, ctx.string.len()), |i| {
+                (!(text.is_empty() && omitted(i))).then_some((text, range.start))
+            })
         }
         LayoutMatch::Regex(captures) => {
             let full = captures.get(0).ok_or_else(|| {
@@ -167,6 +171,7 @@ fn materialize<'a>(
     if let Some(captures) = saved {
         let raw = Match::new(MatchInit {
             pattern: ctx.pattern.to_owned(),
+            case_sensitive: ctx.case_sensitive,
             fields: fields.clone(),
             captures,
             span,

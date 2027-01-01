@@ -8,6 +8,7 @@ use formatparse_core::{FieldSpec, FieldType};
 pub enum ConvertedScalar {
     String(String),
     Integer(i64),
+    BigInteger(String, char),
     Float(f64),
     Decimal(String),
     Boolean(bool),
@@ -23,6 +24,24 @@ pub enum ConvertOutcome {
     Err(String),
 }
 
+/// Strip leading `=`-alignment fill characters while keeping at least `min_digits`
+/// trailing characters required by the integer regex.
+fn trim_integer_fill(text: &str, fill: char, min_digits: usize) -> &str {
+    if !text.starts_with(fill) {
+        return text;
+    }
+    let mut rest = text;
+    let mut remaining = text.chars().count();
+    while remaining > min_digits {
+        let Some(next) = rest.strip_prefix(fill) else {
+            break;
+        };
+        rest = next;
+        remaining -= 1;
+    }
+    rest
+}
+
 /// Parse integer text using the same rules as the legacy raw/Python paths.
 pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> {
     if spec.fill.is_none() && spec.alignment != Some('=') && spec.original_type_char.is_none() {
@@ -36,56 +55,42 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     // them would eat the value 0 itself and the 0 of a 0x/0o/0b prefix.
     let fill = spec.fill.filter(|&fill_ch| fill_ch != '0');
     if let (Some(fill_ch), Some('=')) = (fill, spec.alignment) {
+        let min_digits = formatparse_core::integer_min_digits(spec);
         if trimmed_str.starts_with('-') || trimmed_str.starts_with('+') {
             let sign_char = &trimmed_str[..1];
-            let rest = &trimmed_str[1..];
-            let rest_trimmed = rest.trim_start_matches(fill_ch);
-            trimmed_str = format!("{}{}", sign_char, rest_trimmed);
+            let rest = trim_integer_fill(&trimmed_str[1..], fill_ch, min_digits);
+            trimmed_str = format!("{sign_char}{rest}");
         } else {
-            trimmed_str = trimmed_str.trim_start_matches(fill_ch).to_string();
+            trimmed_str = trim_integer_fill(&trimmed_str, fill_ch, min_digits).to_string();
         }
     }
 
-    let trimmed = trimmed_str.as_str();
-    let (is_negative, num_str) = if let Some(rest) = trimmed.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, trimmed)
-    };
     // Decimal fields accept padding between the sign and the digits.
-    let num_str = num_str.trim_start_matches([' ', '\t']);
-
-    let v = if num_str.starts_with("0x") || num_str.starts_with("0X") {
-        i64::from_str_radix(&num_str[2..], 16).map(|n| if is_negative { -n } else { n })
-    } else if num_str.starts_with("0o") || num_str.starts_with("0O") {
-        i64::from_str_radix(&num_str[2..], 8).map(|n| if is_negative { -n } else { n })
-    } else if num_str.starts_with("0b") || num_str.starts_with("0B") {
-        let result = if spec.original_type_char == Some('x') || spec.original_type_char == Some('X')
-        {
-            if num_str == "0B" || num_str == "0b" {
-                i64::from_str_radix("B", 16)
-            } else if num_str.len() > 2 {
-                i64::from_str_radix(&num_str[1..], 16)
-            } else {
-                i64::from_str_radix(&num_str[2..], 2)
-            }
-        } else {
-            i64::from_str_radix(&num_str[2..], 2)
-        };
-        result.map(|n| if is_negative { -n } else { n })
+    let sign_len = usize::from(trimmed_str.starts_with(['-', '+']));
+    let body = trimmed_str[sign_len..].trim_start_matches([' ', '\t']);
+    let (digits, radix) = if body.starts_with("0x") || body.starts_with("0X") {
+        (&body[2..], 16)
+    } else if body.starts_with("0o") || body.starts_with("0O") {
+        (&body[2..], 8)
+    } else if matches!(spec.original_type_char, Some('x' | 'X')) {
+        // In a hex field, the B in 0B is a digit.
+        (body, 16)
+    } else if body.starts_with("0b") || body.starts_with("0B") {
+        (&body[2..], 2)
     } else {
-        match spec.original_type_char {
-            Some('b') => i64::from_str_radix(num_str, 2),
-            Some('o') => i64::from_str_radix(num_str, 8),
-            Some('x') | Some('X') => i64::from_str_radix(num_str, 16),
-            _ => num_str.parse::<i64>(),
-        }
-        .map(|n| if is_negative { -n } else { n })
+        let radix = match spec.original_type_char {
+            Some('b') => 2,
+            Some('o') => 8,
+            _ => 10,
+        };
+        (body, radix)
     };
 
-    v.map_err(|_| format!("Could not convert '{}' to integer", value))
+    // Keep the sign when parsing. The magnitude of i64::MIN exceeds i64::MAX.
+    let digit_start = trimmed_str.len() - digits.len();
+    trimmed_str.replace_range(sign_len..digit_start, "");
+    i64::from_str_radix(&trimmed_str, radix)
+        .map_err(|_| format!("Could not convert '{}' to integer", value))
 }
 
 // The outer regex already enforced case sensitivity. Use the captured
@@ -97,6 +102,23 @@ pub(crate) fn decimal_fill(fill: char) -> impl Fn(char) -> bool + Copy {
                 && (c.to_lowercase().eq(fill.to_lowercase())
                     || c.to_uppercase().eq(fill.to_uppercase())))
     }
+}
+
+// Leading padding is scanned during both conversion and overlap retries.
+// Skip ASCII runs by byte, then resume at the first possible Unicode fold.
+pub(crate) fn trim_decimal_start(text: &str, fill: char) -> &str {
+    if fill.is_ascii() {
+        let n = text
+            .bytes()
+            .take_while(|b| b.eq_ignore_ascii_case(&(fill as u8)))
+            .count();
+        let rest = &text[n..];
+        if rest.as_bytes().first().is_none_or(u8::is_ascii) {
+            return rest;
+        }
+        return rest.trim_start_matches(decimal_fill(fill));
+    }
+    text.trim_start_matches(decimal_fill(fill))
 }
 
 // A fill may also be a sign, digit or part of a special value. Prefer
@@ -122,7 +144,7 @@ pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String 
     let left = if align == '<' {
         0
     } else {
-        body.len() - body.trim_start_matches(is_fill).len()
+        body.len() - trim_decimal_start(body, fill).len()
     };
     let right = if matches!(align, '<' | '^') {
         body.trim_end_matches(is_fill).len()
@@ -148,6 +170,11 @@ pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String 
         }
     }
     text.to_owned()
+}
+
+pub(crate) fn is_plain_integer(text: &str) -> bool {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Convert captured text for builtin field types without Python callables.
@@ -230,6 +257,12 @@ pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
                 ConvertOutcome::Ok(ConvertedScalar::Float(f64::NEG_INFINITY))
             } else if let Ok(n) = trimmed.parse::<i64>() {
                 ConvertOutcome::Ok(ConvertedScalar::Integer(n))
+            } else if is_plain_integer(trimmed) {
+                // Preserve the digits for Python's int even when the value exceeds i64.
+                ConvertOutcome::Ok(ConvertedScalar::BigInteger(
+                    trimmed.to_owned(),
+                    spec.original_type_char.unwrap_or('g'),
+                ))
             } else if let Ok(n) = trimmed.parse::<f64>() {
                 ConvertOutcome::Ok(ConvertedScalar::Float(n))
             } else {
@@ -269,6 +302,7 @@ impl ConvertedScalar {
         match self {
             ConvertedScalar::String(s) => s.into_py_any(py),
             ConvertedScalar::Integer(n) => n.into_py_any(py),
+            ConvertedScalar::BigInteger(s, _) => crate::types::conversion::int_from_text(py, s),
             ConvertedScalar::Float(f) => f.into_py_any(py),
             ConvertedScalar::Decimal(s) => crate::types::conversion::decimal_from_text(py, s),
             ConvertedScalar::Boolean(b) => b.into_py_any(py),
@@ -280,9 +314,56 @@ impl ConvertedScalar {
         match self {
             ConvertedScalar::String(s) => RawValue::String(s.clone()),
             ConvertedScalar::Integer(n) => RawValue::Integer(*n),
+            ConvertedScalar::BigInteger(s, spec) => RawValue::BigInteger(s.clone(), *spec),
             ConvertedScalar::Float(f) => RawValue::Float(*f),
             ConvertedScalar::Decimal(s) => RawValue::Decimal(s.clone()),
             ConvertedScalar::Boolean(b) => RawValue::Boolean(*b),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounded_fill_spec(
+        fill: char,
+        width: Option<usize>,
+        precision: Option<usize>,
+        type_char: char,
+    ) -> FieldSpec {
+        FieldSpec {
+            field_type: FieldType::Integer,
+            alignment: Some('='),
+            fill: Some(fill),
+            width,
+            precision,
+            original_type_char: Some(type_char),
+            ..FieldSpec::default()
+        }
+    }
+
+    #[test]
+    fn parse_integer_text_preserves_required_digits_matching_fill() {
+        let dec = bounded_fill_spec('1', Some(2), Some(2), 'd');
+        assert_eq!(parse_integer_text(&dec, "12"), Ok(12));
+        assert_eq!(parse_integer_text(&dec, "112"), Ok(12));
+        assert_eq!(parse_integer_text(&dec, "-12"), Ok(-12));
+        assert_eq!(parse_integer_text(&dec, "-112"), Ok(-12));
+        assert_eq!(parse_integer_text(&dec, "11"), Ok(11));
+        assert_eq!(parse_integer_text(&dec, "111"), Ok(11));
+        assert_eq!(parse_integer_text(&dec, "10x12"), Ok(18));
+
+        let hex = bounded_fill_spec('a', Some(2), Some(2), 'x');
+        assert_eq!(parse_integer_text(&hex, "af"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "aaf"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "aa"), Ok(170));
+        assert_eq!(parse_integer_text(&hex, "0xaf"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "a0xaf"), Ok(175));
+        assert_eq!(parse_integer_text(&hex, "-af"), Ok(-175));
+
+        let width_only = bounded_fill_spec('1', Some(2), None, 'd');
+        assert_eq!(parse_integer_text(&width_only, "1"), Ok(1));
+        assert_eq!(parse_integer_text(&width_only, "11"), Ok(1));
     }
 }
