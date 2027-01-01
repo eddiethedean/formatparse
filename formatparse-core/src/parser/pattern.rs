@@ -1150,8 +1150,9 @@ pub fn parse_format_spec(format_spec: &str, spec: &mut FieldSpec) -> Result<(), 
         }
     }
 
-    // Parse comma (thousands separator) - skip for now
+    // Parse comma (thousands separator)
     if chars.peek() == Some(&',') {
+        spec.grouping = true;
         chars.next();
     }
 
