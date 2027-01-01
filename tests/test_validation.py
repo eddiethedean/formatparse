@@ -153,3 +153,18 @@ def test_validated_parser_parse_and_forward():
     )
     assert r is not None
     assert r.named["n"] == "hi"
+
+
+@pytest.mark.parametrize("validators", [None, {}])
+@pytest.mark.parametrize("text", ["1", "no match"])
+def test_parse_rejects_invalid_mode_without_validators(text, validators):
+    with pytest.raises(ValueError, match="invalid validation_mode: 'typo'"):
+        parse("{n:d}", text, validators=validators, validation_mode="typo")
+
+
+@pytest.mark.parametrize("validators", [None, {}])
+@pytest.mark.parametrize("text", ["1", "no match"])
+def test_validated_parser_rejects_invalid_mode_without_validators(text, validators):
+    parser = ValidatedParser(compile("{n:d}"))
+    with pytest.raises(ValueError, match="invalid validation_mode: 'typo'"):
+        parser.parse(text, validators=validators, validation_mode="typo")

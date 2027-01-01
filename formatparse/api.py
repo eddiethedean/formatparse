@@ -176,11 +176,11 @@ def parse(
     :returns: ParseResult object if match found, None otherwise
     :rtype: ParseResult or None
     :raises ValueError: If the pattern is invalid in a way that still raises from the native
-        compiler (for example some unclosed nested format specs), or if both ``validators``
-        and ``pipeline`` are set. For a narrow class of malformed patterns (missing ``}`` after
-        a field), this function returns ``None`` while :func:`compile` raises
-        :exc:`PatternParseMismatch`, which is a :exc:`ValueError` subclass (same split as the
-        original ``parse`` library).
+        compiler (for example some unclosed nested format specs), if ``validation_mode``
+        is invalid, or if both ``validators`` and ``pipeline`` are set. For a narrow class of
+        malformed patterns (missing ``}`` after a field), this function returns ``None``
+        while :func:`compile` raises :exc:`PatternParseMismatch`, which is a
+        :exc:`ValueError` subclass (same split as the original ``parse`` library).
     :raises NotImplementedError: For unsupported pattern features (for example quoted dict keys).
     :raises ValidationError: If validation fails in strict mode
     :raises MultipleValidationErrors: If ``validation_mode='collect'`` and any validator fails
@@ -290,6 +290,7 @@ class ValidatedParser:
         :type pipeline: ValidationPipeline, optional
         :param validation_mode: ``\"strict\"``, ``\"collect\"``, or ``\"lenient\"``.
         :type validation_mode: str
+        :raises ValueError: If ``validation_mode`` is invalid, even without validators.
         """
         r = self._parser.parse(string, case_sensitive, extra_types, evaluate_result)
         return post_parse_validate(

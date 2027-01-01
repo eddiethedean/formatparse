@@ -119,13 +119,13 @@ def apply_validators(
         failure, and always return ``result``.
     :returns: The same ``result`` reference after validation (including lenient runs
         with failures).
+    :raises ValueError: If ``mode`` is invalid, even for an empty validator map or no match.
     :raises ValidationError: In ``strict`` mode when a validator fails.
     :raises MultipleValidationErrors: In ``collect`` mode when any validator fails.
     """
+    _check_validation_mode(mode)
     if result is None or not validators:
         return result
-
-    _check_validation_mode(mode)
 
     if mode == "lenient":
         for key in _sorted_validator_keys(validators.keys()):
@@ -235,7 +235,8 @@ class ValidationPipeline:
     ) -> Optional[ParseResult]:
         """Run per-field validators, then registered hooks.
 
-        If ``result`` is ``None``, returns ``None`` immediately (no validators or hooks).
+        An invalid ``mode`` raises :exc:`ValueError`. With a valid mode, a ``None`` result
+        returns ``None`` without running validators or hooks.
 
         Hooks receive the full :class:`ParseResult` and use the same raise-based
         contract as :func:`apply_validators`. Failures are :exc:`ValidationError`
@@ -251,9 +252,9 @@ class ValidationPipeline:
         each failure), then all hooks (warning on each failure), and returns
         ``result`` without raising validation exceptions.
         """
+        _check_validation_mode(mode)
         if result is None:
             return result
-        _check_validation_mode(mode)
         if mode == "collect":
             errors = _collect_field_validator_errors(result, self.as_mapping())
             for h in self._hooks:
