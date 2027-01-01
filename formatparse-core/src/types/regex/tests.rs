@@ -51,6 +51,59 @@ fn test_strftime_to_regex_unknown() {
 }
 
 #[test]
+fn test_strftime_pattern_with_locale_names() {
+    let locale = HashMap::from([
+        ('B', r"(?i:(?:märz|juni))".to_string()),
+        ('b', r"(?i:(?:mars|févr\.|janv\.))".to_string()),
+        ('a', r"(?i:(?:sam\.|lun\.))".to_string()),
+        ('A', r"(?i:(?:土曜日|日曜日))".to_string()),
+        ('p', r"(?i:(?:午前|午後))".to_string()),
+    ]);
+
+    let (de_month, bounded) = super::strftime_pattern_with_locale("%Y-%B-%d", &locale);
+    assert!(!bounded);
+    let de_re = Regex::new(&format!(r"\A{de_month}\z")).unwrap();
+    assert!(de_re.is_match("2024-März-02").unwrap());
+    assert!(de_re.is_match("2024-märz-02").unwrap());
+
+    let (fr_month, bounded) = super::strftime_pattern_with_locale("%Y-%b-%d", &locale);
+    assert!(!bounded);
+    let fr_re = Regex::new(&format!(r"\A{fr_month}\z")).unwrap();
+    assert!(fr_re.is_match("2024-mars-02").unwrap());
+    assert!(fr_re.is_match("2024-févr.-02").unwrap());
+    assert!(fr_re.is_match("2024-janv.-02").unwrap());
+
+    let (fr_h_month, bounded) = super::strftime_pattern_with_locale("%Y-%h-%d", &locale);
+    assert!(!bounded);
+    assert_eq!(fr_h_month, fr_month);
+
+    let (fr_weekday, bounded) = super::strftime_pattern_with_locale("%Y-%m-%d %a", &locale);
+    assert!(!bounded);
+    let fr_wd_re = Regex::new(&format!(r"\A{fr_weekday}\z")).unwrap();
+    assert!(fr_wd_re.is_match("2024-03-02 sam.").unwrap());
+
+    let (ja_weekday, bounded) = super::strftime_pattern_with_locale("%A", &locale);
+    assert!(!bounded);
+    let ja_wd_re = Regex::new(&format!(r"\A{ja_weekday}\z")).unwrap();
+    assert!(ja_wd_re.is_match("土曜日").unwrap());
+
+    let (ja_meridiem, bounded) = super::strftime_pattern_with_locale("%p", &locale);
+    assert!(!bounded);
+    let ja_p_re = Regex::new(&format!(r"\A{ja_meridiem}\z")).unwrap();
+    assert!(ja_p_re.is_match("午前").unwrap());
+    assert!(ja_p_re.is_match("午後").unwrap());
+}
+
+#[test]
+fn test_strftime_pattern_with_locale_empty_meridiem() {
+    let locale = HashMap::from([('p', "(?i:)".to_string())]);
+    let (pattern, bounded) = super::strftime_pattern_with_locale("%H:%M %p", &locale);
+    assert!(!bounded);
+    let re = Regex::new(&format!(r"\A{pattern}\z")).unwrap();
+    assert!(re.is_match("10:30 ").unwrap());
+}
+
+#[test]
 fn test_field_spec_indent_block_matches_multiline_regex() {
     let mut ml = FieldSpec::new();
     ml.field_type = FieldType::Multiline;
