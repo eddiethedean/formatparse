@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep field boundaries when a width-only string is followed by a float with a width, such as `{:1} {:5.1f}`. The string no longer absorbs the float's padding, and patterns without a padded float parse as before (#311).
 - Follow Python slice semantics for negative `pos` and `endpos` in `search`. Before, both were treated as 0, so `search(..., pos=-3)` now searches the last three characters (#226).
 - Accept comma-grouped numbers in `d`, `f` and `F` fields when the format spec has the `,` flag, such as `{:,d}` and `{:,.2f}`. Grouped values now parse and scan to the right number instead of failing or splitting (#310).
+- Read non-ASCII decimal digits (for example Arabic-Indic or fullwidth) in `f`, `e`, `E`, `g`, `G`, `%` and `n` fields instead of raising `ValueError` (#325).
 - Preserve plain integers beyond the signed 64-bit range in `g` and `G` fields. For example, `9223372036854775809` now returns the exact Python `int` (#212).
 - Parse signed decimal integers with leading padding, such as `{x:8d}` on `   -1234` and `{x:+8d}` on `   +1234`. Scan spans for these signed values now include the leading padding, as they already did for unsigned values (#307).
 - Preserve the minus sign when parsing or searching for numbers with the `+` flag, such as `{amount:+d}` (#167).
