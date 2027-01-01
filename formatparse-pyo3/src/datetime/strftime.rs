@@ -38,7 +38,7 @@ fn directive_patterns(format: &str, codes: &str) -> PyResult<HashMap<char, Strin
 }
 
 pub(crate) fn locale_patterns(format: &str) -> PyResult<HashMap<char, String>> {
-    let mut patterns = directive_patterns(format, "cxX")?;
+    let mut patterns = directive_patterns(format, "cxXaAbBp")?;
     for pattern in patterns.values_mut() {
         *pattern = GROUP_NAME.replace_all(pattern, "(?:").into_owned();
     }
@@ -83,7 +83,11 @@ pub(crate) fn directive_regex(
     let mut pattern = String::from(r"(?is)\A");
     // Greedy digit counts alone would split 930 as hour 93, minute 0.
     let bounded = !matches!(mode, DirectiveMode::Structural);
-    let codes = if bounded { "cxXHIMSmdjUWGVu" } else { "cxX" };
+    let codes = if bounded {
+        "cxXaAbBpHIMSmdjUWGVu"
+    } else {
+        "cxXaAbBp"
+    };
     let patterns = directive_patterns(format_str, codes)?;
     let mut directives = Vec::new();
     let mut chars = format_str.chars();

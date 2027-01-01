@@ -51,6 +51,59 @@ fn test_strftime_to_regex_unknown() {
 }
 
 #[test]
+fn test_strftime_pattern_with_locale_names() {
+    let locale = HashMap::from([
+        ('B', r"(?i:(?:märz|juni))".to_string()),
+        ('b', r"(?i:(?:mars|févr\.|janv\.))".to_string()),
+        ('a', r"(?i:(?:sam\.|lun\.))".to_string()),
+        ('A', r"(?i:(?:土曜日|日曜日))".to_string()),
+        ('p', r"(?i:(?:午前|午後))".to_string()),
+    ]);
+
+    let (de_month, bounded) = super::strftime_pattern_with_locale("%Y-%B-%d", &locale);
+    assert!(!bounded);
+    let de_re = Regex::new(&format!(r"\A{de_month}\z")).unwrap();
+    assert!(de_re.is_match("2024-März-02").unwrap());
+    assert!(de_re.is_match("2024-märz-02").unwrap());
+
+    let (fr_month, bounded) = super::strftime_pattern_with_locale("%Y-%b-%d", &locale);
+    assert!(!bounded);
+    let fr_re = Regex::new(&format!(r"\A{fr_month}\z")).unwrap();
+    assert!(fr_re.is_match("2024-mars-02").unwrap());
+    assert!(fr_re.is_match("2024-févr.-02").unwrap());
+    assert!(fr_re.is_match("2024-janv.-02").unwrap());
+
+    let (fr_h_month, bounded) = super::strftime_pattern_with_locale("%Y-%h-%d", &locale);
+    assert!(!bounded);
+    assert_eq!(fr_h_month, fr_month);
+
+    let (fr_weekday, bounded) = super::strftime_pattern_with_locale("%Y-%m-%d %a", &locale);
+    assert!(!bounded);
+    let fr_wd_re = Regex::new(&format!(r"\A{fr_weekday}\z")).unwrap();
+    assert!(fr_wd_re.is_match("2024-03-02 sam.").unwrap());
+
+    let (ja_weekday, bounded) = super::strftime_pattern_with_locale("%A", &locale);
+    assert!(!bounded);
+    let ja_wd_re = Regex::new(&format!(r"\A{ja_weekday}\z")).unwrap();
+    assert!(ja_wd_re.is_match("土曜日").unwrap());
+
+    let (ja_meridiem, bounded) = super::strftime_pattern_with_locale("%p", &locale);
+    assert!(!bounded);
+    let ja_p_re = Regex::new(&format!(r"\A{ja_meridiem}\z")).unwrap();
+    assert!(ja_p_re.is_match("午前").unwrap());
+    assert!(ja_p_re.is_match("午後").unwrap());
+}
+
+#[test]
+fn test_strftime_pattern_with_locale_empty_meridiem() {
+    let locale = HashMap::from([('p', "(?i:)".to_string())]);
+    let (pattern, bounded) = super::strftime_pattern_with_locale("%H:%M %p", &locale);
+    assert!(!bounded);
+    let re = Regex::new(&format!(r"\A{pattern}\z")).unwrap();
+    assert!(re.is_match("10:30 ").unwrap());
+}
+
+#[test]
 fn test_field_spec_indent_block_matches_multiline_regex() {
     let mut ml = FieldSpec::new();
     ml.field_type = FieldType::Multiline;
@@ -368,6 +421,62 @@ fn test_field_spec_datetime_iso() {
 }
 
 #[test]
+fn test_datetime_iso_scan_boundaries_and_z_suffix() {
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::DateTimeISO;
+    let regex = Regex::new(&spec.to_regex_pattern(&HashMap::new(), None, false)).unwrap();
+
+    let matches = |text: &str| -> Vec<(usize, usize, String)> {
+        regex
+            .find_iter(text)
+            .map(|m| {
+                let m = m.unwrap();
+                (m.start(), m.end(), m.as_str().to_string())
+            })
+            .collect()
+    };
+
+    // Issue #319 cases: date-only and timestamp followed by prose or date range.
+    assert_eq!(matches("2024-01-01"), vec![(0, 10, "2024-01-01".into())]);
+    assert_eq!(
+        matches("2024-01-01 Zone A"),
+        vec![(0, 10, "2024-01-01".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01 -2024-01-31"),
+        vec![(0, 10, "2024-01-01".into()), (12, 22, "2024-01-31".into()),]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00 Zone A"),
+        vec![(0, 19, "2024-01-01T13:00:00".into())]
+    );
+
+    // Controls: attached UTC marker and spaced numeric offset.
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00 +00:00"),
+        vec![(0, 26, "2024-01-01T13:00:00 +00:00".into())]
+    );
+
+    // UTC marker followed by underscore or digit must remain attached.
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z_backup"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("2024-01-01T13:00:00Z5"),
+        vec![(0, 20, "2024-01-01T13:00:00Z".into())]
+    );
+    assert_eq!(
+        matches("backup_2024-01-01T13:00:00Z_db.tar"),
+        vec![(7, 27, "2024-01-01T13:00:00Z".into())]
+    );
+}
+
+#[test]
 fn test_global_datetime_offset_in_substring() {
     let mut spec = FieldSpec::new();
     spec.field_type = FieldType::DateTimeGlobal;
@@ -627,4 +736,41 @@ fn test_field_spec_integer_zero_width_or_precision_bounds() {
     let re = Regex::new(&full).unwrap();
     assert!(re.is_match("7").unwrap());
     assert!(re.is_match("12345").unwrap());
+}
+
+#[test]
+fn test_integer_min_digits_respects_bounds() {
+    use super::integer_min_digits;
+
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::Integer;
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.width = Some(2);
+    spec.precision = Some(2);
+    spec.alignment = Some('=');
+    spec.fill = Some('1');
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(4);
+    spec.precision = Some(2);
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(2);
+    spec.precision = Some(5);
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(2);
+    spec.precision = None;
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.zero_pad = true;
+    spec.width = Some(30);
+    spec.precision = Some(2);
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.zero_pad = false;
+    spec.width = Some(0);
+    spec.precision = Some(0);
+    assert_eq!(integer_min_digits(&spec), 1);
 }

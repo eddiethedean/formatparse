@@ -436,17 +436,8 @@ def test_nested_optional_alias_matches_required_only_child():
 @pytest.mark.parametrize(
     "pattern, text, expected",
     [
-        ("{a[b][c]:d}/{a[b]:d}", "1/2", False),
-        ("{a[b]:d}/{a:d}", "1/1", False),
-        ("{a[b]:d}/{[a]:d}", "1/1", False),
-        ("{a[b]:d}/{a[b][c]:d}/{a[b]:d}", "1/2/1", False),
-        ("{a[b]:d}/{a[b][c]:d}", "1/2", True),
         ("{a[b][c]:d}/{a[b][d]:d}", "1/2", True),
         ("{a[b][c]:d}/{a[bb]:d}", "1/2", True),
-        ("{child:{a[b][c]:d}/{a[b]:d}}", "1/2", False),
-        ("{r[i]:{a:d}/{a[b]:d}}|{[r][i]:{a[b]:d}}", "1/2|2", True),
-        ("{r[i]:{a:d}/{a[b]:d}}|{r[i]:{a:d}/{a[b]:d}}", "1/2|3/2", True),
-        ("{r[i]:{a:d}/{a[b]:d}}|{r[i]:{a:d}/{a[b]:d}}", "1/2|1/3", False),
         ("{r:{n:d}}|{r:{n:d}}", "1|1", True),
         ("{r:{n:d}}|{r:{n:d}}", "01|1", True),
         ("{r:{n:d}}|{r:{n:d}}", "01|2", False),
@@ -482,20 +473,47 @@ def test_nested_nan_uses_child_result_equality(kind):
 
 
 @pytest.mark.parametrize(
-    "pattern, expected",
+    "pattern",
     [
-        ("{a[b][c]}{a[b]}", False),
-        ("{a[b][c]}{a[b]}/{opt?}", False),
-        ("{a[b]}{a}", False),
-        ("{a}{a[b]}", True),
-        ("{a[b]}{a?}", True),
+        "{a[b][c]}{a[b]}",
+        "{a[b][c]}{a[b]}/{opt?}",
+        "{a[b]}{a}",
+        "{a}{a[b]}",
+        "{a[b]:d}/{a[b][c]:d}/{a[b]:d}",
+        "{child:{a[b][c]:d}/{a[b]:d}}",
+        "{r[i]:{a:d}/{a[b]:d}}|{[r][i]:{a[b]:d}}",
+        "{a:%Y}/{a[b]:d}/{a:%m}",
+        "{a[b]:d}/{a:%Y}/{a:%m}",
+        "{a?}/{a[b]:d}/{[a]:d}",
     ],
 )
-def test_empty_layout_dictionary_conflicts(pattern, expected):
+def test_conflicting_paths_fail_before_matching(pattern):
+    with pytest.raises(ValueError, match="conflicts"):
+        fp.compile(pattern)
+
+
+@pytest.mark.parametrize("pattern", ["{a[b]}{a?}", "{a?}{a[b]}"])
+def test_empty_layout_omits_optional_dictionary_parent(pattern):
     parser = fp.compile(pattern)
-    assert (parser.parse("") is not None) is expected
-    assert parser.is_match("") is expected
-    assert parser.match_mask([""]) == [expected]
+    assert parser.parse("").named == {"a": {"b": ""}}
+    assert parser.is_match("")
+    assert parser.match_mask([""]) == [True]
+
+
+@pytest.mark.parametrize("pattern", ["{a[b]}/{a?}", "{a?}/{a[b]}"])
+@pytest.mark.parametrize("text", ["x/y", "no delimiter"])
+def test_scans_reject_optional_dictionary_parent_before_matching(pattern, text):
+    parser = fp.compile(pattern)
+    for scan in (parser.search, parser.findall_iter, parser.count_matches):
+        with pytest.raises(ValueError, match="whole-string matching"):
+            scan(text)
+
+
+@pytest.mark.parametrize("scan", [fp.search, fp.findall, fp.findall_iter])
+@pytest.mark.parametrize("evaluate_result", [True, False])
+def test_optional_dictionary_parent_in_module_scans(scan, evaluate_result):
+    with pytest.raises(ValueError, match="whole-string matching"):
+        scan("{a?}/{a[b]};", "1/2;3/4;", evaluate_result=evaluate_result)
 
 
 @pytest.mark.parametrize(
@@ -545,7 +563,7 @@ def test_compact_date_aliases(reverse, split, compact, expected):
     "pattern, text",
     [
         ("{a?}/{a[b]:d}/{x:d}/{[x]:d}", "z/1/2/3"),
-        ("{a?}/{a[b]:d}/{[a]:d}", "z/1/1"),
+        ("{a?}/{a[b]:d}/{[a][b]:d}", "z/1/2"),
         ("{a?}/{a[b]:d}/{c:{i:d}|{i:d}}", "z/1/1|2"),
     ],
 )
@@ -585,8 +603,6 @@ def test_compact_date_aliases_remain_structural(text):
         ("{r[i]:{p?}:{x}|{x}}!{[r][i]:{p}:{x}}#", "a:b|a:b!a:a:b#", False),
         ("{r[i]:{x}}!{[r][i]:{p?}:{x}|{x}}#", "a:b!a:b|a:b#", True),
         ("{r[i]:{a}:{b}}|{[r][i]:{a}/{b}}!", ":a:b|:a/b!", False),
-        ("{a:%Y}/{a[b]:d}/{a:%m}", "2024/1/11", True),
-        ("{a[b]:d}/{a:%Y}/{a:%m}", "1/2024/11", False),
         ("{x:d}|{[x]:d}|{child:{a?}/{a[b]:d}}", "1|2|z/1", False),
         ("{x:d}|{x:d}|{child:{a?}/{a[b]:d}}", "1|2|z/1", False),
     ],
