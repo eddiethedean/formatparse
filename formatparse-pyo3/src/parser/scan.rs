@@ -325,7 +325,12 @@ fn builtin_mismatch(captures: &Captures<'_, str>, ctx: &CapturedMatchContext<'_>
         }
         let raw = |i| {
             let value = ctx.fields.capture(captures, i)?;
-            convert_value_raw(&ctx.fields.field_specs[i], value.as_str()).ok()
+            convert_value_raw(
+                &ctx.fields.field_specs[i],
+                value.as_str(),
+                ctx.case_sensitive,
+            )
+            .ok()
         };
         if let (Some(a), Some(b)) = (raw(first), raw(next)) {
             if matches!(values_equal(&a, &b), Ok(false)) {
@@ -600,7 +605,9 @@ fn integer_suffix_start(
     // and converting radix prefixes, just as for the final capture.
     let decimal;
     let target = if right_fill.is_some() || right.contains(['x', 'X', 'o', 'O', 'b', 'B']) {
-        decimal = parse_integer_text(right_spec, right).ok()?.to_string();
+        decimal = parse_integer_text(right_spec, right, false)
+            .ok()?
+            .to_string();
         decimal.as_str()
     } else {
         right

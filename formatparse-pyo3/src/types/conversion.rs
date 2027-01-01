@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// - Fill characters should only be in correct positions (left for right-align, right for left-align)
 /// - Total width (including fill chars) should not exceed specified width when width is specified
 /// - Content length (after removing fill chars) should not exceed precision
-pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
+pub fn validate_alignment_precision(spec: &FieldSpec, value: &str, case_sensitive: bool) -> bool {
     if !matches!(
         &spec.field_type,
         FieldType::String | FieldType::Multiline | FieldType::IndentBlock
@@ -31,12 +31,30 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
         }
 
         let fill_ch = spec.fill.unwrap_or(' ');
-        let has_leading_fill = value.starts_with(fill_ch);
-        let has_trailing_fill = value.ends_with(fill_ch);
+        // Fill on the side the alignment never pads is content, so only an exact-case
+        // match counts there (`{:x<8.8}` must accept a value starting with "X").
+        let leading_fill = value.chars().next().filter(|&c| {
+            crate::types::builtin_convert::match_fill_char(
+                c,
+                fill_ch,
+                case_sensitive || align == '<',
+            )
+        });
+        let trailing_fill = value.chars().next_back().filter(|&c| {
+            crate::types::builtin_convert::match_fill_char(
+                c,
+                fill_ch,
+                case_sensitive || align == '>',
+            )
+        });
+        let has_leading_fill = leading_fill.is_some();
+        let has_trailing_fill = trailing_fill.is_some();
 
         // Count leading and trailing fill characters
-        let leading_count = value.chars().take_while(|&c| c == fill_ch).count();
-        let trailing_count = value.chars().rev().take_while(|&c| c == fill_ch).count();
+        let leading_count =
+            leading_fill.map_or(0, |f| value.chars().take_while(|&c| c == f).count());
+        let trailing_count =
+            trailing_fill.map_or(0, |f| value.chars().rev().take_while(|&c| c == f).count());
         // The two runs overlap when the entire field consists of fill characters.
         let content_len = value_len.saturating_sub(leading_count + trailing_count);
 
@@ -133,15 +151,19 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str) -> bool {
 
 /// Like [`validate_alignment_precision`], but for captures that may include backslash line
 /// continuations: multiline and indent-block slices are folded first (issue #80).
-pub(crate) fn validate_alignment_precision_for_capture(spec: &FieldSpec, raw: &str) -> bool {
+pub(crate) fn validate_alignment_precision_for_capture(
+    spec: &FieldSpec,
+    raw: &str,
+    case_sensitive: bool,
+) -> bool {
     if matches!(
         spec.field_type,
         FieldType::Multiline | FieldType::IndentBlock
     ) {
         let folded = formatparse_core::normalize_input_line_continuations(raw);
-        validate_alignment_precision(spec, folded.as_str())
+        validate_alignment_precision(spec, folded.as_str(), case_sensitive)
     } else {
-        validate_alignment_precision(spec, raw)
+        validate_alignment_precision(spec, raw, case_sensitive)
     }
 }
 
@@ -149,6 +171,7 @@ pub(crate) fn validate_alignment_precision_for_capture(spec: &FieldSpec, raw: &s
 pub(crate) fn trim_string_or_multiline_value<'a>(
     spec: &FieldSpec,
     value: &'a str,
+    case_sensitive: bool,
 ) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
     if spec.alignment.is_none() {
@@ -159,7 +182,8 @@ pub(crate) fn trim_string_or_multiline_value<'a>(
             if spec.width.is_some() {
                 value
             } else if let Some(fill_ch) = spec.fill {
-                value.trim_end_matches(fill_ch).trim_end()
+                crate::types::builtin_convert::trim_fill_end(value, fill_ch, case_sensitive)
+                    .trim_end()
             } else {
                 value.trim_end()
             }
@@ -171,14 +195,17 @@ pub(crate) fn trim_string_or_multiline_value<'a>(
             {
                 value
             } else if let Some(fill_ch) = spec.fill {
-                value.trim_start_matches(fill_ch).trim_start()
+                crate::types::builtin_convert::trim_fill_start(value, fill_ch, case_sensitive)
+                    .trim_start()
             } else {
                 value.trim_start()
             }
         }
         Some('^') => {
             if let Some(fill_ch) = spec.fill {
-                value.trim_matches(fill_ch).trim()
+                let s =
+                    crate::types::builtin_convert::trim_fill_start(value, fill_ch, case_sensitive);
+                crate::types::builtin_convert::trim_fill_end(s, fill_ch, case_sensitive).trim()
             } else {
                 value.trim()
             }
@@ -242,6 +269,7 @@ pub fn convert_value(
     value: &str,
     py: Python,
     custom_converters: &HashMap<String, Py<PyAny>>,
+    case_sensitive: bool,
 ) -> PyResult<Py<PyAny>> {
     // Fast path: if no custom converters, skip the lookup entirely
     if !custom_converters.is_empty() {
@@ -252,7 +280,7 @@ pub fn convert_value(
         }
     }
 
-    match convert_builtin_scalar(spec, value) {
+    match convert_builtin_scalar(spec, value, case_sensitive) {
         ConvertOutcome::Ok(scalar) => scalar.to_py_object(py),
         ConvertOutcome::Err(_) => Err(error::conversion_error(
             value,
@@ -316,9 +344,9 @@ mod tests {
         };
 
         // Right-aligned: fill chars on left only
-        assert!(validate_alignment_precision(&spec, "     hello")); // 5 spaces + 5 chars = 10 total, 5 content
-        assert!(validate_alignment_precision(&spec, "hello")); // No fill, just content
-        assert!(!validate_alignment_precision(&spec, "     hello ")); // Fill on right (invalid)
+        assert!(validate_alignment_precision(&spec, "     hello", false)); // 5 spaces + 5 chars = 10 total, 5 content
+        assert!(validate_alignment_precision(&spec, "hello", false)); // No fill, just content
+        assert!(!validate_alignment_precision(&spec, "     hello ", false)); // Fill on right (invalid)
     }
 
     #[test]
@@ -333,9 +361,9 @@ mod tests {
         };
 
         // Left-aligned: fill chars on right only
-        assert!(validate_alignment_precision(&spec, "hello     ")); // 5 chars + 5 spaces = 10 total
-        assert!(validate_alignment_precision(&spec, "hello")); // No fill, just content
-        assert!(!validate_alignment_precision(&spec, " hello     ")); // Fill on left (invalid)
+        assert!(validate_alignment_precision(&spec, "hello     ", false)); // 5 chars + 5 spaces = 10 total
+        assert!(validate_alignment_precision(&spec, "hello", false)); // No fill, just content
+        assert!(!validate_alignment_precision(&spec, " hello     ", false)); // Fill on left (invalid)
     }
 
     #[test]
@@ -350,9 +378,9 @@ mod tests {
         };
 
         // Center-aligned: fill chars on both sides
-        assert!(validate_alignment_precision(&spec, "  hello   ")); // 2 spaces + 5 chars + 3 spaces = 10 total
-        assert!(validate_alignment_precision(&spec, "hello")); // No fill, just content
-        assert!(!validate_alignment_precision(&spec, "  hello  x")); // Content exceeds precision (6 > 5)
+        assert!(validate_alignment_precision(&spec, "  hello   ", false)); // 2 spaces + 5 chars + 3 spaces = 10 total
+        assert!(validate_alignment_precision(&spec, "hello", false)); // No fill, just content
+        assert!(!validate_alignment_precision(&spec, "  hello  x", false)); // Content exceeds precision (6 > 5)
     }
 
     #[test]
@@ -367,10 +395,10 @@ mod tests {
         };
 
         // All fill chars, matches width - should be valid
-        assert!(validate_alignment_precision(&spec, "xxxxx")); // 5 x's, matches width
+        assert!(validate_alignment_precision(&spec, "xxxxx", false)); // 5 x's, matches width
 
         // All fill chars, doesn't match width - should be invalid
-        assert!(!validate_alignment_precision(&spec, "xxxx")); // 4 x's, doesn't match width 5
+        assert!(!validate_alignment_precision(&spec, "xxxx", false)); // 4 x's, doesn't match width 5
     }
 
     #[test]
@@ -384,8 +412,8 @@ mod tests {
         };
 
         // Non-string types should always return true (no validation)
-        assert!(validate_alignment_precision(&spec, "12345"));
-        assert!(validate_alignment_precision(&spec, "anything"));
+        assert!(validate_alignment_precision(&spec, "12345", false));
+        assert!(validate_alignment_precision(&spec, "anything", false));
     }
 
     #[test]
@@ -398,7 +426,11 @@ mod tests {
             precision: Some(18),
             ..Default::default()
         };
-        assert!(validate_alignment_precision(&spec, "000000000000100000"));
+        assert!(validate_alignment_precision(
+            &spec,
+            "000000000000100000",
+            false
+        ));
     }
 
     #[test]
@@ -412,10 +444,11 @@ mod tests {
         };
 
         // No precision or alignment means no validation
-        assert!(validate_alignment_precision(&spec, "any string"));
+        assert!(validate_alignment_precision(&spec, "any string", false));
         assert!(validate_alignment_precision(
             &spec,
-            "very long string that exceeds width"
+            "very long string that exceeds width",
+            false
         ));
     }
 }

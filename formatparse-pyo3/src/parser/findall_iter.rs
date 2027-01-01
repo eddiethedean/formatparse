@@ -126,7 +126,7 @@ impl FindallIter {
         let regex = self.parser.get_search_regex(self.case_sensitive);
         while let Some(caps) = self.cursor.next(regex, &self.haystack)? {
             if self.fast_path {
-                match match_with_captures_raw(&caps, &self.parser.fields) {
+                match match_with_captures_raw(&caps, &self.parser.fields, self.case_sensitive) {
                     Ok(Some(mut data)) => {
                         self.cursor.accept();
                         self.matches_emitted += 1;

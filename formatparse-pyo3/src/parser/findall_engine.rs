@@ -42,7 +42,7 @@ pub(crate) fn findall_matches(
             let Some(captures) = cursor.next(search_regex, string)? else {
                 break;
             };
-            match match_with_captures_raw(&captures, &parser.fields) {
+            match match_with_captures_raw(&captures, &parser.fields, case_sensitive) {
                 Ok(Some(raw_data)) => {
                     cursor.accept();
                     raw_results.push(raw_data);
