@@ -1004,6 +1004,17 @@ fn parse_field_with_spec(
     Ok((spec, name, format_spec))
 }
 
+fn parse_width_or_precision(digits: &str, name: &str) -> Result<usize, FormatParseError> {
+    let max = crate::parser::MAX_WIDTH_PRECISION;
+    match digits.parse::<usize>() {
+        Ok(value) if value <= max => Ok(value),
+        _ => Err(FormatParseError::PatternError(format!(
+            "{name} {} exceeds maximum allowed {max}",
+            digits.trim_start_matches('0')
+        ))),
+    }
+}
+
 /// Parse format specifier string into FieldSpec
 pub fn parse_format_spec(format_spec: &str, spec: &mut FieldSpec) -> Result<(), FormatParseError> {
     // Format spec: [[fill]align][sign][#][0][width][,][.precision][type]
@@ -1062,16 +1073,7 @@ pub fn parse_format_spec(format_spec: &str, spec: &mut FieldSpec) -> Result<(), 
         }
     }
     if !width_str.is_empty() {
-        if let Ok(w) = width_str.parse::<usize>() {
-            if w > crate::parser::MAX_WIDTH_PRECISION {
-                return Err(FormatParseError::PatternError(format!(
-                    "Width {} exceeds maximum allowed {}",
-                    w,
-                    crate::parser::MAX_WIDTH_PRECISION
-                )));
-            }
-            spec.width = Some(w);
-        }
+        spec.width = Some(parse_width_or_precision(&width_str, "Width")?);
     }
 
     // Parse comma (thousands separator) - skip for now
@@ -1092,16 +1094,7 @@ pub fn parse_format_spec(format_spec: &str, spec: &mut FieldSpec) -> Result<(), 
             }
         }
         if !precision_str.is_empty() {
-            if let Ok(p) = precision_str.parse::<usize>() {
-                if p > crate::parser::MAX_WIDTH_PRECISION {
-                    return Err(FormatParseError::PatternError(format!(
-                        "Precision {} exceeds maximum allowed {}",
-                        p,
-                        crate::parser::MAX_WIDTH_PRECISION
-                    )));
-                }
-                spec.precision = Some(p);
-            }
+            spec.precision = Some(parse_width_or_precision(&precision_str, "Precision")?);
         }
     }
 
