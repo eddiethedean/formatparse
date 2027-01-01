@@ -381,3 +381,41 @@ def test_validate_positional_list_like_tuple():
     invalid = ["Alice", "not a number"]
     assert formatter.validate(invalid) == formatter.validate(tuple(invalid))
     assert not formatter.validate(invalid)[0]
+
+
+def test_optional_field_round_trip_issue_320():
+    """Plain ``{name?}`` fields format both from a parse result and a dict (#320)."""
+    p = BidirectionalPattern("{name}, {city?}")
+    r = p.parse("Ada, London")
+    assert r is not None
+    assert r.format() == "Ada, London"
+    assert p.format({"name": "Ada", "city": "London"}) == "Ada, London"
+
+
+def test_optional_field_absent_and_changed_issue_320():
+    p = BidirectionalPattern("{name}, {city?}")
+    assert p.format({"name": "Ada"}) == "Ada"
+    assert p.format({"name": "Ada", "city": None}) == "Ada"
+    r = p.parse("Ada, London")
+    assert r is not None
+    r.named["city"] = "Paris"
+    assert r.format() == "Ada, Paris"
+    del r.named["city"]
+    assert r.format() == "Ada"
+
+
+def test_optional_field_with_escaped_braces_issue_320():
+    p = BidirectionalPattern("{{{name}}} {city?}")
+    assert p.format({"name": "Ada", "city": "London"}) == "{Ada} London"
+    assert p.format({"name": "Ada"}) == "{Ada}"
+
+
+def test_typed_optional_marker_is_required_issue_320():
+    """``{b?:d}``, ``{?}`` and ``{0?}`` are required for the parser, so a missing value raises."""
+    p = BidirectionalPattern("{a} {b?:d}")
+    assert p.format({"a": "x", "b": 5}) == "x 5"
+    with pytest.raises(KeyError):
+        p.format({"a": "x"})
+    r = BidirectionalPattern("{?} {b}").parse("1 2")
+    assert r is not None
+    assert r.format() == "1 2"

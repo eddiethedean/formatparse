@@ -107,6 +107,13 @@ class _FixedDecimal:
 
 
 _FIELD_TOKEN_RE = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
+_OPTIONAL_NAME_RE = re.compile(r"[^\W\d]\w*\?")
+
+
+def _escaped_braces_prefix(separator: str) -> str:
+    """Keep the literal ``{{`` / ``}}`` escapes of a separator that is being dropped."""
+    idx = max(separator.rfind("{{"), separator.rfind("}}"))
+    return separator[: idx + 2] if idx != -1 else ""
 
 
 def _resolve_optional_layout(pattern: str, named: Dict[str, Any]) -> str:
@@ -128,8 +135,10 @@ def _resolve_optional_layout(pattern: str, named: Dict[str, Any]) -> str:
                 sep_idx = idx
         field_name = inner[:sep_idx]
         suffix = inner[sep_idx:]
-        is_optional = field_name.endswith("?")
-        if is_optional:
+        # Only a plain ``{name?}`` is optional for the parser; ``{b?:d}``,
+        # ``{?}`` and ``{0?}`` are required fields.
+        is_optional = not suffix and _OPTIONAL_NAME_RE.fullmatch(field_name) is not None
+        if field_name.endswith("?"):
             has_optional = True
             field_name = field_name[:-1]
         parsed.append((m, field_name, suffix, is_optional))
@@ -144,9 +153,12 @@ def _resolve_optional_layout(pattern: str, named: Dict[str, Any]) -> str:
         separator = pattern[prev_end : m.start()]
         prev_end = m.end()
         if is_optional and (field_name not in named or named[field_name] is None):
+            out.append(_escaped_braces_prefix(separator))
             continue
         if not first:
             out.append(separator)
+        else:
+            out.append(_escaped_braces_prefix(separator))
         first = False
         out.append(f"{{{field_name}{suffix}}}")
     out.append(pattern[prev_end:])
