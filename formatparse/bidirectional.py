@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from decimal import Decimal
+from string import Formatter
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
 from ._native import FormatParser, ParseResult, _parse
@@ -152,6 +153,41 @@ def _resolve_optional_layout(pattern: str, named: Dict[str, Any]) -> str:
     return "".join(out)
 
 
+def _prepare_capture_pattern(pattern: str) -> tuple[str, list[int]]:
+    """Use one slot per positional capture, retaining indices for direct calls."""
+    if not re.search(r"\{[0-9]+[!:}]", pattern):
+        return pattern, []
+
+    try:
+        fields = list(Formatter().parse(pattern))
+    except ValueError:
+        # The native parser accepts some literal braces that only fail in format().
+        return pattern, []
+
+    parts = []
+    indices = []
+    for literal, name, spec, conversion in fields:
+        # Formatter.parse has already unescaped literal braces.
+        parts.append(literal.replace("{", "{{").replace("}", "}}"))
+        if name is None:
+            continue
+        if not name:
+            # Keep str.format's error for mixed automatic and manual numbering.
+            return pattern, []
+        if spec and "{" in spec:
+            # Nested width and precision fields index the original arguments.
+            return pattern, []
+        if name.isascii() and name.isdecimal():
+            indices.append(int(name))
+            name = ""
+        if conversion:
+            name += "!" + conversion
+        if spec:
+            name += ":" + spec
+        parts.append("{" + name + "}")
+    return "".join(parts), indices
+
+
 def _format_args_kwargs(
     pattern: str,
     field_constraints: List[FieldConstraint],
@@ -242,6 +278,7 @@ class BidirectionalPattern:
         _reject_unsafe_format_pattern(pattern)
         self._parser: FormatParser = compile(pattern, extra_types=extra_types)
         self._pattern: str = pattern
+        self._capture_pattern, self._indices = _prepare_capture_pattern(pattern)
         self._extra_types: Optional[ExtraTypes] = extra_types
         self._field_constraints: List[FieldConstraint] = _constraints_from_parser(
             self._parser
@@ -285,6 +322,8 @@ class BidirectionalPattern:
 
         Formats the provided values according to the pattern specification,
         maintaining format constraints like width, precision, and alignment.
+        Numbered fields index a tuple or list directly. A ParseResult supplies
+        a separate value for each positional field in capture order.
 
         :param values: Dictionary (for named fields), tuple or list (for positional), or ParseResult
         :type values: dict, tuple, list, or ParseResult
@@ -308,10 +347,14 @@ class BidirectionalPattern:
             fixed = []
         elif isinstance(values, (tuple, list)):
             named = {}
-            fixed = list(values)
+            fixed = (
+                [values[i] for i in self._indices] if self._indices else list(values)
+            )
         else:
             return self._pattern.format(values)
-        return _format_args_kwargs(self._pattern, self._field_constraints, named, fixed)
+        return _format_args_kwargs(
+            self._capture_pattern, self._field_constraints, named, fixed
+        )
 
     def validate(
         self, values: Union[dict, tuple, list, ParseResult, "_MixedValues"]
@@ -347,6 +390,7 @@ class BidirectionalPattern:
 
         # Validate each field
         pos_idx = 0
+        indices = self._indices if isinstance(values, (tuple, list)) else []
         for i, constraint in enumerate(self._field_constraints):
             field_name = constraint["name"]
             field_type = constraint["type"]
@@ -359,10 +403,11 @@ class BidirectionalPattern:
                     continue  # Field not present, skip validation
                 value = named_values[field_name]
             else:
-                if pos_idx >= len(fixed_values):
-                    continue  # Positional field not present
-                value = fixed_values[pos_idx]
+                index = indices[pos_idx] if indices else pos_idx
                 pos_idx += 1
+                if index >= len(fixed_values):
+                    continue  # Positional field not present
+                value = fixed_values[index]
 
             # Type validation (single-letter built-in tags only; custom types are multi-char)
             if len(field_type) == 1:
@@ -467,6 +512,9 @@ class BidirectionalResult:
     def fixed(self) -> List[Any]:
         """Mutable fixed (positional) fields list.
 
+        Values follow capture order, including separate occurrences of
+        repeated numbered fields.
+
         :returns: List of positional fields (can be modified)
         :rtype: List[Any]
 
@@ -498,7 +546,7 @@ class BidirectionalResult:
             '      John: 00100'
         """
         return _format_args_kwargs(
-            self._pattern._pattern,
+            self._pattern._capture_pattern,
             self._pattern._field_constraints,
             self._named,
             self._fixed,
