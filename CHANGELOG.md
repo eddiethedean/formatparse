@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Accept comma-grouped numbers in `d`, `f` and `F` fields when the format spec has the `,` flag, such as `{:,d}` and `{:,.2f}`. Grouped values now parse and scan to the right number instead of failing or splitting (#310).
 - Preserve plain integers beyond the signed 64-bit range in `g` and `G` fields. For example, `9223372036854775809` now returns the exact Python `int` (#212).
 - Preserve the minus sign when parsing or searching for numbers with the `+` flag, such as `{amount:+d}` (#167).
 - Match all digits of ungrouped numbers when scanning with `n` fields. For example, `findall("{count:n}", "1234")` now returns a single match for `1234` (#168, #305).

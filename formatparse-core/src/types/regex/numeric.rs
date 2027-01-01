@@ -6,7 +6,8 @@ use crate::types::definitions::{FieldSpec, FieldType};
 use regex;
 
 const DECIMAL_DIGIT: &str = "[0-9]";
-const GROUPED_DECIMAL: &str = r"(?:\d{1,3}(?:,\d{3})+|\d+)";
+// ASCII digits only, and a group must not end in the middle of a run of digits.
+const GROUPED_DECIMAL: &str = r"(?:[0-9]{1,3}(?:,[0-9]{3})+(?![0-9])|[0-9]+)";
 const HEX_DIGIT: &str = "[0-9a-fA-F]";
 const OCTAL_DIGIT: &str = "[0-7]";
 const BINARY_DIGIT: &str = "[01]";
@@ -166,7 +167,7 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                 // parse accepts every supplied decimal digit even with a formatting precision.
                 Some(prec) if !decimal => {
                     let opt_int = if spec.grouping {
-                        r"(?:\d{1,3}(?:,\d{3})+|\d*)"
+                        r"(?:[0-9]{1,3}(?:,[0-9]{3})+(?![0-9])|[0-9]*)"
                     } else {
                         r"\d*"
                     };
@@ -219,7 +220,7 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
 mod tests {
     use super::*;
     use crate::parser::pattern::parse_format_spec;
-    use regex::Regex;
+    use fancy_regex::Regex;
 
     fn spec_for(fmt: &str) -> FieldSpec {
         let mut spec = FieldSpec::new();
@@ -243,12 +244,18 @@ mod tests {
         let scan = Regex::new(&pat).unwrap();
 
         for text in ["1,234", "-1,234", "1,234,567", "123", "1234"] {
-            assert!(full.is_match(text), "expected full match for {text}");
+            assert!(
+                full.is_match(text).unwrap(),
+                "expected full match for {text}"
+            );
         }
-        assert!(!full.is_match("1,23"));
-        assert!(!full.is_match("1234,567"));
+        assert!(!full.is_match("1,23").unwrap());
+        assert!(!full.is_match("1234,567").unwrap());
 
-        let matches: Vec<&str> = scan.find_iter("1,234").map(|m| m.as_str()).collect();
+        let matches: Vec<&str> = scan
+            .find_iter("1,234")
+            .map(|m| m.unwrap().as_str())
+            .collect();
         assert_eq!(matches, vec!["1,234"]);
     }
 
@@ -261,19 +268,34 @@ mod tests {
 
             for text in ["1,234.50", "-1,234,567.89", "123.45", "1234.50"] {
                 assert!(
-                    full.is_match(text),
+                    full.is_match(text).unwrap(),
                     "expected full match for {text} with {fmt}"
                 );
             }
-            assert!(!full.is_match("1,23.50"));
+            assert!(!full.is_match("1,23.50").unwrap());
 
-            let matches: Vec<&str> = scan.find_iter("1,234.50").map(|m| m.as_str()).collect();
+            let matches: Vec<&str> = scan
+                .find_iter("1,234.50")
+                .map(|m| m.unwrap().as_str())
+                .collect();
             assert_eq!(matches, vec!["1,234.50"]);
         }
 
         let pat0 = pattern(&spec_for(",.0f"));
         let full0 = Regex::new(&format!("^{pat0}$")).unwrap();
-        assert!(full0.is_match("1,234"));
-        assert!(full0.is_match("1,234.0"));
+        assert!(full0.is_match("1,234").unwrap());
+        assert!(full0.is_match("1,234.0").unwrap());
+    }
+
+    #[test]
+    fn grouped_integer_ignores_non_ascii_digits_and_mid_run_groups() {
+        let pat = pattern(&spec_for(",d"));
+        let scan = Regex::new(&pat).unwrap();
+        let matches: Vec<&str> = scan
+            .find_iter("1,2345")
+            .map(|m| m.unwrap().as_str())
+            .collect();
+        assert_eq!(matches, vec!["1", "2345"]);
+        assert!(!scan.is_match("\u{661}\u{662}\u{663}").unwrap());
     }
 }
