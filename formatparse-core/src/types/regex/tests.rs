@@ -739,6 +739,115 @@ fn test_field_spec_integer_zero_width_or_precision_bounds() {
 }
 
 #[test]
+fn test_right_aligned_width_gt_precision_rejects_fill_in_content_branch() {
+    // Issue #317 + PR #331 review: full-width fill branch must require non-fill
+    // content characters so over-padded inputs do not match blank or truncated values.
+    let (_, search_s, ..) = crate::parse_pattern("{x:>5.2s}", &HashMap::new(), false, 0).unwrap();
+    let re_s = Regex::new(&search_s).unwrap();
+
+    // Exact padded cell matches full cell
+    let m = re_s.captures("   AB").unwrap().unwrap();
+    assert_eq!(m.name("x").unwrap().as_str(), "   AB");
+
+    // Over-padded input: full-width branch must not match 5 spaces at (0, 5)
+    let m = re_s.captures("      AB").unwrap().unwrap();
+    let cap = m.name("x").unwrap().as_str();
+    assert_eq!(
+        cap.trim_start_matches(' '),
+        if cap == "  " { "" } else { "AB" },
+        "must not capture 5-space blank cell at (0, 5), got {cap:?}"
+    );
+    assert_ne!(cap, "     ");
+
+    // Simulate findall scan with validation (all-fill allowed only when len == width)
+    let scan_values = |re: &Regex, text: &str, fill: char, width: usize| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while let Some(m) = re.captures_from_pos(text, pos).unwrap() {
+            let full = m.get(0).unwrap();
+            let raw = m.name("x").unwrap().as_str();
+            let content = raw.trim_start_matches(fill);
+            let valid = if content.is_empty() {
+                raw.chars().count() == width
+            } else {
+                !raw.ends_with(fill) && content.chars().count() <= 2 && raw.chars().count() <= width
+            };
+            if valid {
+                out.push(content.to_string());
+            }
+            pos = if full.end() > pos {
+                full.end()
+            } else {
+                pos + 1
+            };
+        }
+        out
+    };
+
+    assert_eq!(scan_values(&re_s, "   AB", ' ', 5), vec!["AB"]);
+    assert_eq!(scan_values(&re_s, "      AB", ' ', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_s, &format!("AB{}CD", " ".repeat(10)), ' ', 5),
+        vec!["AB", "CD"]
+    );
+
+    // Literal prefix with exact vs over-padded input
+    let (_, search_id, ..) =
+        crate::parse_pattern("ID:{x:>5.2s}", &HashMap::new(), false, 0).unwrap();
+    let re_id = Regex::new(&search_id).unwrap();
+    assert_eq!(scan_values(&re_id, "ID:   AB", ' ', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_id, "ID:    AB", ' ', 5),
+        Vec::<String>::new()
+    );
+
+    // Custom fill character
+    let (_, search_star, ..) =
+        crate::parse_pattern("{x:*>5.2s}", &HashMap::new(), false, 0).unwrap();
+    let re_star = Regex::new(&search_star).unwrap();
+    assert_eq!(scan_values(&re_star, "***AB", '*', 5), vec!["AB"]);
+    assert_eq!(scan_values(&re_star, "******AB", '*', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_star, &format!("AB{}CD", "*".repeat(10)), '*', 5),
+        vec!["AB", "CD"]
+    );
+
+    // Multiline and IndentBlock use the same non-fill guard
+    let (_, search_ml, ..) = crate::parse_pattern("{x:>5.2ml}", &HashMap::new(), false, 0).unwrap();
+    let re_ml = Regex::new(&search_ml).unwrap();
+    assert_eq!(scan_values(&re_ml, "   AB", ' ', 5), vec!["AB"]);
+    assert_eq!(scan_values(&re_ml, "      AB", ' ', 5), vec!["AB"]);
+    assert_eq!(
+        scan_values(&re_ml, &format!("AB{}CD", " ".repeat(10)), ' ', 5),
+        vec!["AB", "CD"]
+    );
+
+    // Anchored parse still accepts shorter content and all-fill exact-width cells
+    let (anchored_s, ..) = crate::parse_pattern("{x:>5.2s}", &HashMap::new(), true, 0).unwrap();
+    let re_anchored = Regex::new(&anchored_s).unwrap();
+    assert_eq!(
+        re_anchored
+            .captures("    A")
+            .unwrap()
+            .unwrap()
+            .name("x")
+            .unwrap()
+            .as_str(),
+        "    A"
+    );
+    assert_eq!(
+        re_anchored
+            .captures("     ")
+            .unwrap()
+            .unwrap()
+            .name("x")
+            .unwrap()
+            .as_str(),
+        "     "
+    );
+}
+
+#[test]
 fn test_integer_min_digits_respects_bounds() {
     use super::integer_min_digits;
 

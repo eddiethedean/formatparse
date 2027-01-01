@@ -4,6 +4,55 @@ use super::helpers::STRING_WIDTH_PRECISION_CHAR;
 use crate::types::definitions::{FieldSpec, FieldType};
 use regex;
 
+/// Build a character class matching one unit of `base_class` excluding `fill_ch`.
+fn non_fill_char_class(base_class: &str, fill_ch: char) -> String {
+    let escaped = regex::escape(&fill_ch.to_string());
+    if let Some(inner) = base_class
+        .strip_prefix("[^")
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        format!("[^{}{}]", inner, escaped)
+    } else {
+        format!("[^{}]", escaped)
+    }
+}
+
+/// Regex for a right-aligned string/multiline field with `precision` and optional `width`.
+fn right_aligned_precision_pattern(
+    spec: &FieldSpec,
+    next_field_is_greedy: Option<bool>,
+    base_class: &str,
+    fill_ch: char,
+    fill_escaped: &str,
+    prec: usize,
+) -> String {
+    if spec.width == Some(prec) {
+        return format!("{}{{{}}}", base_class, prec);
+    }
+    // Right-aligned: optional leading fill + exactly `prec` characters.
+    // Leading fill must be non-greedy so we do not consume the entire slice
+    // before `.{{prec}}` when another field follows (issue #88 / parse#218).
+    // When this is a terminal field with width > precision, prefer the
+    // full-width fill run followed by non-fill content before falling back
+    // to shorter matches so scans do not capture padding as content (issue #317).
+    if next_field_is_greedy.is_none() {
+        if let Some(width) = spec.width.filter(|&w| w > prec) {
+            let non_fill = non_fill_char_class(base_class, fill_ch);
+            return format!(
+                "(?:{}{{{}}}{}{{{}}}|{}*?{}{{{}}})",
+                fill_escaped,
+                width - prec,
+                non_fill,
+                prec,
+                fill_escaped,
+                base_class,
+                prec
+            );
+        }
+    }
+    format!("(?:{}*?){}{{{}}}", fill_escaped, base_class, prec)
+}
+
 pub(crate) fn pattern(
     spec: &FieldSpec,
     next_field_is_greedy: Option<bool>,
@@ -32,16 +81,14 @@ pub(crate) fn pattern(
                                 format!("{}{{{}}}(?:{}*)", fmt_char, prec, fill_escaped)
                             }
                         }
-                        '>' => {
-                            if width_equals_precision {
-                                format!("{}{{{}}}", fmt_char, prec)
-                            } else {
-                                // Right-aligned: optional leading fill + exactly `prec` characters.
-                                // Leading fill must be non-greedy so we do not consume the entire slice
-                                // before `.{{prec}}` when another field follows (issue #88 / parse#218).
-                                format!("(?:{}*?){}{{{}}}", fill_escaped, fmt_char, prec)
-                            }
-                        }
+                        '>' => right_aligned_precision_pattern(
+                            spec,
+                            next_field_is_greedy,
+                            fmt_char,
+                            fill_ch,
+                            &fill_escaped,
+                            prec,
+                        ),
                         '^' => {
                             if width_equals_precision {
                                 format!("{}{{{}}}", fmt_char, prec)
@@ -111,13 +158,14 @@ pub(crate) fn pattern(
                                 format!("{}{{{}}}(?:{}*)", ML, prec, fill_escaped)
                             }
                         }
-                        '>' => {
-                            if width_equals_precision {
-                                format!("{}{{{}}}", ML, prec)
-                            } else {
-                                format!("(?:{}*?){}{{{}}}", fill_escaped, ML, prec)
-                            }
-                        }
+                        '>' => right_aligned_precision_pattern(
+                            spec,
+                            next_field_is_greedy,
+                            ML,
+                            fill_ch,
+                            &fill_escaped,
+                            prec,
+                        ),
                         '^' => {
                             if width_equals_precision {
                                 format!("{}{{{}}}", ML, prec)
