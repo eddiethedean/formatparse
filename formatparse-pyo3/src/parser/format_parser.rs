@@ -56,7 +56,43 @@ pub(crate) struct CompiledFields {
     suffix_len: usize,
     field_filter: Option<Box<FieldFilter>>,
     direct_string: bool,
+    leading_text: Option<LeadingText>,
     literal_field: Option<Box<LiteralField>>,
+}
+
+enum LeadingText {
+    Literal(usize),
+    Integer,
+}
+
+// Find a short terminal decimal and its full whitespace separator. Other
+// integer spellings, non-ASCII boundaries and ambiguous signs use the regex.
+fn leading_integer_ranges(input: &str) -> Option<[std::ops::Range<usize>; 2]> {
+    const MAX_TAIL: usize = 128;
+    let bytes = input.as_bytes();
+    let limit = bytes.len().saturating_sub(MAX_TAIL);
+    let mut start = bytes.len();
+    while start > limit && bytes[start - 1].is_ascii_digit() {
+        start -= 1;
+    }
+    if start == bytes.len() || start == limit {
+        return None;
+    }
+    if matches!(bytes[start - 1], b'+' | b'-') {
+        start -= 1;
+    }
+    let mut separator = start;
+    while separator > limit && matches!(bytes[separator - 1], b' ' | b'\t'..=b'\r') {
+        separator -= 1;
+    }
+    if separator == start || separator == limit {
+        return None;
+    }
+    let preceding = bytes[separator - 1];
+    if !preceding.is_ascii() || matches!(preceding, b'+' | b'-') {
+        return None;
+    }
+    Some([0..separator, start..bytes.len()])
 }
 
 const MAX_LITERAL_CHECK: usize = 32;
@@ -582,6 +618,49 @@ impl FormatParser {
                 }
             }
         }
+        // The exact generated grammar proves that a leading plain string
+        // has no context-dependent checks or extra capture groups.
+        let leading_text = if optional.is_none()
+            && !has_brackets
+            && checks.is_empty()
+            && field_specs
+                .first()
+                .is_some_and(FieldSpec::is_default_unconstrained_string)
+        {
+            let group = |i: usize, body: &str| match normalized_names[i].as_deref() {
+                Some(name) => format!("(?P<{name}>{body})"),
+                None => format!("({body})"),
+            };
+            if field_count == 1
+                && suffix_len != 0
+                && regex_str_with_anchors
+                    == format!(
+                        "^{}{}$",
+                        group(0, ".*?"),
+                        regex::escape(&source.format[source.format.len() - suffix_len..])
+                    )
+            {
+                Some(LeadingText::Literal(suffix_len))
+            } else if field_count == 2
+                && matches!(field_specs[1].field_type, FieldType::Integer)
+                && matches!(field_specs[1].original_type_char, Some('d' | 'i'))
+                && regex_str_with_anchors
+                    == format!(
+                        r"^{}\s+{}$",
+                        group(0, ".+?"),
+                        group(
+                            1,
+                            r"[+-]?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|[ \t]*[0-9]+)"
+                        )
+                    )
+            {
+                Some(LeadingText::Integer)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let field_filter = if (prefix_len != 0 || suffix_len != 0 || whole_input)
             && optional.is_none()
             && field_count == 1
@@ -633,6 +712,7 @@ impl FormatParser {
                 suffix_len: suffix_len.min(MAX_LITERAL_CHECK),
                 field_filter,
                 direct_string,
+                leading_text,
                 literal_field,
             }),
             name_mapping,
@@ -803,6 +883,22 @@ impl FormatParser {
         }
         if self.fields.direct_string && !string.is_empty() {
             return Ok(Some(LayoutMatch::Direct(0..string.len())));
+        }
+        match &self.fields.leading_text {
+            Some(LeadingText::Literal(suffix)) => {
+                let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
+                if let LiteralMatch::Field(range) =
+                    check_literals(self.pattern.as_bytes(), string, 0, *suffix, sensitive)
+                {
+                    return Ok(Some(LayoutMatch::Direct(range)));
+                }
+            }
+            Some(LeadingText::Integer) => {
+                if let Some(ranges) = leading_integer_ranges(string) {
+                    return Ok(Some(LayoutMatch::DirectPair(ranges)));
+                }
+            }
+            None => {}
         }
         // This layout already reflects the current pattern and any per-call
         // overrides. The original parser's filter may no longer apply.

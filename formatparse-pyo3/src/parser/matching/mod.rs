@@ -20,6 +20,8 @@ pub(crate) enum LayoutMatch<'t> {
     Regex(fancy_regex::Captures<'t, str>),
     /// Known byte range of a single field, or 0..0 for empty default fields.
     Direct(std::ops::Range<usize>),
+    /// Known byte ranges for two plain fields.
+    DirectPair([std::ops::Range<usize>; 2]),
 }
 
 /// Inputs to [`match_layout`] beyond the raw captures.

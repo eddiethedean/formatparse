@@ -60,7 +60,7 @@ impl FormatParser {
         let evaluate =
             |candidate: &FormatParser, matched: LayoutMatch<'t>| -> PyResult<Option<T>> {
                 let valid = match &matched {
-                    LayoutMatch::Direct(_) => true,
+                    LayoutMatch::Direct(_) | LayoutMatch::DirectPair(_) => true,
                     LayoutMatch::Regex(caps) => candidate.accepts_structure(
                         caps,
                         string,
@@ -222,6 +222,7 @@ impl SelectedChild<'_> {
     fn capture(&self, i: usize) -> Option<&str> {
         match &self.matched {
             LayoutMatch::Direct(range) => Some(&self.text[range.clone()]),
+            LayoutMatch::DirectPair(ranges) => ranges.get(i).map(|range| &self.text[range.clone()]),
             LayoutMatch::Regex(caps) => {
                 self.fields.capture_text(caps, i, self.text, self.remainder)
             }
