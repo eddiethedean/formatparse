@@ -235,7 +235,9 @@ impl OptionalFields {
             } else {
                 cap.as_str()
             };
-            if check_alignment && !validate_alignment_precision_for_capture(spec, value) {
+            if check_alignment
+                && !validate_alignment_precision_for_capture(spec, value, ctx.case_sensitive)
+            {
                 return Ok(false);
             }
             let Some(name) = checked_name else { continue };
@@ -244,7 +246,9 @@ impl OptionalFields {
             if ctx.custom_converters.contains_key(converter_key(spec)) {
                 continue;
             }
-            if let ConvertOutcome::Ok(scalar) = convert_builtin_scalar(spec, value) {
+            if let ConvertOutcome::Ok(scalar) =
+                convert_builtin_scalar(spec, value, ctx.case_sensitive)
+            {
                 let converted = match scalar.to_py_object(ctx.py) {
                     Ok(value) => value,
                     Err(err)

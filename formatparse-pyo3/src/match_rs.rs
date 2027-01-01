@@ -152,7 +152,9 @@ impl Match {
         for (i, spec) in self.fields.field_specs.iter().enumerate() {
             if let Some(value_str) = self.captures[i].as_deref() {
                 if !crate::types::conversion::validate_alignment_precision_for_capture(
-                    spec, value_str,
+                    spec,
+                    value_str,
+                    self.case_sensitive,
                 ) {
                     return Err(pyo3::exceptions::PyValueError::new_err(
                         "capture failed alignment/precision validation",
@@ -162,7 +164,12 @@ impl Match {
                     Some(leader) if leader != i => continue,
                     Some(leader) => self
                         .fields
-                        .merged_datetime(py, leader, |j| self.captures[j].as_deref())
+                        .merged_datetime(
+                            py,
+                            leader,
+                            |j| self.captures[j].as_deref(),
+                            self.case_sensitive,
+                        )
                         .inspect_err(|_| ctx.conversion_failed(i, fixed.len(), None)),
                     None => ctx.convert_capture(i, fixed.len(), value_str, 0, &mut children),
                 }

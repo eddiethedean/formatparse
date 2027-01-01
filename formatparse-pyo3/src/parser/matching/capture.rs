@@ -48,6 +48,7 @@ impl CompiledFields {
         py: Python<'_>,
         leader: usize,
         text_at: impl Fn(usize) -> Option<&'a str>,
+        case_sensitive: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         let mut parts = Vec::new();
         for (i, group) in self.strftime_leader.iter().enumerate() {
@@ -58,7 +59,11 @@ impl CompiledFields {
             let (Some(fmt), Some(text)) = (&spec.strftime_format, text_at(i)) else {
                 return Ok(None);
             };
-            if !crate::types::conversion::validate_alignment_precision_for_capture(spec, text) {
+            if !crate::types::conversion::validate_alignment_precision_for_capture(
+                spec,
+                text,
+                case_sensitive,
+            ) {
                 return Ok(None);
             }
             parts.push((fmt.clone(), text.to_owned()));
@@ -143,9 +148,10 @@ impl super::CapturedMatchContext<'_> {
                 return Ok(Some(child));
             }
         }
-        let value = convert_value(spec, text, py, converters).inspect_err(|_| {
-            self.conversion_failed(i, position, Some((start, start + text.len())));
-        })?;
+        let value =
+            convert_value(spec, text, py, converters, self.case_sensitive).inspect_err(|_| {
+                self.conversion_failed(i, position, Some((start, start + text.len())));
+            })?;
         Ok(Some(value))
     }
 }

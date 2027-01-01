@@ -70,8 +70,12 @@ impl RawMatchData {
 }
 
 /// Convert a value string to RawValue (no Python objects created)
-pub fn convert_value_raw(spec: &FieldSpec, value: &str) -> Result<RawValue, String> {
-    match convert_builtin_scalar(spec, value) {
+pub fn convert_value_raw(
+    spec: &FieldSpec,
+    value: &str,
+    case_sensitive: bool,
+) -> Result<RawValue, String> {
+    match convert_builtin_scalar(spec, value, case_sensitive) {
         ConvertOutcome::Ok(scalar) => Ok(scalar.to_raw_value()),
         ConvertOutcome::NeedsPython => Err(format!(
             "Type {:?} requires Python conversion",
@@ -153,7 +157,7 @@ mod tests {
             field_type: FieldType::String,
             ..Default::default()
         };
-        let result = convert_value_raw(&spec, "hello");
+        let result = convert_value_raw(&spec, "hello", false);
         assert!(matches!(result, Ok(RawValue::String(s)) if s == "hello"));
     }
 
@@ -163,7 +167,7 @@ mod tests {
             field_type: FieldType::Integer,
             ..Default::default()
         };
-        let result = convert_value_raw(&spec, "42");
+        let result = convert_value_raw(&spec, "42", false);
         assert!(matches!(result, Ok(RawValue::Integer(42))));
     }
 
@@ -173,6 +177,6 @@ mod tests {
             field_type: FieldType::Integer,
             ..Default::default()
         };
-        assert!(convert_value_raw(&spec, "not a number").is_err());
+        assert!(convert_value_raw(&spec, "not a number", false).is_err());
     }
 }

@@ -24,7 +24,11 @@ pub enum ConvertOutcome {
 }
 
 /// Parse integer text using the same rules as the legacy raw/Python paths.
-pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> {
+pub fn parse_integer_text(
+    spec: &FieldSpec,
+    value: &str,
+    case_sensitive: bool,
+) -> Result<i64, String> {
     if spec.fill.is_none() && spec.alignment != Some('=') && spec.original_type_char.is_none() {
         if let Ok(n) = value.trim().parse::<i64>() {
             return Ok(n);
@@ -36,14 +40,13 @@ pub fn parse_integer_text(spec: &FieldSpec, value: &str) -> Result<i64, String> 
     // them would eat the value 0 itself and the 0 of a 0x/0o/0b prefix.
     let fill = spec.fill.filter(|&fill_ch| fill_ch != '0');
     if let (Some(fill_ch), Some('=')) = (fill, spec.alignment) {
-        let is_fill = decimal_fill(fill_ch);
         if trimmed_str.starts_with('-') || trimmed_str.starts_with('+') {
             let sign_char = &trimmed_str[..1];
             let rest = &trimmed_str[1..];
-            let rest_trimmed = rest.trim_start_matches(is_fill);
+            let rest_trimmed = trim_fill_start(rest, fill_ch, case_sensitive);
             trimmed_str = format!("{}{}", sign_char, rest_trimmed);
         } else {
-            trimmed_str = trimmed_str.trim_start_matches(is_fill).to_string();
+            trimmed_str = trim_fill_start(&trimmed_str, fill_ch, case_sensitive).to_string();
         }
     }
 
@@ -154,26 +157,54 @@ pub(crate) fn decimal_text(padding: Option<(char, char)>, text: &str) -> String 
     text.to_owned()
 }
 
+pub(crate) fn match_fill_char(ch: char, fill: char, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        ch == fill
+    } else {
+        decimal_fill(fill)(ch)
+    }
+}
+
+pub(crate) fn trim_fill_start(text: &str, fill: char, case_sensitive: bool) -> &str {
+    match text.chars().next() {
+        Some(first) if match_fill_char(first, fill, case_sensitive) => {
+            text.trim_start_matches(first)
+        }
+        _ => text,
+    }
+}
+
+pub(crate) fn trim_fill_end(text: &str, fill: char, case_sensitive: bool) -> &str {
+    match text.chars().next_back() {
+        Some(last) if match_fill_char(last, fill, case_sensitive) => text.trim_end_matches(last),
+        _ => text,
+    }
+}
+
 /// Convert captured text for builtin field types without Python callables.
-pub fn convert_builtin_scalar(spec: &FieldSpec, value: &str) -> ConvertOutcome {
+pub fn convert_builtin_scalar(
+    spec: &FieldSpec,
+    value: &str,
+    case_sensitive: bool,
+) -> ConvertOutcome {
     match &spec.field_type {
         FieldType::String => {
-            let t = trim_string_or_multiline_value(spec, value);
+            let t = trim_string_or_multiline_value(spec, value, case_sensitive);
             ConvertOutcome::Ok(ConvertedScalar::String(t.into_owned()))
         }
         FieldType::Multiline => {
             let folded = formatparse_core::normalize_input_line_continuations(value);
-            let t = trim_string_or_multiline_value(spec, folded.as_str());
+            let t = trim_string_or_multiline_value(spec, folded.as_str(), case_sensitive);
             ConvertOutcome::Ok(ConvertedScalar::String(t.into_owned()))
         }
         FieldType::IndentBlock => {
             let folded = formatparse_core::normalize_input_line_continuations(value);
-            let t = trim_string_or_multiline_value(spec, folded.as_str());
+            let t = trim_string_or_multiline_value(spec, folded.as_str(), case_sensitive);
             ConvertOutcome::Ok(ConvertedScalar::String(
                 formatparse_core::strip_common_indent(t.as_ref()),
             ))
         }
-        FieldType::Integer => match parse_integer_text(spec, value) {
+        FieldType::Integer => match parse_integer_text(spec, value, case_sensitive) {
             Ok(n) => ConvertOutcome::Ok(ConvertedScalar::Integer(n)),
             Err(e) => ConvertOutcome::Err(e),
         },

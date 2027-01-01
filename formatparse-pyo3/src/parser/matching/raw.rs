@@ -7,6 +7,7 @@ use crate::parser::format_parser::CompiledFields;
 pub fn match_with_captures_raw(
     captures: &Captures<'_, str>,
     fields: &CompiledFields,
+    case_sensitive: bool,
 ) -> Result<Option<RawMatchData>, String> {
     let field_specs = &fields.field_specs;
     let field_names = &fields.field_names;
@@ -32,13 +33,16 @@ pub fn match_with_captures_raw(
             let field_start = cap.start();
             let field_end = cap.end();
 
-            if !crate::types::conversion::validate_alignment_precision_for_capture(spec, value_str)
-            {
+            if !crate::types::conversion::validate_alignment_precision_for_capture(
+                spec,
+                value_str,
+                case_sensitive,
+            ) {
                 return Ok(None);
             }
 
             // Try to convert to raw value (fails for custom types and datetime)
-            match crate::parser::raw_match::convert_value_raw(spec, value_str) {
+            match crate::parser::raw_match::convert_value_raw(spec, value_str, case_sensitive) {
                 Ok(raw_value) => {
                     if let Some(ref original_name) = field_names[i] {
                         // Check for repeated field names

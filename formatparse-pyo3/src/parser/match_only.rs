@@ -118,7 +118,7 @@ impl FormatParser {
         let capture = |i| fields.capture_text(captures, i, string, capture_remainder);
         if let Some(layouts) = optional {
             // Reject the entire candidate before descending into any child.
-            if fields.rejects_optional_layout(capture, converters) {
+            if fields.rejects_optional_layout(capture, case_sensitive, converters) {
                 return Ok(false);
             }
             layouts.check_dictionary_roots(fields, capture)?;
@@ -127,7 +127,11 @@ impl FormatParser {
             let (first, next) = match check {
                 FieldCheck::Validate(i) => {
                     let Some(text) = capture(i) else { continue };
-                    if !validate_alignment_precision_for_capture(&fields.field_specs[i], text) {
+                    if !validate_alignment_precision_for_capture(
+                        &fields.field_specs[i],
+                        text,
+                        case_sensitive,
+                    ) {
                         return Ok(false);
                     }
                     if let Some(child) = &fields.nested_parsers[i] {
@@ -174,6 +178,7 @@ impl FormatParser {
                     a,
                     &fields.field_specs[next],
                     b,
+                    case_sensitive,
                     converters,
                     true,
                 ),
@@ -194,6 +199,7 @@ impl CompiledFields {
     fn rejects_optional_layout<'a>(
         &self,
         capture: impl Fn(usize) -> Option<&'a str>,
+        case_sensitive: bool,
         converters: Option<&Converters>,
     ) -> bool {
         let builtin = |i: usize| {
@@ -201,7 +207,7 @@ impl CompiledFields {
             if converters.is_some_and(|m| m.contains_key(converter_key(spec))) {
                 return None;
             }
-            match convert_builtin_scalar(spec, capture(i)?) {
+            match convert_builtin_scalar(spec, capture(i)?, case_sensitive) {
                 ConvertOutcome::Ok(value) => Some(value),
                 _ => None,
             }
@@ -209,7 +215,11 @@ impl CompiledFields {
         self.checks.iter().any(|&check| {
             let FieldCheck::Validate(i) = check else { return false };
             capture(i).is_some_and(|text| {
-                !validate_alignment_precision_for_capture(&self.field_specs[i], text)
+                !validate_alignment_precision_for_capture(
+                    &self.field_specs[i],
+                    text,
+                    case_sensitive,
+                )
             })
         }) || self.repeated_fields.iter().any(|&(i, j)| {
             matches!((builtin(i), builtin(j)), (Some(a), Some(b)) if !builtin_equal(&a, &b, true))
@@ -352,6 +362,7 @@ fn nested_equal(
                         a,
                         &r.fields.field_specs[j],
                         b,
+                        case_sensitive,
                         converters,
                         false,
                     ),
@@ -553,6 +564,7 @@ fn scalar_equal(
     a: &str,
     right: &FieldSpec,
     b: &str,
+    case_sensitive: bool,
     converters: Option<&Converters>,
     allow_nan: bool,
 ) -> bool {
@@ -581,8 +593,8 @@ fn scalar_equal(
         return a == b;
     }
     match (
-        convert_builtin_scalar(left, a),
-        convert_builtin_scalar(right, b),
+        convert_builtin_scalar(left, a, case_sensitive),
+        convert_builtin_scalar(right, b, case_sensitive),
     ) {
         (ConvertOutcome::Ok(x), ConvertOutcome::Ok(y)) => builtin_equal(&x, &y, allow_nan),
         _ => a == b,
