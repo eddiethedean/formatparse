@@ -252,12 +252,27 @@ def test_parse_with_invalid_extra_types():
 
 
 def test_search_invalid_pos():
-    """Negative pos is clamped to 0; search still finds the match."""
+    """Negative pos counts from the end, like string[pos:]; too far back starts at 0."""
     from formatparse import search
 
-    result = search("age: {age:d}", "age: 30", pos=-1)
+    result = search("age: {age:d}", "age: 30", pos=-100)
     assert result is not None
     assert result.named["age"] == 30
+    # pos=-1 starts at the last character only
+    assert search("age: {age:d}", "age: 30", pos=-1) is None
+
+
+def test_search_negative_bounds_follow_slicing_226():
+    """#226: pos=-3 searches s[-3:], endpos=-1 searches s[:-1]; spans stay in the original."""
+    from formatparse import search
+
+    s = "x1 x2!"
+    tail = search("x{n:d}", s, pos=-3)
+    assert tail is not None and tail["n"] == 2 and tail.span == (3, 5)
+    head = search("x{n:d}", s, endpos=-1)
+    assert head is not None and head["n"] == 1 and head.span == (0, 2)
+    assert search("x{n:d}", s, pos=-3, endpos=-1)["n"] == 2
+    assert search("x{n:d}", s, endpos=-100) is None
 
 
 def test_search_invalid_endpos():

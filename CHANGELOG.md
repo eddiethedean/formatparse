@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stop integer formats with zero width or precision (such as `{x:2.0d}`, `{x:00.2d}`, and `{x:2.0x}`) from matching empty text, lone signs, or non-numeric letters while preserving the maximum digit count on zero-padded specs like `{x:00.2d}`. A zero precision with a non-zero-padded width, such as `{x:2.0d}`, now accepts any number of digits (#326).
 - Make `findall()` results accept index objects like a list does: a negative `__index__` value selects the right item with one call, oversized integers raise `IndexError`, and errors from `__index__` propagate (#327).
 - Keep field boundaries when a width-only string is followed by a float with a width, such as `{:1} {:5.1f}`. The string no longer absorbs the float's padding, and patterns without a padded float parse as before (#311).
+- Follow Python slice semantics for negative `pos` and `endpos` in `search`. Before, both were treated as 0, so `search(..., pos=-3)` now searches the last three characters (#226).
 - Preserve plain integers beyond the signed 64-bit range in `g` and `G` fields. For example, `9223372036854775809` now returns the exact Python `int` (#212).
 - Preserve the minus sign when parsing or searching for numbers with the `+` flag, such as `{amount:+d}` (#167).
 - Match all digits of ungrouped numbers when scanning with `n` fields. For example, `findall("{count:n}", "1234")` now returns a single match for `1234` (#168, #305).
