@@ -31,11 +31,21 @@ pub fn validate_alignment_precision(spec: &FieldSpec, value: &str, case_sensitiv
         }
 
         let fill_ch = spec.fill.unwrap_or(' ');
+        // Fill on the side the alignment never pads is content, so only an exact-case
+        // match counts there (`{:x<8.8}` must accept a value starting with "X").
         let leading_fill = value.chars().next().filter(|&c| {
-            crate::types::builtin_convert::match_fill_char(c, fill_ch, case_sensitive)
+            crate::types::builtin_convert::match_fill_char(
+                c,
+                fill_ch,
+                case_sensitive || align == '<',
+            )
         });
         let trailing_fill = value.chars().next_back().filter(|&c| {
-            crate::types::builtin_convert::match_fill_char(c, fill_ch, case_sensitive)
+            crate::types::builtin_convert::match_fill_char(
+                c,
+                fill_ch,
+                case_sensitive || align == '>',
+            )
         });
         let has_leading_fill = leading_fill.is_some();
         let has_trailing_fill = trailing_fill.is_some();
