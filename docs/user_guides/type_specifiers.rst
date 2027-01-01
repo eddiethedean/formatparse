@@ -11,7 +11,7 @@ See :doc:`patterns` for full syntax.
 - ``f`` — Python ``float``
 - ``F`` — exact ``decimal.Decimal`` from the captured text
 - ``e`` / ``E`` — scientific notation
-- ``g`` / ``G`` — general numeric
+- ``g`` / ``G`` — ``int`` for plain integers, ``float`` for decimal points, exponents, infinity and NaN
 - ``s`` — string (default for unnamed fields)
 - ``ti`` — ISO 8601 datetime
 - ``th`` — HTTP / log-style datetime
@@ -26,7 +26,18 @@ See :doc:`patterns` for full syntax.
 - ``brace`` — literal ``{`` / ``}`` in captures
 - **Custom name** — key in ``extra_types`` (``@with_pattern``)
 
-Integer fields accept values from ``-9223372036854775808`` to
+General numeric fields (``g`` and ``G``) preserve large integers up to Python's
+configured limit on decimal digits for string-to-integer conversion.
+
+.. doctest::
+
+   >>> from formatparse import parse
+   >>> parse("{n:g}", "9223372036854775809")["n"]
+   9223372036854775809
+   >>> parse("{n:G}", "42e0")["n"]
+   42.0
+
+Explicit integer fields (``d``, ``i``, ``b``, ``o``, ``x``, ``X``) accept values from ``-9223372036854775808`` to
 ``9223372036854775807`` inclusive. For example, ``{n:x}`` reads
 ``-0x8000000000000000`` as the lower limit.
 

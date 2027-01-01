@@ -2,6 +2,7 @@ import pytest
 
 from _formatparse import extract_format
 from formatparse import Parser, parse
+from formatparse import compile as compile_pattern
 
 
 def _test_expression(format, expression):
@@ -98,6 +99,32 @@ def test_dict_style_fields():
     assert res.named["hello"]["world"] == "a"
     assert res.named["hello"]["foo"]["baz"] == "b"
     assert res.named["simple"] == "c"
+
+
+@pytest.mark.parametrize(
+    "parent, child",
+    [
+        ("a", "a[b]"),
+        ("a[b]", "a[b][c]"),
+        ("[a]", "a[b][c]"),
+        ("a[b]", "[a][b][c]"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_field_cannot_also_be_a_dictionary_parent(parent, child, reverse):
+    left, right = (child, parent) if reverse else (parent, child)
+    pattern = f"{{{left}}} {{{right}}}"
+    with pytest.raises(ValueError, match="conflicts") as error:
+        compile_pattern(pattern)
+    assert f"'{parent}'" in str(error.value)
+    assert f"'{child}'" in str(error.value)
+    with pytest.raises(ValueError, match="conflicts"):
+        parse(pattern, "first second")
+
+
+def test_dictionary_siblings_keep_both_captures():
+    result = parse("{a[b]} {a[c]}", "first second")
+    assert result.named == {"a": {"b": "first", "c": "second"}}
 
 
 @pytest.mark.parametrize(
