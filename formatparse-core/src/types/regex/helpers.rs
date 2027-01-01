@@ -59,7 +59,13 @@ pub(crate) fn strftime_pattern_with_locale(
                     'm' => r"\d{1,2}",
                     'd' => r"\d{1,2}",
                     'H' | 'I' => r"\d{1,2}",
-                    'p' => r"(?i:[ap]m)",
+                    'p' => match locale.get(&'p') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"(?i:[ap]m)",
+                    },
                     'f' => r"\d{1,6}",
                     // strptime accepts Z or a signed offset with optional seconds.
                     'z' => {
@@ -67,10 +73,34 @@ pub(crate) fn strftime_pattern_with_locale(
                     }
                     'M' => r"\d{1,2}",
                     'S' => r"\d{1,2}",
-                    'b' | 'h' => r"[A-Za-z]{3}",
-                    'B' => r"[A-Za-z]+",
-                    'a' => r"[A-Za-z]{3}",
-                    'A' => r"[A-Za-z]+",
+                    'b' | 'h' => match locale.get(&'b') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]{3}",
+                    },
+                    'B' => match locale.get(&'B') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]+",
+                    },
+                    'a' => match locale.get(&'a') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]{3}",
+                    },
+                    'A' => match locale.get(&'A') {
+                        Some(p) => {
+                            bounded_digits = false;
+                            p.as_str()
+                        }
+                        None => r"[A-Za-z]+",
+                    },
                     'w' => r"\d",
                     'j' => r"\d{1,3}",
                     'U' | 'W' => r"\d{2}",
