@@ -38,7 +38,7 @@ enum PairKind {
     Word,
     Integer {
         left_fill: Option<char>,
-        right_fill: Option<char>,
+        right_spec: Box<FieldSpec>,
     },
     Number {
         exact: bool,
@@ -101,7 +101,7 @@ impl ScanCursor {
                 FieldType::Word | FieldType::Letters => PairKind::Word,
                 FieldType::Integer if unbounded_decimal_integer(spec) => PairKind::Integer {
                     left_fill: integer_fill(spec),
-                    right_fill: integer_fill(&fields.field_specs[next]),
+                    right_spec: Box::new(fields.field_specs[next].clone()),
                 },
                 FieldType::Float | FieldType::GeneralNumber | FieldType::Scientific => {
                     PairKind::Number {
@@ -199,8 +199,8 @@ impl ScanCursor {
                     match pair.kind {
                         PairKind::Integer {
                             left_fill,
-                            right_fill,
-                        } => integer_suffix_start(a, b, &text[left.end()..], left_fill, right_fill),
+                            ref right_spec,
+                        } => integer_suffix_start(a, b, &text[left.end()..], left_fill, right_spec),
                         PairKind::Number {
                             exact,
                             left_pad,
@@ -582,8 +582,9 @@ fn integer_suffix_start(
     right: &str,
     rest: &str,
     left_fill: Option<char>,
-    right_fill: Option<char>,
+    right_spec: &FieldSpec,
 ) -> Option<usize> {
+    let right_fill = integer_fill(right_spec);
     // Shortening an initial fill run preserves the token. An interior
     // fill digit can become padding on a retry, changing the value.
     let mut limit = left.len();
@@ -599,13 +600,7 @@ fn integer_suffix_start(
     // and converting radix prefixes, just as for the final capture.
     let decimal;
     let target = if right_fill.is_some() || right.contains(['x', 'X', 'o', 'O', 'b', 'B']) {
-        let spec = FieldSpec {
-            alignment: Some('='),
-            fill: right_fill,
-            original_type_char: Some('d'),
-            ..FieldSpec::default()
-        };
-        decimal = parse_integer_text(&spec, right).ok()?.to_string();
+        decimal = parse_integer_text(right_spec, right).ok()?.to_string();
         decimal.as_str()
     } else {
         right

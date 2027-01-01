@@ -588,3 +588,40 @@ fn test_field_spec_integer_decimal_width_2_precision_5() {
     let pattern = spec.to_regex_pattern(&HashMap::new(), None, false);
     assert!(pattern.contains(r"[0-9]{2,5}"), "pattern: {}", pattern);
 }
+
+#[test]
+fn test_integer_min_digits_respects_bounds() {
+    use super::integer_min_digits;
+
+    let mut spec = FieldSpec::new();
+    spec.field_type = FieldType::Integer;
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.width = Some(2);
+    spec.precision = Some(2);
+    spec.alignment = Some('=');
+    spec.fill = Some('1');
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(4);
+    spec.precision = Some(2);
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(2);
+    spec.precision = Some(5);
+    assert_eq!(integer_min_digits(&spec), 2);
+
+    spec.width = Some(2);
+    spec.precision = None;
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.zero_pad = true;
+    spec.width = Some(30);
+    spec.precision = Some(2);
+    assert_eq!(integer_min_digits(&spec), 1);
+
+    spec.zero_pad = false;
+    spec.width = Some(0);
+    spec.precision = Some(0);
+    assert_eq!(integer_min_digits(&spec), 1);
+}

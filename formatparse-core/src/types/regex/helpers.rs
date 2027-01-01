@@ -20,6 +20,15 @@ pub(crate) fn int_width_precision_bounds(
     }
 }
 
+/// Minimum number of significant digits required by the integer regex for `spec`.
+///
+/// Used when stripping `=` alignment fill characters so required digits that happen
+/// to equal the fill character are never removed.
+pub fn integer_min_digits(spec: &FieldSpec) -> usize {
+    int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad)
+        .map_or(1, |(lo, _)| lo.max(1))
+}
+
 /// Convert strftime format string to regex pattern
 pub fn strftime_to_regex(format_str: &str) -> String {
     strftime_pattern(format_str).0
