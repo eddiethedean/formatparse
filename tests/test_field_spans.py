@@ -86,3 +86,13 @@ def test_compiled_leading_text_before_integer_spans():
                 }
         assert parser.parse(message + " 42 not-final") is None
         assert parser.parse(message + " invalid") is None
+
+    # A detached sign or non-breaking space is not part of the leading message.
+    for text, value, id_span in (
+        ("a - 42", -42, (2, 6)),
+        ("a\u00a0 42", 42, (3, 5)),
+    ):
+        match = parser.parse(text, evaluate_result=False)
+        for result in (parser.parse(text), match.evaluate_result()):
+            assert result.named == {"message": "a", "id": value}
+            assert result.spans == {"message": (0, 1), "id": id_span}
