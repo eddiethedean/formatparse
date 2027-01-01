@@ -84,8 +84,7 @@ fn is_composed(converter: &Bound<'_, PyAny>) -> PyResult<bool> {
 }
 
 impl super::CapturedMatchContext<'_> {
-    /// Record each parser-produced child before dictionary insertion. A later
-    /// bracketed field can replace the value at the same dictionary root.
+    /// Record each parser-produced child for path spans before dictionary insertion.
     pub(crate) fn convert_capture(
         &self,
         i: usize,

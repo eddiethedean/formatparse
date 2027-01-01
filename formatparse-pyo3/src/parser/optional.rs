@@ -133,7 +133,9 @@ impl OptionalFields {
                 out.push_str(separator);
             }
             first = false;
-            if field.optional {
+            // Keep optional markers when the shorter layout must distinguish
+            // an optional dictionary parent from a required capture.
+            if field.optional && !self.has_dictionary_roots() {
                 out.push_str(&pattern[field.range.start..field.range.end - 2]);
                 out.push('}');
             } else {
@@ -251,16 +253,21 @@ impl OptionalFields {
             {
                 let converted = match scalar.to_py_object(ctx.py) {
                     Ok(value) => value,
-                    Err(err)
-                        if matches!(scalar, ConvertedScalar::Decimal(_))
-                            && crate::error::is_recoverable(ctx.py, &err) =>
-                    {
-                        // A deferred match can still override F. Its chosen layout
-                        // will be checked again when the caller evaluates it.
+                    Err(err) if crate::error::is_recoverable(ctx.py, &err) => {
+                        let specifier = match scalar {
+                            ConvertedScalar::Decimal(_) => 'F',
+                            ConvertedScalar::BigInteger(_, specifier) => specifier,
+                            _ => return Err(err),
+                        };
+                        // Deferred matches can still override the converter.
                         let Evaluation::Eager(state) = ctx.evaluation else {
                             continue;
                         };
-                        state.record(name.clone(), "F".to_owned(), Some((cap.start(), cap.end())));
+                        state.record(
+                            name.clone(),
+                            specifier.to_string(),
+                            Some((cap.start(), cap.end())),
+                        );
                         return Err(err);
                     }
                     Err(err) => return Err(err),

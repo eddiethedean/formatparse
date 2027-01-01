@@ -54,7 +54,7 @@ impl FindallIter {
             && !has_nested_dicts
             && !has_nested_format_fields;
         Ok(Self {
-            cursor: ScanCursor::new(&parser.fields, Some(&extra_types)),
+            cursor: ScanCursor::new(&parser.fields, Some(&extra_types))?,
             parser,
             haystack,
             case_sensitive,

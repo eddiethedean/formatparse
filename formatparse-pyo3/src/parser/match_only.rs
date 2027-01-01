@@ -60,7 +60,7 @@ impl FormatParser {
         let evaluate =
             |candidate: &FormatParser, matched: LayoutMatch<'t>| -> PyResult<Option<T>> {
                 let valid = match &matched {
-                    LayoutMatch::Direct(_) => candidate.fields.paths_compatible(optional),
+                    LayoutMatch::Direct(_) => true,
                     LayoutMatch::Regex(caps) => candidate.accepts_structure(
                         caps,
                         string,
@@ -90,11 +90,10 @@ impl FormatParser {
         converters: Option<&Converters>,
     ) -> PyResult<usize> {
         let regex = self.get_search_regex(case_sensitive);
-        // Search uses the original layout, even for optional fields.
+        let mut cursor = ScanCursor::new(&self.fields, converters)?;
         if !self.needs_field_checks() {
-            return ScanCursor::count_without_captures(regex, string);
+            return cursor.count_without_captures(regex, string);
         }
-        let mut cursor = ScanCursor::new(&self.fields, converters);
         let mut count = 0;
         while let Some(captures) = cursor.next(regex, string)? {
             if self.accepts_structure(&captures, string, false, None, case_sensitive, converters)? {
@@ -138,12 +137,6 @@ impl FormatParser {
                         if !child.matches_full(text, case_sensitive, converters)? {
                             return Ok(false);
                         }
-                    }
-                    continue;
-                }
-                FieldCheck::Conflict(i) => {
-                    if !optional.is_some_and(|o| o.contains(&fields.field_names[i])) {
-                        return Ok(false);
                     }
                     continue;
                 }
@@ -225,15 +218,6 @@ impl CompiledFields {
             matches!((builtin(i), builtin(j)), (Some(a), Some(b)) if !builtin_equal(&a, &b, true))
         })
     }
-
-    // Empty default layouts have no regex captures, but required paths
-    // still create dictionaries. Empty optional roots are omitted.
-    fn paths_compatible(&self, optional: Option<&OptionalFields>) -> bool {
-        self.checks.iter().all(|&check| match check {
-            FieldCheck::Conflict(i) => optional.is_some_and(|o| o.contains(&self.field_names[i])),
-            _ => true,
-        })
-    }
 }
 
 struct SelectedChild<'t> {
@@ -282,21 +266,7 @@ impl SelectedChild<'_> {
                     indices.insert(key, i);
                 }
             }
-            // Sorted paths put a parent immediately before its descendants.
-            // A later bracket insertion replaces the parent scalar with a
-            // dictionary, so only its leaves belong to the resulting value.
-            let mut leaves = Vec::with_capacity(indices.len());
-            for (key, i) in indices {
-                if let (Some((FieldKey::Named(parent), _)), FieldKey::Named(path)) =
-                    (leaves.last(), &key)
-                {
-                    if path.starts_with(parent) {
-                        leaves.pop();
-                    }
-                }
-                leaves.push((key, i));
-            }
-            leaves
+            indices.into_iter().collect()
         })
     }
 }
@@ -602,11 +572,11 @@ fn scalar_equal(
 }
 
 fn builtin_equal(x: &ConvertedScalar, y: &ConvertedScalar, allow_nan: bool) -> bool {
-    use ConvertedScalar::{Decimal, Float, Integer};
+    use ConvertedScalar::{BigInteger, Decimal, Float, Integer};
     match (x, y) {
         // Nested result equality uses ordinary Python numeric equality,
         // without the signed NaN exception for direct repetitions.
-        (Decimal(x), Decimal(y)) => {
+        (BigInteger(x, _) | Decimal(x), BigInteger(y, _) | Decimal(y)) => {
             (allow_nan
                 || !x
                     .trim()
@@ -617,7 +587,7 @@ fn builtin_equal(x: &ConvertedScalar, y: &ConvertedScalar, allow_nan: bool) -> b
         (Decimal(d), Integer(i)) | (Integer(i), Decimal(d)) => {
             super::scan::decimal_equal(d, &i.to_string())
         }
-        (Decimal(d), Float(f)) | (Float(f), Decimal(d)) => {
+        (Decimal(d) | BigInteger(d, _), Float(f)) | (Float(f), Decimal(d) | BigInteger(d, _)) => {
             // The smallest binary64 quantum is 2^-1074. Fixed-point
             // formatting at that precision preserves every binary digit.
             !f.is_nan() && super::scan::decimal_equal(d, &format!("{f:.1074}"))

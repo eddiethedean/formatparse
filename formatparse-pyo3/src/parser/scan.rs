@@ -5,7 +5,7 @@ use super::raw_match::convert_value_raw;
 use crate::match_rs::{Evaluation, Match};
 use crate::result::ParseResult;
 use crate::types::builtin_convert::{
-    decimal_fill, decimal_text, parse_integer_text, trim_decimal_start,
+    decimal_fill, decimal_text, is_plain_integer, parse_integer_text, trim_decimal_start,
 };
 use crate::types::conversion::converter_key;
 use crate::unicode_offsets::ByteCharIndexCursor;
@@ -38,7 +38,7 @@ enum PairKind {
     Word,
     Integer {
         left_fill: Option<char>,
-        right_fill: Option<char>,
+        right_spec: Box<FieldSpec>,
     },
     Number {
         exact: bool,
@@ -82,7 +82,13 @@ impl ScanCursor {
     pub(super) fn new(
         fields: &super::format_parser::CompiledFields,
         converters: Option<&HashMap<String, Py<PyAny>>>,
-    ) -> Self {
+    ) -> PyResult<Self> {
+        if fields.has_optional_parent {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "An optional dictionary parent can only be omitted in whole-string matching. \
+                 Scans require the complete layout.",
+            ));
+        }
         let leading_pair = fields.repeated_fields.iter().find_map(|&(first, next)| {
             let spec = &fields.field_specs[first];
             if first != 0
@@ -95,7 +101,7 @@ impl ScanCursor {
                 FieldType::Word | FieldType::Letters => PairKind::Word,
                 FieldType::Integer if unbounded_decimal_integer(spec) => PairKind::Integer {
                     left_fill: integer_fill(spec),
-                    right_fill: integer_fill(&fields.field_specs[next]),
+                    right_spec: Box::new(fields.field_specs[next].clone()),
                 },
                 FieldType::Float | FieldType::GeneralNumber | FieldType::Scientific => {
                     PairKind::Number {
@@ -112,11 +118,11 @@ impl ScanCursor {
                 kind,
             })
         });
-        Self {
+        Ok(Self {
             retry_overlaps: !fields.repeated_fields.is_empty(),
             leading_pair,
             ..Self::default()
-        }
+        })
     }
 
     /// Use the same start positions for find_from_pos and captures_from_pos.
@@ -127,21 +133,20 @@ impl ScanCursor {
         self.accepted_end != Some(start)
     }
 
-    pub(super) fn count_without_captures(regex: &Regex, text: &str) -> PyResult<usize> {
-        let mut cursor = Self::default();
+    pub(super) fn count_without_captures(mut self, regex: &Regex, text: &str) -> PyResult<usize> {
         let mut count = 0;
-        while cursor.position <= text.len() {
+        while self.position <= text.len() {
             let Some(hit) = regex
-                .find_from_pos(text, cursor.position)
+                .find_from_pos(text, self.position)
                 .map_err(crate::error::fancy_regex_match_error)?
             else {
                 break;
             };
-            if hit.start() == hit.end() && !cursor.advance_empty(text, hit.start()) {
+            if hit.start() == hit.end() && !self.advance_empty(text, hit.start()) {
                 continue;
             }
-            cursor.candidate_end = hit.end();
-            cursor.accept();
+            self.candidate_end = hit.end();
+            self.accept();
             count += 1;
         }
         Ok(count)
@@ -194,8 +199,8 @@ impl ScanCursor {
                     match pair.kind {
                         PairKind::Integer {
                             left_fill,
-                            right_fill,
-                        } => integer_suffix_start(a, b, &text[left.end()..], left_fill, right_fill),
+                            ref right_spec,
+                        } => integer_suffix_start(a, b, &text[left.end()..], left_fill, right_spec),
                         PairKind::Number {
                             exact,
                             left_pad,
@@ -494,7 +499,7 @@ impl DeferredScan {
         ctx: &CapturedMatchContext<'_>,
         state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let mut cursor = ScanCursor::new(ctx.fields, Some(ctx.custom_converters));
+        let mut cursor = ScanCursor::new(ctx.fields, Some(ctx.custom_converters))?;
         let Some(state) = state else {
             cursor.position = self.start;
             return self.resolve_window(ctx, &mut cursor, self.limit);
@@ -582,8 +587,9 @@ fn integer_suffix_start(
     right: &str,
     rest: &str,
     left_fill: Option<char>,
-    right_fill: Option<char>,
+    right_spec: &FieldSpec,
 ) -> Option<usize> {
+    let right_fill = integer_fill(right_spec);
     // Shortening an initial fill run preserves the token. An interior
     // fill digit can become padding on a retry, changing the value.
     let mut limit = left.len();
@@ -599,13 +605,9 @@ fn integer_suffix_start(
     // and converting radix prefixes, just as for the final capture.
     let decimal;
     let target = if right_fill.is_some() || right.contains(['x', 'X', 'o', 'O', 'b', 'B']) {
-        let spec = FieldSpec {
-            alignment: Some('='),
-            fill: right_fill,
-            original_type_char: Some('d'),
-            ..FieldSpec::default()
-        };
-        decimal = parse_integer_text(&spec, right, false).ok()?.to_string();
+        decimal = parse_integer_text(right_spec, right, false)
+            .ok()?
+            .to_string();
         decimal.as_str()
     } else {
         right
@@ -723,7 +725,8 @@ fn decimal_suffix_start(left: &str, right: &str, exact: bool) -> Option<usize> {
         // A digit suffix cannot introduce a NaN or increase a magnitude.
         return Some(digits.len());
     }
-    let width = decimal_width(target, exact)?
+    // A plain g/G integer can have more significant digits than f64 can hold.
+    let width = decimal_width(target, exact || is_plain_integer(target))?
         .saturating_sub(exponent)
         .max(0);
     if digits.len() as i64 + 1 < width {
@@ -815,7 +818,7 @@ mod tests {
             ] {
                 let parser = FormatParser::new(pattern).unwrap();
                 let text = digit.repeat(4000) + tail;
-                let mut cursor = ScanCursor::new(&parser.fields, None);
+                let mut cursor = ScanCursor::new(&parser.fields, None).unwrap();
                 let mut attempts = 0;
                 while cursor
                     .next(parser.get_search_regex(true), &text)
