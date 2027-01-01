@@ -31,7 +31,7 @@ pub(crate) fn append_capture_path(
     Ok(())
 }
 
-fn positional_index(key: &Bound<'_, PyAny>) -> PyResult<Option<isize>> {
+pub(crate) fn positional_index(key: &Bound<'_, PyAny>) -> PyResult<Option<isize>> {
     if key.is_exact_instance_of::<PyString>() {
         return Ok(None);
     }
