@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep numbered fields in capture order when formatting parsed results, including conversions, sparse indices and repeated indices. Tuples and lists still use the field numbers as indices (#213).
 - Reject width and precision values above 1000 even when the value overflows a machine-sized integer (#188).
 - Reject incompatible values for explicit string, scientific, general-number and percentage fields in bidirectional validation; untyped fields and strftime formats keep their previous behavior (#192).
+- Write built-in date and time fields (`ti`, `tg`, `ta`, `te`, `th`, `tt`, `tc`, `ts`) back in their own format in `BidirectionalPattern.format()`. Before, `format()` wrote the type code, such as `ti`, in place of the value. A value that the format cannot hold raises `ValueError`, and `validate()` reports it (#361).
 
 ### Changed
 

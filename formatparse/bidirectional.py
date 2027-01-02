@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import date, datetime, time
 from decimal import Decimal
 from string import Formatter
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
@@ -104,6 +105,95 @@ class _FixedDecimal:
         ):
             spec = spec[:-1] + ".1F"
         return format(self.value, spec)
+
+
+def _offset(value: datetime | time) -> str:
+    """The UTC offset as ``+HHMM``, or an empty string for a naive value."""
+    offset = value.utcoffset()
+    if offset is None:
+        if value.tzinfo is not None:
+            raise ValueError("its timezone has no fixed UTC offset")
+        return ""
+    seconds = offset.total_seconds()
+    if seconds % 60:
+        raise ValueError("its UTC offset is not a whole number of minutes")
+    hours, minutes = divmod(int(abs(seconds)) // 60, 60)
+    return f"{'-' if seconds < 0 else '+'}{hours:02d}{minutes:02d}"
+
+
+def _render_date(value: date | time, code: str) -> str:
+    """Write a date or time in the layout that a ``:ti``-style field parses.
+
+    Raises ValueError if the layout has no place for a part of the value.
+    """
+    if code == "tt":
+        if not isinstance(value, time):
+            raise ValueError(f"expected time, got {type(value).__name__}")
+    elif isinstance(value, time):
+        raise ValueError("expected datetime, got time")
+    elif not isinstance(value, datetime):
+        if code == "ti":
+            return value.isoformat()
+        if code == "tg":
+            return f"{value.day:02d}/{value.month:02d}/{value.year:04d}"
+        if code == "ta":
+            return f"{value.month:02d}/{value.day:02d}/{value.year:04d}"
+        raise ValueError(f"expected datetime, got {type(value).__name__}")
+
+    offset = _offset(value)
+    if code == "ti":
+        return value.isoformat()
+    if value.microsecond:
+        raise ValueError("this format has no fractional seconds")
+    clock = f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}"
+    zoned = f"{clock} {offset}" if offset else clock
+    if not isinstance(value, datetime):
+        return zoned
+    if code == "tg":
+        return f"{value.day:02d}/{value.month:02d}/{value.year:04d} {zoned}"
+    if code == "ta":
+        return f"{value.month:02d}/{value.day:02d}/{value.year:04d} {zoned}"
+
+    # Unlike strftime, ctime() names the day and month in English in any locale.
+    text = value.ctime()
+    weekday, month = text[:3], text[4:7]
+    if code in ("tc", "ts"):
+        if offset:
+            raise ValueError("this format has no UTC offset")
+        return text if code == "tc" else text[4:19]
+    if not offset:
+        raise ValueError("this format needs a UTC offset")
+    if code == "te":
+        return f"{weekday}, {value.day:02d} {month} {value.year:04d} {zoned}"
+    return f"{value.day:02d}/{month}/{value.year:04d}:{zoned}"
+
+
+_DATE_TYPES = frozenset(("ti", "tg", "ta", "te", "th", "tt", "tc", "ts"))
+
+
+class _Date:
+    """Render a value of a built-in date type, which ``strftime`` does not know."""
+
+    def __init__(self, value: date | time) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+    def __format__(self, spec: str) -> str:
+        code = spec[-2:]
+        if code not in _DATE_TYPES:
+            return format(self.value, spec)
+        try:
+            text = _render_date(self.value, code)
+        except ValueError as exc:
+            raise ValueError(
+                f"cannot format {self.value!r} as {code!r}: {exc}"
+            ) from None
+        return format(text, spec[:-2])
 
 
 _FIELD_TOKEN_RE = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
@@ -211,6 +301,8 @@ def _format_args_kwargs(
     def operand(value: Any, constraint: FieldConstraint) -> Any:
         if constraint["type"] == "F" and isinstance(value, (int, float, Decimal)):
             return _FixedDecimal(value)
+        if constraint["type"] in _DATE_TYPES and isinstance(value, (date, time)):
+            return _Date(value)
         return value
 
     args: List[Any] = []
@@ -479,6 +571,20 @@ class BidirectionalPattern:
                 elif field_type == "f" and not isinstance(value, (int, float)):
                     errors.append(
                         f"Field '{field_name or i}': expected float, got {type(value).__name__}"
+                    )
+
+            elif field_type in _DATE_TYPES and field_type not in (
+                self._extra_types or {}
+            ):
+                if isinstance(value, (date, time)):
+                    try:
+                        _render_date(value, field_type)
+                    except ValueError as exc:
+                        errors.append(f"Field '{field_name or i}': {exc}")
+                else:
+                    expected = "time" if field_type == "tt" else "datetime"
+                    errors.append(
+                        f"Field '{field_name or i}': expected {expected}, got {type(value).__name__}"
                     )
 
             radix_spec = ""
