@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Defer grouping capture spans by field name until a match created with `evaluate_result=False` is evaluated (#300).
 - Compiled parsers on CPython reject long non-ASCII rows that start wrong without first converting the whole row to UTF-8. The stored UTF-8 copy is no longer added to those rows either (#285).
 - Compiled parsers reuse input validation for repeated long strings and scan new rows faster on ARM64, including when the first character already rules out a match (#285).
 - Avoid scanning long leading text for simple full matches such as `{message} END` and `{message} {id:d}` (#301).

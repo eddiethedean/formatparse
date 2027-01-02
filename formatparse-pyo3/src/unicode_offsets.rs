@@ -113,7 +113,15 @@ pub(crate) fn spans_as_char_indices_with_cursor(
     field_spans: &mut FieldSpans,
     cursor: &mut ByteCharIndexCursor,
 ) {
-    let groups = field_spans.groups_mut();
+    convert_spans(s, span, field_spans.groups_mut(), cursor);
+}
+
+pub(crate) fn convert_spans<'a>(
+    s: &str,
+    span: &mut (usize, usize),
+    groups: impl ExactSizeIterator<Item = impl IntoIterator<Item = &'a mut (usize, usize)>>,
+    cursor: &mut ByteCharIndexCursor,
+) {
     let mut targets = Vec::with_capacity(2 + groups.len() * 2);
     targets.push((span.0, &mut span.0));
     targets.push((span.1, &mut span.1));
