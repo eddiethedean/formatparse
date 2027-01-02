@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 struct CachedParser {
     time_locale: Option<String>,
+    time_zones: Option<(String, String)>,
     parser: Arc<FormatParser>,
 }
 
@@ -340,10 +341,16 @@ impl ConverterSnapshot {
         self.group_counts.insert(name.to_owned(), metadata.count);
     }
 
-    fn cache_key(&self, pattern: &str, time_locale: Option<&str>) -> u64 {
+    fn cache_key(
+        &self,
+        pattern: &str,
+        time_locale: Option<&str>,
+        time_zones: Option<&(String, String)>,
+    ) -> u64 {
         let mut hasher = DefaultHasher::new();
         pattern.hash(&mut hasher);
         time_locale.hash(&mut hasher);
+        time_zones.hash(&mut hasher);
         // The ordered map includes converters without a pattern, too.
         for (name, count) in &self.group_counts {
             name.hash(&mut hasher);
@@ -375,9 +382,13 @@ impl ConverterSnapshot {
 
 pub(crate) fn uses_time_locale(pattern: &str) -> bool {
     pattern.contains('%')
-        && ["%x", "%X", "%c", "%b", "%B", "%a", "%A", "%p"]
+        && ["%x", "%X", "%c", "%b", "%B", "%a", "%A", "%p", "%Z"]
             .iter()
             .any(|code| pattern.contains(code))
+}
+
+fn uses_time_zone(pattern: &str) -> bool {
+    pattern.contains("%Z")
 }
 
 /// Get or create a FormatParser from cache
@@ -442,8 +453,8 @@ fn lookup(
     normalized: &str,
     mut snapshot: ConverterSnapshot,
 ) -> PyResult<Arc<FormatParser>> {
-    // Locale composites and calendar names are cached at pattern or match
-    // time. Query LC_TIME only for formats which can depend on it.
+    // Locale composites, calendar names, and %Z timezone names are cached at
+    // pattern or match time. Query LC_TIME / time.tzname only when needed.
     let time_locale = if uses_time_locale(normalized) {
         let locale = py.import("locale")?;
         Some(
@@ -454,11 +465,20 @@ fn lookup(
     } else {
         None
     };
-    let key = snapshot.cache_key(normalized, time_locale.as_deref());
+    let time_zones = if uses_time_zone(normalized) {
+        let time = py.import("time")?;
+        Some(time.getattr("tzname")?.extract::<(String, String)>()?)
+    } else {
+        None
+    };
+    let key = snapshot.cache_key(normalized, time_locale.as_deref(), time_zones.as_ref());
     {
         let mut cache = lock_pattern_cache()?;
         if let Some(entry) = cache.get(&key) {
-            if entry.time_locale == time_locale && snapshot.matches(normalized, entry) {
+            if entry.time_locale == time_locale
+                && entry.time_zones == time_zones
+                && snapshot.matches(normalized, entry)
+            {
                 return Ok(Arc::clone(&entry.parser));
             }
         }
@@ -471,6 +491,7 @@ fn lookup(
     )?);
     let entry = CachedParser {
         time_locale,
+        time_zones,
         parser: Arc::clone(&parser),
     };
     lock_pattern_cache()?.insert(key, entry);
@@ -495,7 +516,7 @@ mod tests {
 
             converter.setattr("pattern", "[a-z]+").unwrap();
             let first = refresh().unwrap();
-            let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None);
+            let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None, None);
             lock_pattern_cache().unwrap().remove(&key);
             assert!(Arc::ptr_eq(&first, &refresh().unwrap()));
 
@@ -518,7 +539,7 @@ mod tests {
 
             converter.delattr("pattern").unwrap();
             let fallback = refresh().unwrap();
-            let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None);
+            let key = ConverterSnapshot::read(py, Some(&types)).cache_key(fmt, None, None);
             lock_pattern_cache().unwrap().remove(&key);
             assert!(Arc::ptr_eq(&fallback, &refresh().unwrap()));
 

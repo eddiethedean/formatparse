@@ -38,7 +38,7 @@ fn directive_patterns(format: &str, codes: &str) -> PyResult<HashMap<char, Strin
 }
 
 pub(crate) fn locale_patterns(format: &str) -> PyResult<HashMap<char, String>> {
-    let mut patterns = directive_patterns(format, "cxXaAbBp")?;
+    let mut patterns = directive_patterns(format, "cxXaAbBpZ")?;
     for pattern in patterns.values_mut() {
         *pattern = GROUP_NAME.replace_all(pattern, "(?:").into_owned();
     }

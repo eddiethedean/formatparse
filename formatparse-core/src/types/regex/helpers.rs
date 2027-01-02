@@ -108,7 +108,7 @@ pub(crate) fn strftime_pattern_with_locale(
                     'w' => r"\d",
                     'j' => r"\d{1,3}",
                     'U' | 'W' => r"\d{2}",
-                    'c' | 'x' | 'X' => {
+                    'c' | 'x' | 'X' | 'Z' => {
                         bounded_digits = false;
                         locale.get(&next_ch).map_or(r".+", String::as_str)
                     }
