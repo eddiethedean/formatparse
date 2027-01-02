@@ -53,6 +53,17 @@ infinity and NaN use spaces so their spellings remain parseable.
    >>> BidirectionalPattern("{:->8F}").parse("-12345678.9").fixed[0]
    Decimal('-12345678.9')
 
+Date and time fields such as ``:ti`` are written in the format they parse, with
+a 24-hour clock. ``format()`` raises ``ValueError`` if that format has no place
+for part of the value, and ``validate()`` reports it. For example, ``:te`` needs
+a UTC offset, and only ``:ti`` has fractional seconds. ``:ts`` has no year, so the
+year is left out.
+
+.. doctest::
+
+   >>> BidirectionalPattern("{:tg}").parse("15/1/2024 10:30 PM +1:00").format()
+   '15/01/2024 22:30:00 +0100'
+
 Modifying Values
 ----------------
 

@@ -1,6 +1,6 @@
 """Comprehensive tests for BidirectionalPattern and BidirectionalResult"""
 
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -566,3 +566,88 @@ def test_typed_optional_marker_is_required_issue_320():
     r = BidirectionalPattern("{?} {b}").parse("1 2")
     assert r is not None
     assert r.format() == "1 2"
+
+
+@pytest.mark.parametrize(
+    "code, text, written",
+    [
+        ("ti", "2024-01-02", "2024-01-02T00:00:00"),
+        ("ti", "2024-01-02 03:04:05.25Z", "2024-01-02T03:04:05.250000+00:00"),
+        ("tg", "1/2/2024", "01/02/2024 00:00:00"),
+        ("tg", "20/1/1972 10:21:36 PM +1:30", "20/01/1972 22:21:36 +0130"),
+        ("ta", "1/20/1972 12:21 AM -03:30", "01/20/1972 00:21:00 -0330"),
+        ("te", "20 Jan 1972 10:21:36 -0030", "Thu, 20 Jan 1972 10:21:36 -0030"),
+        ("th", "21/Nov/2011:00:07:11 +0000", "21/Nov/2011:00:07:11 +0000"),
+        ("tt", "10:21 PM -5:30", "22:21:00 -0530"),
+        ("tt", "10:20:30", "10:20:30"),
+        ("tc", "Thu Jan 20 10:21:36 1972", "Thu Jan 20 10:21:36 1972"),
+        ("ts", "Nov 9 03:37:44", "Nov  9 03:37:44"),
+    ],
+)
+@pytest.mark.parametrize("name", ["", "d"])
+def test_builtin_date_round_trip_issue_361(code, text, written, name):
+    pattern = BidirectionalPattern(f"at {{{name}:{code}}} ok")
+    result = pattern.parse(f"at {text} ok")
+    assert result is not None
+    assert result.validate() == (True, [])
+    assert result.format() == f"at {written} ok"
+    again = pattern.parse(result.format())
+    assert again is not None
+    assert (again.named, again.fixed) == (result.named, result.fixed)
+
+
+def test_builtin_date_changed_value_issue_361():
+    result = BidirectionalPattern("{when:te} {n:d}").parse(
+        "Mon, 15 Jan 2024 10:30:00 +0200 5"
+    )
+    assert result is not None
+    result.named["when"] += timedelta(days=1)
+    assert result.format() == "Tue, 16 Jan 2024 10:30:00 +0200 5"
+    assert BidirectionalPattern("{:ti}|{:tg}|{:ta}").format([date(2024, 1, 2)] * 3) == (
+        "2024-01-02|02/01/2024|01/02/2024"
+    )
+
+
+UTC_NOON = datetime(2024, 1, 2, 12, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "code, value, reason",
+    [
+        ("te", datetime(2024, 1, 2), "needs a UTC offset"),
+        ("th", datetime(2024, 1, 2), "needs a UTC offset"),
+        ("tc", UTC_NOON, "has no UTC offset"),
+        ("ts", UTC_NOON, "has no UTC offset"),
+        ("tg", datetime(2024, 1, 2, microsecond=1), "no fractional seconds"),
+        ("tt", time(1, 2, 3, 4), "no fractional seconds"),
+        ("tt", UTC_NOON, "expected time, got datetime"),
+        ("ti", time(1, 2), "expected datetime, got time"),
+        ("te", date(2024, 1, 2), "expected datetime, got date"),
+        (
+            "ti",
+            datetime(2024, 1, 2, tzinfo=timezone(timedelta(seconds=90))),
+            "whole number of minutes",
+        ),
+    ],
+)
+def test_builtin_date_that_does_not_fit_issue_361(code, value, reason):
+    pattern = BidirectionalPattern(f"{{d:{code}}}")
+    with pytest.raises(ValueError, match=reason):
+        pattern.format({"d": value})
+    valid, errors = pattern.validate({"d": value})
+    assert not valid
+    assert len(errors) == 1
+    assert reason in errors[0]
+
+
+def test_builtin_date_rejects_other_values_issue_361():
+    pattern = BidirectionalPattern("{d:ti}")
+    assert pattern.validate({"d": "2024-01-02"}) == (
+        False,
+        ["Field 'd': expected datetime, got str"],
+    )
+    with pytest.raises(ValueError):
+        pattern.format({"d": "2024-01-02"})
+    # A converter registered for the code decides what its values are.
+    custom = BidirectionalPattern("{d:ti}", extra_types={"ti": str})
+    assert custom.validate({"d": "2024-01-02"}) == (True, [])
