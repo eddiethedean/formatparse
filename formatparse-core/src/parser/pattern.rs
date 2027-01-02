@@ -644,11 +644,14 @@ fn parse_pattern_with_boundary(
                         allow_empty_delimited,
                         offset_boundary,
                     );
+                    // A visible delimiter ends a width-only string as soon as its minimum
+                    // width is met. Keep the padded-float rule for whitespace columns (#311).
                     if matches!(spec.field_type, FieldType::String)
                         && spec.width.is_some()
                         && spec.precision.is_none()
-                        && spec.alignment.is_none()
-                        && following_field_is_padded_float(chars.clone())
+                        && (has_trailing_literal
+                            || (spec.alignment.is_none()
+                                && following_field_is_padded_float(chars.clone())))
                         && p.ends_with(",}")
                     {
                         p.push('?');
