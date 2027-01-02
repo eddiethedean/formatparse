@@ -45,6 +45,17 @@ For ``:F`` fields, :func:`~formatparse.in_range` compares float bounds using
 their decimal spelling. For example, ``in_range(0.1, 0.3)`` accepts both
 ``Decimal("0.1")`` and ``Decimal("0.3")``.
 
+With either bound set, the validator rejects both quiet and signaling NaNs.
+
+.. doctest::
+
+   >>> from decimal import Decimal
+   >>> from formatparse import in_range
+   >>> in_range(0, 10)(Decimal("sNaN"))
+   Traceback (most recent call last):
+   ...
+   formatparse.exceptions.ValidationError: NaN is outside the allowed range
+
 See :doc:`../api/validation` for the full API and issues
 `#10 <https://github.com/eddiethedean/formatparse/issues/10>`_,
 `#11 <https://github.com/eddiethedean/formatparse/issues/11>`_.

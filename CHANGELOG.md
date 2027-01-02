@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Validate binary, octal and hexadecimal field widths in their own base, including signs and prefixes (#191).
 
 - Reject invalid validation modes even when validators are empty or the input does not match (#135).
+- Raise `ValidationError` for signaling decimal NaNs such as `Decimal("sNaN")` when `in_range` has a lower or upper bound (#382).
 
 - Accept scientific notation with an integer mantissa, such as `1e5` and `-2e+3`, in `e` and `E` fields (#312).
 - Raise `RuntimeError` (with the original `StopIteration` as its cause and the capture context) when a converter raises `StopIteration` during `findall_iter`, instead of ending the loop as if the text were exhausted (#316).

@@ -216,6 +216,14 @@ def test_nan_cannot_pass_range_validation(kind, bounds):
             fp.parse("{n:" + kind + "}", "nan", validators={"n": fp.in_range(*bounds)})
 
 
+@pytest.mark.parametrize("bounds", [(0, 10), (0, None), (None, 10)])
+def test_in_range_rejects_signaling_nan(bounds):
+    with localcontext() as context:
+        context.traps[InvalidOperation] = True
+        with pytest.raises(fp.ValidationError, match="NaN"):
+            fp.in_range(*bounds)(Decimal("sNaN"))
+
+
 @pytest.mark.parametrize("month,code", [("Mar", "%b"), ("March", "%B")])
 def test_named_month_with_offset_keeps_date(month, code):
     value = fp.parse("{:" + code + " %z}", month + " +0530")[0]
