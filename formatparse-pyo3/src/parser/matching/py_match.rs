@@ -1,4 +1,4 @@
-use crate::match_rs::{Evaluation, Match, MatchInit};
+use crate::match_rs::{Evaluation, Match, MatchInit, SavedCapture};
 use crate::result::{ChildCaptures, ParseResult};
 use crate::types::builtin_convert::parse_integer_text;
 use crate::types::conversion::validate_alignment_precision_for_capture;
@@ -100,8 +100,25 @@ fn materialize<'a>(
     let fields = ctx.fields;
     let py = ctx.py;
     let count = fields.field_count;
-    let mut saved =
-        (matches!(ctx.evaluation, Evaluation::Deferred(_))).then(|| Vec::with_capacity(count));
+    if matches!(ctx.evaluation, Evaluation::Deferred(_)) {
+        // Keep offsets with each capture. Group them by field name only if evaluated.
+        let captures = (0..count)
+            .map(|i| {
+                capture(i).map(|(text, start)| SavedCapture {
+                    text: text.to_owned(),
+                    span: (start, start + text.len()),
+                })
+            })
+            .collect();
+        let raw = Match::new(MatchInit {
+            pattern: ctx.pattern.to_owned(),
+            case_sensitive: ctx.case_sensitive,
+            fields: fields.clone(),
+            captures,
+            span,
+        });
+        return Ok(Some(ctx.evaluation.wrap(py, raw)?));
+    }
     let mut fixed = Vec::new();
     let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
     // Compare a leading pair before allocating spans or Python values.
@@ -134,11 +151,7 @@ fn materialize<'a>(
     let mut position = 0;
 
     for (i, spec) in fields.field_specs.iter().enumerate() {
-        let captured = capture(i);
-        if let Some(saved) = &mut saved {
-            saved.push(captured.map(|(text, _)| text.to_owned()));
-        }
-        let Some((text, start)) = captured else {
+        let Some((text, start)) = capture(i) else {
             continue;
         };
         let end = start + text.len();
@@ -151,9 +164,6 @@ fn materialize<'a>(
         }
         if name.is_none() {
             position += 1;
-        }
-        if matches!(ctx.evaluation, Evaluation::Deferred(_)) {
-            continue;
         }
         let converted = if let Some(leader) = fields.strftime_leader[i] {
             fields
@@ -199,19 +209,7 @@ fn materialize<'a>(
         }
     }
 
-    if let Some(captures) = saved {
-        let raw = Match::new(MatchInit {
-            pattern: ctx.pattern.to_owned(),
-            case_sensitive: ctx.case_sensitive,
-            fields: fields.clone(),
-            captures,
-            span,
-            field_spans,
-        });
-        Ok(Some(ctx.evaluation.wrap(py, raw)?))
-    } else {
-        let result =
-            ParseResult::new_with_spans(fixed, named, span, field_spans).with_children(children);
-        Ok(Some(Py::new(py, result)?.into_py_any(py)?))
-    }
+    let result =
+        ParseResult::new_with_spans(fixed, named, span, field_spans).with_children(children);
+    Ok(Some(Py::new(py, result)?.into_py_any(py)?))
 }

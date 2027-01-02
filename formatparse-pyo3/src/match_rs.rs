@@ -3,9 +3,7 @@ use crate::field_spans::FieldSpans;
 use crate::parser::format_parser::CompiledFields;
 use crate::parser::matching::{builtin_float, insert_bracketed_capture};
 use crate::result::{ChildCaptures, ParseResult};
-use crate::unicode_offsets::{
-    spans_as_char_indices, spans_as_char_indices_with_cursor, ByteCharIndexCursor,
-};
+use crate::unicode_offsets::{convert_spans, ByteCharIndexCursor};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use pyo3::IntoPyObjectExt;
@@ -79,14 +77,18 @@ struct DeferredLayouts {
     parser: crate::parser::FormatParser,
 }
 
+pub(crate) struct SavedCapture {
+    pub text: String,
+    pub span: (usize, usize),
+}
+
 /// Owned components for constructing a [`Match`].
 pub struct MatchInit {
     pub pattern: String,
     pub case_sensitive: bool,
     pub(crate) fields: Arc<CompiledFields>,
-    pub captures: Vec<Option<String>>,
+    pub(crate) captures: Vec<Option<SavedCapture>>,
     pub span: (usize, usize),
-    pub(crate) field_spans: FieldSpans,
 }
 
 /// Match object that stores raw regex captures without type conversion
@@ -99,9 +101,8 @@ pub struct Match {
     pattern: String,
     case_sensitive: bool,
     fields: Arc<CompiledFields>,
-    captures: Vec<Option<String>>, // Raw captured strings
+    captures: Vec<Option<SavedCapture>>, // Raw captured strings
     pub span: (usize, usize),
-    pub(crate) field_spans: FieldSpans, // Spans by original field name
 }
 
 #[pymethods]
@@ -148,9 +149,16 @@ impl Match {
         let mut fixed = Vec::new();
         let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
 
+        let mut field_spans = FieldSpans::with_capacity(self.captures.len());
         // Apply type conversions using stored field specs
         for (i, spec) in self.fields.field_specs.iter().enumerate() {
-            if let Some(value_str) = self.captures[i].as_deref() {
+            if let Some(capture) = &self.captures[i] {
+                let value_str = capture.text.as_str();
+                let key = self.fields.field_names[i]
+                    .clone()
+                    .unwrap_or_else(|| fixed.len().to_string());
+                let fragment = self.fields.strftime_leader[i].is_some_and(|leader| leader != i);
+                field_spans.record(key, capture.span, fragment);
                 if !crate::types::conversion::validate_alignment_precision_for_capture(
                     spec, value_str,
                 ) {
@@ -162,7 +170,9 @@ impl Match {
                     Some(leader) if leader != i => continue,
                     Some(leader) => self
                         .fields
-                        .merged_datetime(py, leader, |j| self.captures[j].as_deref())
+                        .merged_datetime(py, leader, |j| {
+                            self.captures[j].as_ref().map(|c| c.text.as_str())
+                        })
                         .inspect_err(|_| ctx.conversion_failed(i, fixed.len(), None)),
                     None => ctx.convert_capture(i, fixed.len(), value_str, 0, &mut children),
                 }
@@ -170,7 +180,7 @@ impl Match {
                     // Saved spans are already absolute character indices. The
                     // conversion itself saw only this capture's original text.
                     ctx.evaluation
-                        .annotate(err, value_str, self.capture_start(i, fixed.len()))
+                        .annotate(err, value_str, Some(capture.span.0))
                 })?;
                 let Some(converted) = converted else {
                     return Ok(py.None());
@@ -218,36 +228,14 @@ impl Match {
             }
         }
 
-        let parse_result =
-            ParseResult::new_with_spans(fixed, named, self.span, self.field_spans.clone())
-                .with_children(children);
+        let parse_result = ParseResult::new_with_spans(fixed, named, self.span, field_spans)
+            .with_children(children);
         // Py::new() is already optimized when GIL is held
         Py::new(py, parse_result)?.into_py_any(py)
     }
 }
 
 impl Match {
-    fn capture_start(&self, i: usize, position: usize) -> Option<usize> {
-        let Some(name) = &self.fields.field_names[i] else {
-            return self
-                .field_spans
-                .occurrences(&position.to_string())
-                .first()
-                .map(|s| s.0);
-        };
-        // A repeated name can fail on any occurrence. Count only captures
-        // present in this layout, and only on the failure path.
-        let occurrence = self.fields.field_names[..i]
-            .iter()
-            .zip(&self.captures)
-            .filter(|(key, text)| key.as_ref() == Some(name) && text.is_some())
-            .count();
-        self.field_spans
-            .occurrences(name)
-            .get(occurrence)
-            .map(|s| s.0)
-    }
-
     pub(crate) fn deferred_scan(
         ctx: &crate::parser::matching::CapturedMatchContext<'_>,
         span: (usize, usize),
@@ -289,17 +277,21 @@ impl Match {
             fields: init.fields,
             captures: init.captures,
             span: init.span,
-            field_spans: init.field_spans,
         }
     }
 
     pub fn add_offset(&mut self, offset: usize) {
         self.span = (self.span.0 + offset, self.span.1 + offset);
-        self.field_spans.add_offset(offset);
+        for capture in self.captures.iter_mut().flatten() {
+            capture.span.0 += offset;
+            capture.span.1 += offset;
+        }
     }
 
     pub fn spans_as_char_indices(&mut self, haystack: &str) {
-        spans_as_char_indices(haystack, &mut self.span, &mut self.field_spans);
+        if !haystack.is_ascii() {
+            self.spans_as_char_indices_with_cursor(haystack, &mut ByteCharIndexCursor::default());
+        }
     }
 
     pub(crate) fn spans_as_char_indices_with_cursor(
@@ -307,6 +299,10 @@ impl Match {
         haystack: &str,
         cursor: &mut ByteCharIndexCursor,
     ) {
-        spans_as_char_indices_with_cursor(haystack, &mut self.span, &mut self.field_spans, cursor);
+        let spans = self
+            .captures
+            .iter_mut()
+            .map(|c| c.as_mut().map(|c| &mut c.span));
+        convert_spans(haystack, &mut self.span, spans, cursor);
     }
 }

@@ -217,6 +217,15 @@ def test_search_rejected_pair(benchmark, pattern, digit, tail):
 
 
 @pytest.mark.benchmark
+def test_deferred_match_creation(benchmark):
+    parser = compile("{x:f} {n:d}")
+    match = benchmark(parser.parse, "3.14 42", evaluate_result=False)
+    result = match.evaluate_result()
+    assert result.named == {"x": 3.14, "n": 42}
+    assert result.spans == {"x": (0, 4), "n": (5, 7)}
+
+
+@pytest.mark.benchmark
 def test_deferred_case_insensitive_padding(benchmark):
     parser = compile("{x:X>8F}|{x:X>8F}")
     text = "x" * 4000 + "1.0|2.0"
