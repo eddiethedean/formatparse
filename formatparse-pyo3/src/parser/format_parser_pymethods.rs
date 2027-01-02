@@ -1,4 +1,5 @@
 use super::input::validate_input;
+use super::unencoded::Unencoded;
 use crate::error;
 use crate::match_rs::Evaluation;
 use crate::parser::findall_iter::FindallIter;
@@ -238,16 +239,29 @@ impl FormatParser {
         extra_types: Option<HashMap<String, Py<PyAny>>>,
         evaluate_result: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
+        // Encoding a long non-ASCII row costs far more than finding that it
+        // starts wrong. This parser's filter is only a hint here because a
+        // converter's pattern may have changed.
+        let unencoded = Unencoded::new(string);
+        let mut mismatch = false;
+        let rejected = unencoded.as_ref().is_some_and(|row| {
+            mismatch = self.literal_mismatch_chars(row, case_sensitive);
+            (mismatch || self.field_start_mismatch(row)) && row.has_valid_text()
+        });
         // Empty input needs no UTF-8 conversion or validation. Still run
         // the parser since a converter or an optional field can match it.
-        let string = if string.is(pyo3::intern!(py, "")) {
-            ""
+        let text = if rejected {
+            None
+        } else if string.is(pyo3::intern!(py, "")) {
+            Some("")
         } else {
-            self.input_validation.check(string)?
+            Some(self.input_validation.check(string)?)
         };
         // A fixed literal can rule out the match, but a changed converter
         // must still report invalid metadata, even on a rejected row.
-        let mismatch = self.literal_mismatch(string, case_sensitive);
+        if let Some(text) = text {
+            mismatch = self.literal_mismatch(text, case_sensitive);
+        }
         if mismatch && extra_types.is_none() {
             if let (Some(function), Some(types)) =
                 (&self.function_pattern, &self.stored_extra_types)
@@ -260,6 +274,11 @@ impl FormatParser {
             if mismatch {
                 return Ok(None);
             }
+            let string = match (text, &unencoded) {
+                (Some(text), _) => text,
+                (None, Some(row)) if parser.field_start_mismatch(row) => return Ok(None),
+                (None, _) => string.to_str()?,
+            };
             let result =
                 parser.parse_internal(string, case_sensitive, converters, evaluate_result)?;
             crate::result::normalize_optional_python_result_spans(result, string)

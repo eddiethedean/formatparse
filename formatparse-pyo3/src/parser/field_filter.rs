@@ -94,6 +94,12 @@ impl FieldFilter {
         candidate.len() < self.minimum || (self.minimum != 0 && !self.allows_byte(candidate[0]))
     }
 
+    /// Check the first field character for callers without UTF-8. It sits at a
+    /// fixed position since each literal character consumes exactly one.
+    pub(super) fn rejects_char_at(&self, char_at: impl FnOnce(usize) -> Option<char>) -> bool {
+        self.minimum != 0 && char_at(self.prefix).is_some_and(|c| !self.allows(c, &mut None))
+    }
+
     #[inline]
     fn allows<'a>(&'a self, c: char, last: &mut Option<&'a ClassUnicodeRange>) -> bool {
         if c.is_ascii() {

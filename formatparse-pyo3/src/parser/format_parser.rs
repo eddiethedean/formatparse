@@ -1,4 +1,5 @@
 use super::field_filter::FieldFilter;
+use super::unencoded::Unencoded;
 use crate::match_rs::Evaluation;
 use crate::parser::matching::{
     capture::strftime_merge_leader_per_field, field_capture_count, match_layout,
@@ -873,6 +874,37 @@ impl FormatParser {
             }
         }
         false
+    }
+
+    /// [`Self::literal_mismatch`] for a row that has no UTF-8 yet. It may miss
+    /// a mismatch, but never reports one for a row that could match.
+    pub(super) fn literal_mismatch_chars(&self, row: &Unencoded<'_>, case_sensitive: bool) -> bool {
+        let format = self.pattern.as_bytes();
+        let prefix = &format[..self.fields.prefix_len];
+        let suffix = &format[format.len() - self.fields.suffix_len..];
+        // Stop at the first difference from each end. Ignoring case, a
+        // non-ASCII character can still fold to the literal (e.g. K to k).
+        let compare = |i: usize, b: &u8| {
+            let (a, b) = (row.char_at(i), char::from(*b));
+            let same =
+                a == Some(b) || (!case_sensitive && a.is_some_and(|a| a.eq_ignore_ascii_case(&b)));
+            (!same).then(|| case_sensitive || a.is_some_and(|a| a.is_ascii()))
+        };
+        let end = row.len() - suffix.len();
+        let first = prefix.iter().enumerate().find_map(|(i, b)| compare(i, b));
+        let last = || {
+            let mut suffix = suffix.iter().enumerate().rev();
+            suffix.find_map(|(i, b)| compare(end + i, b))
+        };
+        first == Some(true) || last() == Some(true)
+    }
+
+    /// Whether the first character of a required field already rules out a match.
+    pub(super) fn field_start_mismatch(&self, row: &Unencoded<'_>) -> bool {
+        self.fields
+            .field_filter
+            .as_ref()
+            .is_some_and(|f| f.rejects_char_at(|i| row.char_at(i)))
     }
 
     pub(super) fn capture_layout<'t>(
