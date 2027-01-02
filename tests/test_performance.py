@@ -508,6 +508,23 @@ def test_compiled_long_early_miss(benchmark, repeat, start, fill, length):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("size", [1024, 16_384, 65_536])
+def test_compiled_long_early_miss_stream(benchmark, size):
+    """Include allocation so Python can reuse a previous row's address (#285)."""
+    parse_row = compile("code={value:d}").parse
+    prefix = "x" * (size - 4)
+    endings = tuple(f"{i:04d}" for i in range(64))
+    assert all(parse_row(prefix + end) is None for end in endings)
+
+    def reject_stream():
+        for end in endings:
+            # Keep no reference to the complete row between calls.
+            parse_row(prefix + end)
+
+    benchmark(reject_stream)
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize(
     "length, field, value, wrong_suffix",
     [

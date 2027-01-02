@@ -44,9 +44,9 @@ impl InputValidation {
         let text = row.to_str()?;
         // Short rows are cheap to scan. Bound retention for larger inputs.
         if (1024..=64 * 1024).contains(&text.len()) {
-            // Avoid taking a lock or retaining each row in a stream. This
-            // address is only a hint: reuse or races can trigger a lookup,
-            // but cannot by themselves skip validation.
+            // Distinct live rows usually avoid the lock. The allocator can
+            // reuse a temporary's address, so even a one-off row can enter
+            // the cache. The hint alone never skips validation.
             let address = row.as_ptr() as usize;
             if self.last_seen.load(Ordering::Relaxed) != address {
                 self.last_seen.store(address, Ordering::Relaxed);
@@ -85,7 +85,7 @@ mod tests {
     }
 
     #[test]
-    fn only_repeated_bounded_strings_are_retained() {
+    fn retention_requires_a_bounded_string_and_a_matching_hint() {
         Python::initialize();
         Python::attach(|py| {
             let cache = InputValidation::default();
@@ -100,17 +100,35 @@ mod tests {
             cache.check(&row).unwrap();
             assert!(cache.validated.lock().unwrap().is_none());
             cache.check(&row).unwrap();
-            let held = cache.validated.lock().unwrap();
-            assert!(row.is(held.as_ref().unwrap()));
+            assert!(row.is(cache.validated.lock().unwrap().as_ref().unwrap()));
+        });
+    }
 
-            // A stale hint and a busy cache must both fall back to validation.
+    #[test]
+    fn reused_address_can_admit_a_new_row_only_after_validation() {
+        Python::initialize();
+        Python::attach(|py| {
+            let cache = InputValidation::default();
+            let row = PyString::new(py, &"a".repeat(4096));
+            // Simulate reuse of a released temporary's address without
+            // depending on the allocator returning the same address twice.
+            cache
+                .last_seen
+                .store(row.as_ptr() as usize, Ordering::Relaxed);
+            cache.check(&row).unwrap();
+            assert!(row.is(cache.validated.lock().unwrap().as_ref().unwrap()));
+
             let bad = PyString::new(py, &("a".repeat(4095) + "\0"));
             cache
                 .last_seen
                 .store(bad.as_ptr() as usize, Ordering::Relaxed);
+            // Both the busy and available paths must reject the late null
+            // without displacing the previously validated string.
+            let held = cache.validated.lock().unwrap();
             assert!(cache.check(&bad).is_err());
             drop(held);
             assert!(cache.check(&bad).is_err());
+            assert!(row.is(cache.validated.lock().unwrap().as_ref().unwrap()));
         });
     }
 }

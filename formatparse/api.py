@@ -65,7 +65,11 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
     compile again with the updated mapping.
 
     To avoid rescanning the same string for null bytes, ``parser.parse`` may
-    retain one built-in ``str`` of 1 to 64 KiB in UTF-8 per parser. The shared
+    retain one built-in ``str`` of 1 to 64 KiB in UTF-8 until another string
+    replaces it or the parser is released. If Python reuses a temporary
+    string's memory address, the parser may retain a new string even on its
+    first call. It always validates the new string before storing it. Only
+    the same live object can skip validation on a later call. The shared
     pattern cache does not retain these inputs.
 
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
