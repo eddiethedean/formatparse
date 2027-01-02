@@ -226,13 +226,13 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
             // Require a separator so scans don't stop after three plain digits.
             format!(r"{sign}(?:\d{{1,3}}(?:[.,]\d{{3}})+|\d+)")
         }
-        FieldType::Scientific => scientific_or_general(spec, r"(?:\d*\.\d+|\d+)[eE][-+]?\d+"),
+        FieldType::Scientific => scientific_or_general(spec, r"(?:\d*\.\d+|\d+\.?)[eE][-+]?\d+"),
         FieldType::GeneralNumber => {
             scientific_or_general(spec, r"(?:\d+\.\d+|\.\d+|\d+\.|\d+)(?:[eE][+-]?\d+)?")
         }
         FieldType::Percentage => {
             let sign = numeric_sign(spec);
-            format!(r"{sign}(?:\d+\.\d+|\.\d+|\d+)%")
+            format!(r"{sign}(?:\d+\.\d+|\.\d+|\d+\.?)%")
         }
         _ => unreachable!("pattern() called with wrong field type"),
     }

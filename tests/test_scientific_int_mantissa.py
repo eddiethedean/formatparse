@@ -2,7 +2,7 @@
 
 import pytest
 
-from formatparse import parse, search
+from formatparse import findall, parse, search
 
 
 @pytest.mark.parametrize(
@@ -30,3 +30,19 @@ def test_search_finds_integer_mantissa():
 
 def test_plain_integer_is_still_rejected():
     assert parse("{:e}", "15") is None
+
+
+@pytest.mark.parametrize(
+    "pattern, value, expected",
+    [
+        ("{:#.0e}", 42.0, 40.0),
+        ("{:#.0E}", 42.0, 40.0),
+        ("{:#.0%}", 0.42, 0.42),
+    ],
+)
+def test_alternate_form_trailing_decimal_point(pattern, value, expected):
+    text = pattern.format(value)
+    assert text.split("e")[0].split("E")[0].split("%")[0].endswith(".")
+    assert parse(pattern, text).fixed == (expected,)
+    assert search(pattern, text).fixed == (expected,)
+    assert [r.fixed for r in findall(pattern, text)] == [(expected,)]
