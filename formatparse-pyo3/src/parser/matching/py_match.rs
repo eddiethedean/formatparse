@@ -1,7 +1,9 @@
 use crate::match_rs::{Evaluation, Match, MatchInit};
 use crate::result::{ChildCaptures, ParseResult};
+use crate::types::builtin_convert::parse_integer_text;
 use crate::types::conversion::validate_alignment_precision_for_capture;
 use fancy_regex::Captures;
+use formatparse_core::FieldType;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
@@ -102,6 +104,31 @@ fn materialize<'a>(
         (matches!(ctx.evaluation, Evaluation::Deferred(_))).then(|| Vec::with_capacity(count));
     let mut fixed = Vec::new();
     let mut named: HashMap<String, Py<PyAny>> = HashMap::new();
+    // Compare a leading pair before allocating spans or Python values.
+    // Restrict this to the first two fields to preserve conversion order.
+    let mut converted_prefix = 0;
+    if fields.repeated_fields.first() == Some(&(0, 1))
+        && matches!(ctx.evaluation, Evaluation::Eager(_))
+        && ctx.custom_converters.is_empty()
+        && !fields.has_nested_dict_fields[0]
+    {
+        let integer = |i: usize| {
+            let spec = &fields.field_specs[i];
+            if !matches!(spec.field_type, FieldType::Integer) {
+                return None;
+            }
+            parse_integer_text(spec, capture(i)?.0).ok()
+        };
+        // Missing captures and conversion errors take the ordinary path.
+        if let (Some(a), Some(b), Some(name)) = (integer(0), integer(1), &fields.field_names[0]) {
+            if a != b {
+                return Ok(None);
+            }
+            named.insert(name.clone(), a.into_py_any(py)?);
+            converted_prefix = 2;
+        }
+    }
+
     let mut children = ChildCaptures::new();
     let mut field_spans = crate::field_spans::FieldSpans::with_capacity(count);
     let mut position = 0;
@@ -119,7 +146,7 @@ fn materialize<'a>(
         let key = name.clone().unwrap_or_else(|| position.to_string());
         let date_fragment = fields.strftime_leader[i].is_some_and(|leader| leader != i);
         field_spans.record(key, (start, end), date_fragment);
-        if date_fragment {
+        if date_fragment || i < converted_prefix {
             continue;
         }
         if name.is_none() {

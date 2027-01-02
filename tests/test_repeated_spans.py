@@ -113,3 +113,12 @@ def test_repeated_names_still_require_equal_values():
     assert parser.parse("01|2") is None
     with pytest.raises(ValueError, match="Repeated name"):
         parser.parse("01|2", evaluate_result=False).evaluate_result()
+
+
+def test_leading_integers_compare_by_value_before_later_fields():
+    parser = fp.compile("{x:d}|{x:d}|{y:w}")
+    assert parser.parse("0x2a|42|end").named == {"x": 42, "y": "end"}
+    assert parser.parse("-0|+0|end").named == {"x": 0, "y": "end"}
+    assert parser.parse("0x2a|43|end") is None
+    with pytest.raises(ValueError, match="Repeated name"):
+        parser.parse("0x2a|43|end", evaluate_result=False).evaluate_result()
