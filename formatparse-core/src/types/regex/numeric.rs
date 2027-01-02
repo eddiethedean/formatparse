@@ -38,6 +38,16 @@ fn numeric_sign(spec: &FieldSpec) -> &'static str {
     }
 }
 
+/// Digits of a zero-padded integer. `count` is a regex quantifier such as `{1,4}`.
+fn zero_padded_body(type_char: Option<char>, count: &str) -> String {
+    match type_char {
+        Some('x' | 'X') => format!("(?:0[xX])?{HEX_DIGIT}{count}"),
+        Some('o') => format!("(?:0[oO])?{OCTAL_DIGIT}{count}"),
+        Some('b') => format!("(?:0[bB])?{BINARY_DIGIT}{count}"),
+        _ => format!("{DECIMAL_DIGIT}{count}"),
+    }
+}
+
 /// Scientific and general formats always allow signed infinity. Only the
 /// explicit plus flag also permits a sign on NaN.
 fn scientific_or_general(spec: &FieldSpec, number: &str) -> String {
@@ -65,10 +75,10 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
     if lower == 0 || lower > upper {
         return None;
     }
-    let digit = match (spec.zero_pad, spec.original_type_char) {
-        (false, Some('x' | 'X')) => HEX_DIGIT,
-        (false, Some('o')) => OCTAL_DIGIT,
-        (false, Some('b')) => BINARY_DIGIT,
+    let digit = match spec.original_type_char {
+        Some('x' | 'X') => HEX_DIGIT,
+        Some('o') => OCTAL_DIGIT,
+        Some('b') => BINARY_DIGIT,
         _ => DECIMAL_DIGIT,
     };
     let padding = integer_padding(spec);
@@ -78,9 +88,11 @@ pub(super) fn bounded_offset_suffix(spec: &FieldSpec) -> Option<OffsetSuffixFiel
         spec.regex_lookahead.as_deref().unwrap_or(""),
     );
     let with_lookaround = |body: String| format!("{prefix}{lookbehind}{body}{suffix}");
-    let after_complete_offset = (!spec.zero_pad || spec.sign.is_some()).then(|| {
+    // Zero-padded radix fields need it too, for their optional `0x`, `0o` or `0b` prefix.
+    let radix = matches!(spec.original_type_char, Some('x' | 'X' | 'o' | 'b'));
+    let after_complete_offset = (!spec.zero_pad || spec.sign.is_some() || radix).then(|| {
         let body = if spec.zero_pad {
-            digits.clone()
+            zero_padded_body(spec.original_type_char, &format!("{{{lower},{upper}}}"))
         } else {
             bounded_integer_body(spec.original_type_char, lower, upper)
         };
@@ -107,16 +119,18 @@ pub(crate) fn pattern(spec: &FieldSpec) -> String {
                 int_width_precision_bounds(spec.width, spec.precision, spec.zero_pad);
 
             let base_pattern = if spec.zero_pad {
-                if let Some((lo, hi)) = width_precision {
+                let count = if let Some((lo, hi)) = width_precision {
                     // Both width and precision: bounded digit count (formatparse#82 / parse#107).
-                    format!("{sign}{padding}{DECIMAL_DIGIT}{{{lo},{hi}}}")
+                    format!("{{{lo},{hi}}}")
                 } else if let Some(width) = spec.width.filter(|&w| w > 0) {
                     // Zero-padded: if width is specified, match 1 to width digits
                     // This allows unpadded values (e.g., '9' for {c:02d}) but rejects values exceeding width
-                    format!("{sign}{padding}{DECIMAL_DIGIT}{{1,{width}}}")
+                    format!("{{1,{width}}}")
                 } else {
-                    format!("{sign}{padding}{DECIMAL_DIGIT}+")
-                }
+                    "+".to_string()
+                };
+                let digits = zero_padded_body(spec.original_type_char, &count);
+                format!("{sign}{padding}{digits}")
             } else if let Some((lo, hi)) = width_precision {
                 let digits = bounded_integer_body(spec.original_type_char, lo, hi);
                 format!("{sign}{padding}{digits}")

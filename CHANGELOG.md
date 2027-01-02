@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Match hex, octal and binary digits in zero-padded `x`, `X`, `o` and `b` fields, such as `{x:04x}` on `00ff`. Digits outside the base no longer match, so `{x:04b}` on `0021` returns `None` instead of raising `ValueError` (#169).
 - Validate binary, octal and hexadecimal field widths in their own base, including signs and prefixes (#191).
 
 - Reject invalid validation modes even when validators are empty or the input does not match (#135).
