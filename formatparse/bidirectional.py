@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from decimal import Decimal
+from string import Formatter
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
 from ._native import FormatParser, ParseResult, _parse
@@ -105,6 +106,100 @@ class _FixedDecimal:
         return format(self.value, spec)
 
 
+_FIELD_TOKEN_RE = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
+_OPTIONAL_NAME_RE = re.compile(r"[^\W\d]\w*\?")
+
+
+def _escaped_braces_prefix(separator: str) -> str:
+    """Keep the literal ``{{`` / ``}}`` escapes of a separator that is being dropped."""
+    idx = max(separator.rfind("{{"), separator.rfind("}}"))
+    return separator[: idx + 2] if idx != -1 else ""
+
+
+def _resolve_optional_layout(pattern: str, named: Dict[str, Any]) -> str:
+    """Resolve optional ``{name?}`` placeholders to plain names or drop omitted segments."""
+    tokens = list(_FIELD_TOKEN_RE.finditer(pattern))
+    fields = [m for m in tokens if m.group(1) is not None]
+    if not fields:
+        return pattern
+
+    parsed: List[Tuple[re.Match[str], str, str, bool]] = []
+    has_optional = False
+    for m in fields:
+        inner = m.group(1)
+        # Split field name from optional !conversion / :format_spec.
+        sep_idx = len(inner)
+        for ch in ("!", ":"):
+            idx = inner.find(ch)
+            if idx != -1 and idx < sep_idx:
+                sep_idx = idx
+        field_name = inner[:sep_idx]
+        suffix = inner[sep_idx:]
+        # Only a plain ``{name?}`` is optional for the parser; ``{b?:d}``,
+        # ``{?}`` and ``{0?}`` are required fields.
+        is_optional = not suffix and _OPTIONAL_NAME_RE.fullmatch(field_name) is not None
+        if field_name.endswith("?"):
+            has_optional = True
+            field_name = field_name[:-1]
+        parsed.append((m, field_name, suffix, is_optional))
+
+    if not has_optional:
+        return pattern
+
+    out: List[str] = [pattern[: parsed[0][0].start()]]
+    first = True
+    prev_end = parsed[0][0].start()
+    for m, field_name, suffix, is_optional in parsed:
+        separator = pattern[prev_end : m.start()]
+        prev_end = m.end()
+        if is_optional and (field_name not in named or named[field_name] is None):
+            out.append(_escaped_braces_prefix(separator))
+            continue
+        if not first:
+            out.append(separator)
+        else:
+            out.append(_escaped_braces_prefix(separator))
+        first = False
+        out.append(f"{{{field_name}{suffix}}}")
+    out.append(pattern[prev_end:])
+    return "".join(out)
+
+
+def _prepare_capture_pattern(pattern: str) -> tuple[str, list[int]]:
+    """Use one slot per positional capture, retaining indices for direct calls."""
+    if not re.search(r"\{[0-9]+[!:}]", pattern):
+        return pattern, []
+
+    try:
+        fields = list(Formatter().parse(pattern))
+    except ValueError:
+        # The native parser accepts some literal braces that only fail in format().
+        return pattern, []
+
+    parts = []
+    indices = []
+    for literal, name, spec, conversion in fields:
+        # Formatter.parse has already unescaped literal braces.
+        parts.append(literal.replace("{", "{{").replace("}", "}}"))
+        if name is None:
+            continue
+        if not name:
+            # Keep str.format's error for mixed automatic and manual numbering.
+            return pattern, []
+        if spec and "{" in spec:
+            # Nested width and precision fields index the original arguments.
+            return pattern, []
+        if name.isascii() and name.isdecimal():
+            indices.append(int(name))
+            name = ""
+        if conversion:
+            name += "!" + conversion
+        if spec:
+            name += ":" + spec
+        parts.append("{" + name + "}")
+    return "".join(parts), indices
+
+
 def _format_args_kwargs(
     pattern: str,
     field_constraints: List[FieldConstraint],
@@ -129,7 +224,8 @@ def _format_args_kwargs(
         elif pos_idx < len(fixed):
             args.append(operand(fixed[pos_idx], constraint))
             pos_idx += 1
-    return pattern.format(*args, **kwargs)
+    resolved = _resolve_optional_layout(pattern, named)
+    return resolved.format(*args, **kwargs)
 
 
 def _constraints_from_parser(parser: FormatParser) -> List[FieldConstraint]:
@@ -153,6 +249,42 @@ def _constraints_from_parser(parser: FormatParser) -> List[FieldConstraint]:
             )
         )
     return constraints
+
+
+_EXPLICIT_PRESENTATION_RE = re.compile(
+    r"(?:.?[<>=^])?[+ -]?#?0?[0-9]*,?(?:\.[0-9]+)?([seEgG%])", re.DOTALL
+)
+
+
+# Keep the sign and alternate form, but omit padding when measuring width.
+_RADIX_SPEC_RE = re.compile(r"(?:.?[<>=^])?([+ -]?#?)[0-9]*([boxX])", re.DOTALL)
+
+
+def _explicit_presentations(
+    pattern: str, field_count: int
+) -> list[tuple[str, str | None, str]]:
+    try:
+        fields = [
+            (spec, conversion)
+            for _, name, spec, conversion in Formatter().parse(pattern)
+            if name is not None
+        ]
+    except ValueError:
+        return []
+    if len(fields) != field_count:
+        return []
+    presentations = []
+    for spec, conversion in fields:
+        match = _EXPLICIT_PRESENTATION_RE.fullmatch(spec)
+        radix = _RADIX_SPEC_RE.fullmatch(spec)
+        presentations.append(
+            (
+                match[1] if match else "",
+                conversion,
+                radix[1] + radix[2] if radix else "",
+            )
+        )
+    return presentations
 
 
 class BidirectionalPattern:
@@ -194,9 +326,13 @@ class BidirectionalPattern:
         _reject_unsafe_format_pattern(pattern)
         self._parser: FormatParser = compile(pattern, extra_types=extra_types)
         self._pattern: str = pattern
+        self._capture_pattern, self._indices = _prepare_capture_pattern(pattern)
         self._extra_types: Optional[ExtraTypes] = extra_types
         self._field_constraints: List[FieldConstraint] = _constraints_from_parser(
             self._parser
+        )
+        self._presentations = _explicit_presentations(
+            pattern, len(self._field_constraints)
         )
 
     def parse(
@@ -237,6 +373,8 @@ class BidirectionalPattern:
 
         Formats the provided values according to the pattern specification,
         maintaining format constraints like width, precision, and alignment.
+        Numbered fields index a tuple or list directly. A ParseResult supplies
+        a separate value for each positional field in capture order.
 
         :param values: Dictionary (for named fields), tuple or list (for positional), or ParseResult
         :type values: dict, tuple, list, or ParseResult
@@ -260,16 +398,26 @@ class BidirectionalPattern:
             fixed = []
         elif isinstance(values, (tuple, list)):
             named = {}
-            fixed = list(values)
+            fixed = (
+                [values[i] for i in self._indices] if self._indices else list(values)
+            )
         else:
             return self._pattern.format(values)
-        return _format_args_kwargs(self._pattern, self._field_constraints, named, fixed)
+        return _format_args_kwargs(
+            self._capture_pattern, self._field_constraints, named, fixed
+        )
 
     def validate(
         self, values: Union[dict, tuple, list, ParseResult, "_MixedValues"]
     ) -> Tuple[bool, List[str]]:
         """
         Validate values against format constraints.
+
+        Explicit string fields require strings (or a string conversion).
+        Scientific, general-number and percentage fields require int, float or
+        Decimal values. Fields without a presentation code stay unconstrained
+        by type. Binary, octal and hexadecimal widths include the sign
+        and any base prefix. For example, 255 fits in ``{n:02x}`` as ``ff``.
 
         Args:
             values: Dict (for named fields), tuple or list (for positional), or ParseResult
@@ -299,6 +447,7 @@ class BidirectionalPattern:
 
         # Validate each field
         pos_idx = 0
+        indices = self._indices if isinstance(values, (tuple, list)) else []
         for i, constraint in enumerate(self._field_constraints):
             field_name = constraint["name"]
             field_type = constraint["type"]
@@ -311,10 +460,11 @@ class BidirectionalPattern:
                     continue  # Field not present, skip validation
                 value = named_values[field_name]
             else:
-                if pos_idx >= len(fixed_values):
-                    continue  # Positional field not present
-                value = fixed_values[pos_idx]
+                index = indices[pos_idx] if indices else pos_idx
                 pos_idx += 1
+                if index >= len(fixed_values):
+                    continue  # Positional field not present
+                value = fixed_values[index]
 
             # Type validation (single-letter built-in tags only; custom types are multi-char)
             if len(field_type) == 1:
@@ -331,6 +481,24 @@ class BidirectionalPattern:
                         f"Field '{field_name or i}': expected float, got {type(value).__name__}"
                     )
 
+            radix_spec = ""
+            if self._presentations:
+                presentation, conversion, radix_spec = self._presentations[i]
+                converts_to_string = conversion in ("s", "r", "a")
+                value_type = "str" if converts_to_string else type(value).__name__
+                if presentation == "s" and not (
+                    converts_to_string or isinstance(value, str)
+                ):
+                    errors.append(
+                        f"Field '{field_name or i}': expected str, got {value_type}"
+                    )
+                elif presentation in ("e", "E", "g", "G", "%") and (
+                    converts_to_string or not isinstance(value, (int, float, Decimal))
+                ):
+                    errors.append(
+                        f"Field '{field_name or i}': expected a number, got {value_type}"
+                    )
+
             # Width/precision validation for strings
             if isinstance(value, str):
                 if precision is not None and len(value) > precision:
@@ -344,11 +512,11 @@ class BidirectionalPattern:
 
             # Width validation for integers (zero-padded)
             if isinstance(value, int) and width is not None:
-                # Check if value fits in width with zero-padding
-                # Need to account for sign if negative
-                value_str = str(abs(value))
-                sign_len = 1 if value < 0 else 0
-                if len(value_str) + sign_len > width:
+                if radix_spec and field_type == "d":
+                    size = len(int.__format__(value, radix_spec))
+                else:
+                    size = len(str(abs(value))) + (1 if value < 0 else 0)
+                if size > width:
                     errors.append(
                         f"Field '{field_name or i}': integer {value} exceeds width {width} (with zero-padding)"
                     )
@@ -419,6 +587,9 @@ class BidirectionalResult:
     def fixed(self) -> List[Any]:
         """Mutable fixed (positional) fields list.
 
+        Values follow capture order, including separate occurrences of
+        repeated numbered fields.
+
         :returns: List of positional fields (can be modified)
         :rtype: List[Any]
 
@@ -450,7 +621,7 @@ class BidirectionalResult:
             '      John: 00100'
         """
         return _format_args_kwargs(
-            self._pattern._pattern,
+            self._pattern._capture_pattern,
             self._pattern._field_constraints,
             self._named,
             self._fixed,

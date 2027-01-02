@@ -1,3 +1,4 @@
+use super::input::validate_input;
 use crate::error;
 use crate::match_rs::Evaluation;
 use crate::parser::findall_iter::FindallIter;
@@ -5,7 +6,6 @@ use crate::parser::format_parser::{Converters, FormatParser};
 use crate::pattern_cache::get_or_create_normalized_parser;
 use fancy_regex::Regex;
 use formatparse_core::count_capturing_groups;
-use formatparse_core::parser::validate_input_length;
 use formatparse_core::{FieldSpec, FieldType};
 use once_cell::sync::Lazy;
 use pyo3::exceptions::PyValueError;
@@ -32,15 +32,6 @@ pub(crate) fn merge_call_extra_types(
         merged.extend(provided);
     }
     Ok(Some(merged))
-}
-
-#[inline]
-pub(super) fn validate_input(string: &str) -> PyResult<()> {
-    validate_input_length(string).map_err(PyValueError::new_err)?;
-    if memchr::memchr(0, string.as_bytes()).is_some() {
-        return Err(PyValueError::new_err("Input string contains null byte"));
-    }
-    Ok(())
 }
 
 impl FormatParser {
@@ -225,6 +216,7 @@ impl FormatParser {
                     fields: Default::default(),
                     name_mapping: HashMap::new(),
                     function_pattern: None,
+                    input_validation: Default::default(),
                     stored_extra_types: None,
                     allows_empty_default_string_match: false,
                 })
@@ -251,9 +243,7 @@ impl FormatParser {
         let string = if string.is(pyo3::intern!(py, "")) {
             ""
         } else {
-            let utf8 = string.to_str()?;
-            validate_input(utf8)?;
-            utf8
+            self.input_validation.check(string)?
         };
         // A fixed literal can rule out the match, but a changed converter
         // must still report invalid metadata, even on a rejected row.

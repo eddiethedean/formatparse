@@ -64,6 +64,14 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
     To replace a converter, pass an ``extra_types`` override to ``parser.parse`` or
     compile again with the updated mapping.
 
+    To avoid rescanning the same string for null bytes, ``parser.parse`` may
+    retain one built-in ``str`` of 1 to 64 KiB in UTF-8 until another string
+    replaces it or the parser is released. If Python reuses a temporary
+    string's memory address, the parser may retain a new string even on its
+    first call. It always validates the new string before storing it. Only
+    the same live object can skip validation on a later call. The shared
+    pattern cache does not retain these inputs.
+
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
     :type pattern: str
     :param extra_types: Optional mapping of custom type names to converters (see above)
@@ -73,7 +81,8 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
     :raises RepeatedNameError: If a repeated field name has mismatched types
     :raises PatternParseMismatch: For some malformed patterns (missing ``}`` after a field);
         subclass of :exc:`ValueError`. :func:`parse` returns ``None`` for the same pattern.
-    :raises ValueError: For other invalid patterns or internal errors
+    :raises ValueError: If a required field is also a dictionary parent
+        (for example, ``{a} {a[b]}``), or for other invalid patterns or internal errors
 
     **Pickling:** A :class:`FormatParser` only round-trips the pattern string.
     If you compiled with ``extra_types``, unpickling yields a parser **without**
@@ -151,8 +160,10 @@ def parse(
 
     This function parses a string according to a format pattern and extracts
     named or positional fields from it. The pattern syntax is based on Python's
-    format() function syntax. For ordinal dates, ``%j`` must fall within the
-    supplied year (or the current year if omitted). For example,
+    format() function syntax. General numeric fields (``g`` and ``G``) return an
+    exact Python ``int`` for plain integers and a ``float`` for numbers with a
+    decimal point or exponent, infinity and NaN. For ordinal dates, ``%j`` must
+    fall within the supplied year (or the current year if omitted). For example,
     ``parse("{dt:%Y/%j}", "2023/366")`` raises ``ValueError``.
 
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
@@ -175,11 +186,11 @@ def parse(
     :returns: ParseResult object if match found, None otherwise
     :rtype: ParseResult or None
     :raises ValueError: If the pattern is invalid in a way that still raises from the native
-        compiler (for example some unclosed nested format specs), or if both ``validators``
-        and ``pipeline`` are set. For a narrow class of malformed patterns (missing ``}`` after
-        a field), this function returns ``None`` while :func:`compile` raises
-        :exc:`PatternParseMismatch`, which is a :exc:`ValueError` subclass (same split as the
-        original ``parse`` library).
+        compiler (for example some unclosed nested format specs), if ``validation_mode``
+        is invalid, or if both ``validators`` and ``pipeline`` are set. For a narrow class of
+        malformed patterns (missing ``}`` after a field), this function returns ``None``
+        while :func:`compile` raises :exc:`PatternParseMismatch`, which is a
+        :exc:`ValueError` subclass (same split as the original ``parse`` library).
     :raises NotImplementedError: For unsupported pattern features (for example quoted dict keys).
     :raises ValidationError: If validation fails in strict mode
     :raises MultipleValidationErrors: If ``validation_mode='collect'`` and any validator fails
@@ -289,6 +300,7 @@ class ValidatedParser:
         :type pipeline: ValidationPipeline, optional
         :param validation_mode: ``\"strict\"``, ``\"collect\"``, or ``\"lenient\"``.
         :type validation_mode: str
+        :raises ValueError: If ``validation_mode`` is invalid, even without validators.
         """
         r = self._parser.parse(string, case_sensitive, extra_types, evaluate_result)
         return post_parse_validate(
@@ -807,16 +819,16 @@ def search(
         >>> result is None
         True
     """
-    # Validate pos parameter - handle negative values
+    # Negative bounds count from the end, as in string[pos:endpos] (#226)
     if pos < 0:
-        pos = 0
+        pos = max(len(string) + pos, 0)
     if pos > len(string):
         return None
 
     # Validate endpos parameter
     if endpos is not None:
         if endpos < 0:
-            endpos = 0
+            endpos = max(len(string) + endpos, 0)
         if endpos > len(string):
             endpos = len(string)
         if endpos < pos:

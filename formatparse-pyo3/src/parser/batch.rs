@@ -1,7 +1,7 @@
 //! One compiled pattern per batch. Workers only capture against borrowed rows.
 //! Conversion, optional retries and exceptions stay on the calling thread.
 use super::format_parser::Converters;
-use super::format_parser_pymethods::validate_input;
+use super::input::validate_input;
 use super::matching::LayoutMatch;
 use super::FormatParser;
 use crate::error::is_recoverable;

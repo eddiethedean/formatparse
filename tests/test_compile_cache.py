@@ -724,6 +724,48 @@ def test_invalid_first_character_still_checks_the_entire_input_for_null_bytes():
             parser.parse("code=!" + "K" * n + "\0:end")
 
 
+@pytest.mark.parametrize("start", ["oops=a", "code=!"], ids=["prefix", "field"])
+def test_long_early_miss_still_validates_every_new_input(start):
+    @with_pattern("[a-z]+")
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    row = start + "a" * 16_383 + ":end"
+    for _ in range(3):
+        assert parser.parse(row) is None
+
+    # Same size and same immediate mismatch, with a null in the final block.
+    invalid = row[:-5] + "\0:end"
+    for _ in range(3):
+        with pytest.raises(ValueError, match="Input string contains null byte"):
+            parser.parse(invalid)
+
+    # The UTF-8 byte limit still takes precedence over nulls and mismatches.
+    with pytest.raises(ValueError, match="exceeds maximum allowed length"):
+        parser.parse(start + "K" * 3_333_333 + "\0:end")
+
+
+def test_repeated_long_input_still_checks_live_converter_metadata():
+    @with_pattern("[a-z]+")
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    value = "!" + "K" * 4096
+    row = "code=" + value + ":end"
+    for _ in range(3):
+        assert parser.parse(row) is None
+
+    token.pattern = "![a-z]+"
+    result = parser.parse(row)
+    assert result.named == {"v": value}
+    assert result.spans == {"v": (5, 5 + len(value))}
+    token.regex_group_count = 1
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse(row)
+
+
 @pytest.mark.parametrize("miss", ["wrong=ff:end", "code=ff:bad", ""])
 def test_literal_miss_still_validates_live_converters(miss):
     class Count:

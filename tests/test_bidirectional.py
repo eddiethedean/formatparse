@@ -1,6 +1,11 @@
 """Comprehensive tests for BidirectionalPattern and BidirectionalResult"""
 
-from formatparse import BidirectionalPattern
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from formatparse import BidirectionalPattern, parse
 
 
 def test_basic_round_trip_named_fields():
@@ -74,6 +79,37 @@ def test_validation_integer_width():
     )
 
 
+@pytest.mark.parametrize(
+    "spec, fits, overflows",
+    [
+        ("02x", 255, 256),
+        ("02X", 255, 256),
+        ("04b", 15, 16),
+        ("03o", 511, 512),
+        ("03x", -255, -256),
+        ("+#05x", 255, 256),
+        ("*>#5X", 4095, 4096),
+        (" 04o", 511, 512),
+        ("04d", 9999, 10000),
+    ],
+)
+def test_integer_width_uses_presentation(spec, fits, overflows):
+    pattern = BidirectionalPattern("{n:" + spec + "}")
+    assert pattern.validate({"n": fits}) == (True, [])
+    valid, errors = pattern.validate({"n": overflows})
+    assert not valid
+    assert "exceeds width" in errors[0]
+
+
+def test_positional_radix_width():
+    pattern = BidirectionalPattern("{:02x}/{:04b}")
+    assert pattern.validate((255, 15)) == (True, [])
+    valid, errors = pattern.validate((255, 16))
+    assert not valid
+    assert len(errors) == 1
+    assert "Field '1'" in errors[0]
+
+
 def test_validation_type_constraint():
     """Test validation of type constraints"""
     formatter = BidirectionalPattern("{value:d}")
@@ -118,6 +154,63 @@ def test_modify_positional_fields():
     output = result.format()
     assert "Bob" in output
     assert "25" in output
+
+
+@pytest.mark.parametrize(
+    "pattern, text, captures, edited",
+    [
+        ("{1:d}/{0:d}", "11/22", [11, 22], "99/22"),
+        ("{1!s}/{0!s}", "abc/def", ["abc", "def"], "99/def"),
+        ("{1!s}", "abc", ["abc"], "99"),
+        ("{2!s}/{2!s}", "abc/def", ["abc", "def"], "99/def"),
+        ("{1000000:d}", "42", [42], "99"),
+        ("{2:d}/{2:d}", "11/22", [11, 22], "99/22"),
+        ("{{1}} {1:d}/{label}/{0:03d}", "{1} 11/abc/022", [11, 22], "{1} 99/abc/022"),
+    ],
+)
+def test_numbered_fields_round_trip_in_capture_order(pattern, text, captures, edited):
+    formatter = BidirectionalPattern(pattern)
+    result = formatter.parse(text)
+    assert result is not None
+    assert result.fixed == captures
+    assert result.format() == text
+    raw = parse(pattern, text)
+    assert raw is not None
+    assert formatter.format(raw) == text
+    result.fixed[0] = 99
+    assert result.format() == edited
+
+
+@pytest.mark.parametrize("sequence", [tuple, list])
+def test_numbered_fields_index_supplied_sequences(sequence):
+    formatter = BidirectionalPattern("{2:d}/{0}/{2:03d}")
+    values = sequence(["abc", None, 7])
+    assert formatter.format(values) == "7/abc/007"
+    assert formatter.validate(values) == (True, [])
+    assert not formatter.validate(sequence([7, None, "abc"]))[0]
+    assert BidirectionalPattern("{2:d}").format(values) == "7"
+    with pytest.raises(IndexError):
+        formatter.format(sequence([7]))
+
+
+@pytest.mark.parametrize(
+    "pattern, values, expected",
+    [
+        ("{0:d}/{1:{0}}", (5, 3), "5/    3"),
+        ("{0:d}/{1:.{0}f}", [2, 3.14159], "2/3.14"),
+    ],
+)
+def test_nested_specs_index_supplied_sequences(pattern, values, expected):
+    assert BidirectionalPattern(pattern).format(values) == expected
+
+
+def test_unmatched_closing_brace_only_fails_when_formatting():
+    result = BidirectionalPattern("{0:d} }").parse("1 }")
+    assert result is not None
+    assert result.fixed == [1]
+    assert result.validate() == (True, [])
+    with pytest.raises(ValueError):
+        result.format()
 
 
 def test_mixed_named_and_positional():
@@ -183,6 +276,119 @@ def test_float_type_validation():
     result.named["value"] = "not a float"
     valid, errors = result.validate()
     assert not valid
+
+
+@pytest.mark.parametrize(
+    "spec,value",
+    [
+        ("s", 123),
+        (">12s", 123),
+        ("e", "abc"),
+        ("E", "abc"),
+        ("g", "abc"),
+        ("G", "abc"),
+        ("%", "abc"),
+        (".2%", "x"),
+        ("\n>8s", 123),
+        ("\n>8.2%", "x"),
+    ],
+)
+@pytest.mark.parametrize("named", [False, True])
+def test_explicit_format_type_validation(spec, value, named):
+    name = "value" if named else ""
+    formatter = BidirectionalPattern("{" + name + ":" + spec + "}")
+    values = {name: value} if named else [value]
+    valid, errors = formatter.validate(values)
+    assert not valid
+    assert any(f"Field '{name or 0}'" in error for error in errors)
+    with pytest.raises((ValueError, TypeError)):
+        formatter.format(values)
+
+
+@pytest.mark.parametrize(
+    "spec,value",
+    [
+        ("s", "word"),
+        ("e", 12),
+        ("E", 12.5),
+        ("g", Decimal("12.5")),
+        ("G", 12),
+        ("%", 0.125),
+        (".2%", Decimal("0.125")),
+        ("%>12.2%", 0.125),
+        ("\n>8s", "word"),
+        ("\n>8.2%", 0.125),
+    ],
+)
+def test_explicit_format_valid_values(spec, value):
+    formatter = BidirectionalPattern("{value:" + spec + "}")
+    assert formatter.validate({"value": value}) == (True, [])
+    assert formatter.format({"value": value}) == format(value, spec)
+
+
+@pytest.mark.parametrize(
+    "pattern,value",
+    [
+        ("{value}", 123),
+        ("{value:>12}", 123),
+        ("{value:s>12}", 123),
+        ("{value!s:s}", 123),
+        ("{value!r:s}", 123),
+        ("{value!a:s}", 123),
+        ("{value:%Y-%m-%d}", date(2026, 12, 31)),
+        ("{value:%Y%%}", date(2026, 12, 31)),
+    ],
+)
+def test_explicit_format_preserves_implicit_and_datetime_fields(pattern, value):
+    formatter = BidirectionalPattern(pattern)
+    assert formatter.validate({"value": value}) == (True, [])
+    assert formatter.format({"value": value}) == pattern.format(value=value)
+
+
+@pytest.mark.parametrize(
+    "spec,text,value",
+    [
+        ("s", "word", 123),
+        ("e", "1.2e+03", "abc"),
+        ("g", "12.5", "abc"),
+        ("%", "12.5%", "abc"),
+    ],
+)
+def test_changed_result_validates_explicit_format_type(spec, text, value):
+    formatter = BidirectionalPattern("{value:" + spec + "}")
+    result = formatter.parse(text)
+    assert result is not None
+    assert result.validate() == (True, [])
+    result.named["value"] = value
+    assert not result.validate()[0]
+
+
+@pytest.mark.parametrize(
+    "pattern,values,expected_type",
+    [
+        ("{{literal}} {value:s}", {"value": 123}, "str"),
+        ("{value!s:g}", {"value": 123}, "a number"),
+        ("{value!r:%}", {"value": 123}, "a number"),
+        ("{value}/{value:s}", {"value": 123}, "str"),
+        ("{outer:{inner:d}}:{value:s}", {"outer": {"inner": 12}, "value": 123}, "str"),
+    ],
+)
+def test_explicit_format_type_tracks_fields_and_conversions(
+    pattern, values, expected_type
+):
+    formatter = BidirectionalPattern(pattern)
+    valid, errors = formatter.validate(values)
+    assert not valid
+    assert len(errors) == 1
+    assert errors[0].startswith(f"Field 'value': expected {expected_type},")
+
+
+def test_explicit_format_type_numbered_fields():
+    formatter = BidirectionalPattern("{1:e} {0:s}")
+    assert formatter.validate(["word", 42]) == (True, [])
+    assert formatter.format(["word", 42]) == "4.200000e+01 word"
+    assert not formatter.validate(["word", "abc"])[0]
+    assert not formatter.validate([123, 42])[0]
 
 
 def test_parse_no_match():
@@ -322,3 +528,41 @@ def test_validate_positional_list_like_tuple():
     invalid = ["Alice", "not a number"]
     assert formatter.validate(invalid) == formatter.validate(tuple(invalid))
     assert not formatter.validate(invalid)[0]
+
+
+def test_optional_field_round_trip_issue_320():
+    """Plain ``{name?}`` fields format both from a parse result and a dict (#320)."""
+    p = BidirectionalPattern("{name}, {city?}")
+    r = p.parse("Ada, London")
+    assert r is not None
+    assert r.format() == "Ada, London"
+    assert p.format({"name": "Ada", "city": "London"}) == "Ada, London"
+
+
+def test_optional_field_absent_and_changed_issue_320():
+    p = BidirectionalPattern("{name}, {city?}")
+    assert p.format({"name": "Ada"}) == "Ada"
+    assert p.format({"name": "Ada", "city": None}) == "Ada"
+    r = p.parse("Ada, London")
+    assert r is not None
+    r.named["city"] = "Paris"
+    assert r.format() == "Ada, Paris"
+    del r.named["city"]
+    assert r.format() == "Ada"
+
+
+def test_optional_field_with_escaped_braces_issue_320():
+    p = BidirectionalPattern("{{{name}}} {city?}")
+    assert p.format({"name": "Ada", "city": "London"}) == "{Ada} London"
+    assert p.format({"name": "Ada"}) == "{Ada}"
+
+
+def test_typed_optional_marker_is_required_issue_320():
+    """``{b?:d}``, ``{?}`` and ``{0?}`` are required for the parser, so a missing value raises."""
+    p = BidirectionalPattern("{a} {b?:d}")
+    assert p.format({"a": "x", "b": 5}) == "x 5"
+    with pytest.raises(KeyError):
+        p.format({"a": "x"})
+    r = BidirectionalPattern("{?} {b}").parse("1 2")
+    assert r is not None
+    assert r.format() == "1 2"

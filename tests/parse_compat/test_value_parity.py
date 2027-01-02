@@ -346,11 +346,23 @@ def test_plus_flag_preserves_sign_and_span(api, pattern, magnitude):
     assert match(api, pattern, unsigned)["x"] == magnitude
 
 
-@pytest.mark.parametrize("api", SCAN_APIS)
-def test_n_scan_keeps_ungrouped_digits_together(api):
-    result = match(api, "{x:n}", "1234")
-    assert result["x"] == 1234
-    assert result.span == result.spans["x"] == (0, 4)
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("1234", 1234),
+        ("123456", 123456),
+        ("+123456", 123456),
+        ("-123456", -123456),
+        ("1,234,567", 1234567),
+        ("1.234.567", 1234567),
+    ],
+)
+def test_n_matches_one_complete_number(api, text, expected):
+    result = match(api, "{x:n}", text)
+    assert isinstance(result["x"], int)
+    assert result["x"] == expected
+    assert result.span == result.spans["x"] == (0, len(text))
 
 
 @pytest.mark.parametrize("api", APIS)

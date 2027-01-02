@@ -70,16 +70,16 @@ If two captures have the same tuple path, the last one in the input
 wins, even when the bracket spellings differ. A merged datetime spans all
 its fragments. Its final fragment determines which capture comes last.
 
-Names can repeat at different nesting levels. A later bracketed field
-can replace a child in ``named``, but ``path_spans`` keeps the earlier
-child's captures as well.
+Names can repeat at different nesting levels. A nested or composed result
+occupies its entire path. To store it alongside another value, use sibling
+keys such as ``person[details]`` and ``person[name]``.
 
 .. doctest::
 
-   >>> result = parse("{id:d}|{person:{id:d}}|{person[name]}", "12|345|Ada")
+   >>> result = parse("{id:d}|{person[details]:{id:d}}|{person[name]}", "12|345|Ada")
    >>> result.path_spans[("id",)]
    (0, 2)
-   >>> result.path_spans[("person", "id")]
+   >>> result.path_spans[("person", "details", "id")]
    (3, 6)
    >>> result.path_spans[("person", "name")]
    (7, 10)

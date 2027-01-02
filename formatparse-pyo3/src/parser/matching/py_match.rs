@@ -59,6 +59,10 @@ pub fn match_layout(
                 (!(text.is_empty() && omitted(i))).then_some((text, range.start))
             })
         }
+        LayoutMatch::DirectPair(ranges) => materialize(&selected, (0, ctx.string.len()), |i| {
+            let range = ranges.get(i)?;
+            Some((&ctx.string[range.clone()], range.start))
+        }),
         LayoutMatch::Regex(captures) => {
             let full = captures.get(0).ok_or_else(|| {
                 pyo3::exceptions::PyRuntimeError::new_err("regex match missing capture group 0")
