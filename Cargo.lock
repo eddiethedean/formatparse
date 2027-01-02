@@ -93,6 +93,7 @@ dependencies = [
  "memchr",
  "once_cell",
  "pyo3",
+ "pyo3-build-config",
  "rayon",
  "regex",
  "regex-syntax",

@@ -508,6 +508,22 @@ def test_compiled_long_early_miss(benchmark, repeat, start, fill, length):
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("fill", ["é", "漢"], ids=["latin1", "wide"])
+def test_compiled_long_non_ascii_miss(benchmark, fill):
+    """Reject rows that have no stored UTF-8 yet (#285)."""
+    parse_row = compile("code={value:d}").parse
+
+    def fresh_rows():
+        return (["xyz" + fill * 4096 + f"{i:04d}" for i in range(64)],), {}
+
+    def reject_rows(rows):
+        for row in rows:
+            assert parse_row(row) is None
+
+    benchmark.pedantic(reject_rows, setup=fresh_rows, rounds=50)
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize("size", [1024, 16_384, 65_536])
 def test_compiled_long_early_miss_stream(benchmark, size):
     """Include allocation so Python can reuse a previous row's address (#285)."""

@@ -21,6 +21,7 @@ pub mod matching;
 mod multi;
 pub mod raw_match;
 pub(crate) mod scan;
+mod unencoded;
 
 pub use findall_iter::FindallIter;
 pub use format_parser::FormatParser;

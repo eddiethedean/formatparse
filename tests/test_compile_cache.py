@@ -746,6 +746,54 @@ def test_long_early_miss_still_validates_every_new_input(start):
         parser.parse(start + "K" * 3_333_333 + "\0:end")
 
 
+@pytest.mark.parametrize("fill", ["é", "Ā", "漢", "😀"])
+@pytest.mark.parametrize("start", ["oops=a", "code=!"], ids=["prefix", "field"])
+def test_long_non_ascii_miss_reports_late_errors(start, fill):
+    @with_pattern("[a-z]+")
+    def token(text):
+        return text
+
+    parser = compile("code={v:Token}:end", {"Token": token})
+    row = start + fill * 4096
+    assert parser.parse(row + ":end") is None
+    with pytest.raises(ValueError, match="Input string contains null byte"):
+        parser.parse(row + "\0:end")
+    with pytest.raises(UnicodeEncodeError, match="surrogates not allowed"):
+        parser.parse(row + "\0\ud800:end")
+    with pytest.raises(ValueError, match="exceeds maximum allowed length"):
+        parser.parse(start + fill * 5_000_000 + "\0:end")
+    token.regex_group_count = 1
+    with pytest.raises(ValueError, match="Input string contains null byte"):
+        parser.parse(start + fill * 4097 + "\0:end")
+    with pytest.raises(IndexError, match="regex_group_count"):
+        parser.parse(start + fill * 4098 + ":end")
+
+
+def test_long_non_ascii_rows_use_the_current_converter_pattern():
+    @with_pattern("[a-z]+")
+    def token(text):
+        return text
+
+    parser = compile("kode={v:Token}:ends", {"Token": token})
+    value = "é" * 4096
+    assert parser.parse(f"kode={value}:ends") is None
+    token.pattern = "é+"
+    # K and ſ fold to k and s, so these literals still match.
+    for row in (f"kode={value}a:ends", f"\u212aode={value}:end\u017f"):
+        expected = None if "a:" in row else {"v": value}
+        result = parser.parse(row)
+        assert (result and result.named) == expected
+    row = f"KODE={value}é:ENDS"
+    assert parser.parse(row, case_sensitive=True) is None
+    assert parser.parse(row).spans == {"v": (5, 5 + 4097)}
+    # A per-call converter replaces the pattern that rejected the row.
+    override = with_pattern("é+b")(lambda text: len(text))
+    row = f"kode={value}b:ends"
+    assert parser.parse(row) is None
+    row = f"kode={value}éb:ends"
+    assert parser.parse(row, extra_types={"Token": override}).named == {"v": 4098}
+
+
 def test_repeated_long_input_still_checks_live_converter_metadata():
     @with_pattern("[a-z]+")
     def token(text):
