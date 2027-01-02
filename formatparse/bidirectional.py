@@ -256,9 +256,13 @@ _EXPLICIT_PRESENTATION_RE = re.compile(
 )
 
 
+# Keep the sign and alternate form, but omit padding when measuring width.
+_RADIX_SPEC_RE = re.compile(r"(?:.?[<>=^])?([+ -]?#?)[0-9]*([boxX])", re.DOTALL)
+
+
 def _explicit_presentations(
     pattern: str, field_count: int
-) -> list[tuple[str, str | None]]:
+) -> list[tuple[str, str | None, str]]:
     try:
         fields = [
             (spec, conversion)
@@ -269,15 +273,18 @@ def _explicit_presentations(
         return []
     if len(fields) != field_count:
         return []
-    return [
-        (
-            match.group(1)
-            if (match := _EXPLICIT_PRESENTATION_RE.fullmatch(spec))
-            else "",
-            conversion,
+    presentations = []
+    for spec, conversion in fields:
+        match = _EXPLICIT_PRESENTATION_RE.fullmatch(spec)
+        radix = _RADIX_SPEC_RE.fullmatch(spec)
+        presentations.append(
+            (
+                match[1] if match else "",
+                conversion,
+                radix[1] + radix[2] if radix else "",
+            )
         )
-        for spec, conversion in fields
-    ]
+    return presentations
 
 
 class BidirectionalPattern:
@@ -409,7 +416,8 @@ class BidirectionalPattern:
         Explicit string fields require strings (or a string conversion).
         Scientific, general-number and percentage fields require int, float or
         Decimal values. Fields without a presentation code stay unconstrained
-        by type.
+        by type. Binary, octal and hexadecimal widths include the sign
+        and any base prefix. For example, 255 fits in ``{n:02x}`` as ``ff``.
 
         Args:
             values: Dict (for named fields), tuple or list (for positional), or ParseResult
@@ -473,8 +481,9 @@ class BidirectionalPattern:
                         f"Field '{field_name or i}': expected float, got {type(value).__name__}"
                     )
 
+            radix_spec = ""
             if self._presentations:
-                presentation, conversion = self._presentations[i]
+                presentation, conversion, radix_spec = self._presentations[i]
                 converts_to_string = conversion in ("s", "r", "a")
                 value_type = "str" if converts_to_string else type(value).__name__
                 if presentation == "s" and not (
@@ -503,11 +512,11 @@ class BidirectionalPattern:
 
             # Width validation for integers (zero-padded)
             if isinstance(value, int) and width is not None:
-                # Check if value fits in width with zero-padding
-                # Need to account for sign if negative
-                value_str = str(abs(value))
-                sign_len = 1 if value < 0 else 0
-                if len(value_str) + sign_len > width:
+                if radix_spec and field_type == "d":
+                    size = len(int.__format__(value, radix_spec))
+                else:
+                    size = len(str(abs(value))) + (1 if value < 0 else 0)
+                if size > width:
                     errors.append(
                         f"Field '{field_name or i}': integer {value} exceeds width {width} (with zero-padding)"
                     )

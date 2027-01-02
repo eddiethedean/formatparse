@@ -79,6 +79,37 @@ def test_validation_integer_width():
     )
 
 
+@pytest.mark.parametrize(
+    "spec, fits, overflows",
+    [
+        ("02x", 255, 256),
+        ("02X", 255, 256),
+        ("04b", 15, 16),
+        ("03o", 511, 512),
+        ("03x", -255, -256),
+        ("+#05x", 255, 256),
+        ("*>#5X", 4095, 4096),
+        (" 04o", 511, 512),
+        ("04d", 9999, 10000),
+    ],
+)
+def test_integer_width_uses_presentation(spec, fits, overflows):
+    pattern = BidirectionalPattern("{n:" + spec + "}")
+    assert pattern.validate({"n": fits}) == (True, [])
+    valid, errors = pattern.validate({"n": overflows})
+    assert not valid
+    assert "exceeds width" in errors[0]
+
+
+def test_positional_radix_width():
+    pattern = BidirectionalPattern("{:02x}/{:04b}")
+    assert pattern.validate((255, 15)) == (True, [])
+    valid, errors = pattern.validate((255, 16))
+    assert not valid
+    assert len(errors) == 1
+    assert "Field '1'" in errors[0]
+
+
 def test_validation_type_constraint():
     """Test validation of type constraints"""
     formatter = BidirectionalPattern("{value:d}")

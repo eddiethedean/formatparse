@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Validate binary, octal and hexadecimal field widths in their own base, including signs and prefixes (#191).
+
 - Reject invalid validation modes even when validators are empty or the input does not match (#135).
 
 - Accept scientific notation with an integer mantissa, such as `1e5` and `-2e+3`, in `e` and `E` fields (#312).
