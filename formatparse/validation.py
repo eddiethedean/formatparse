@@ -310,6 +310,7 @@ def in_range(
 
     For decimal comparisons, floating-point operands are converted using their
     decimal spelling so inclusive endpoints such as 0.1 stay inclusive.
+    With either bound set, quiet and signaling NaNs raise :exc:`ValidationError`.
 
     :param min_value: Minimum allowed value (inclusive), or ``None`` for no lower bound.
     :type min_value: int, float or Decimal, optional
@@ -329,8 +330,10 @@ def in_range(
     def check(value: Union[int, float, Decimal]) -> None:
         if type(value) is bool:
             raise ValidationError("expected numeric value, got bool")
-        # NaN is unordered, so neither bound comparison would reject it.
-        if (min_value is not None or max_value is not None) and value != value:
+        # Comparing a signaling Decimal NaN to itself can raise InvalidOperation.
+        if (min_value is not None or max_value is not None) and (
+            value.is_nan() if isinstance(value, Decimal) else value != value
+        ):
             raise ValidationError("NaN is outside the allowed range")
         if has_decimal_bound and isinstance(value, float):
             value = Decimal(str(value))
