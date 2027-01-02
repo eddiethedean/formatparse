@@ -64,6 +64,10 @@ def compile(pattern: str, extra_types: Optional[ExtraTypes] = None) -> FormatPar
     To replace a converter, pass an ``extra_types`` override to ``parser.parse`` or
     compile again with the updated mapping.
 
+    To avoid rescanning the same string for null bytes, ``parser.parse`` may
+    retain one built-in ``str`` of 1 to 64 KiB in UTF-8 per parser. The shared
+    pattern cache does not retain these inputs.
+
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
     :type pattern: str
     :param extra_types: Optional mapping of custom type names to converters (see above)

@@ -475,6 +475,39 @@ def test_compiled_custom_converter_miss_after_mutation(benchmark, initial_patter
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("repeat", [True, False], ids=["same-object", "distinct"])
+@pytest.mark.parametrize(
+    "start, fill, length",
+    [
+        pytest.param("oops=a", "a", 16384, id="prefix"),
+        pytest.param("code=!", "a", 16384, id="field"),
+        pytest.param("code=Ū", "K", 1024, id="unicode"),
+    ],
+)
+def test_compiled_long_early_miss(benchmark, repeat, start, fill, length):
+    """Separate repeated validation from scanning independent rows (#285)."""
+
+    @with_pattern("[!]+")
+    def token(text):
+        return text
+
+    parse_row = compile("code={v:Token}:end", {"Token": token}).parse
+    assert parse_row("code=ab:end") is None
+    token.pattern = rf"[a-z]{{1,{length}}}"
+    assert parse_row("code=ab:end").spans == {"v": (5, 7)}
+    rows = tuple(start + fill * (length - 1) + ":end" for _ in range(64))
+    if repeat:
+        rows = (rows[0],) * len(rows)
+    assert all(parse_row(row) is None for row in rows)
+
+    def reject_rows():
+        for row in rows:
+            parse_row(row)
+
+    benchmark(reject_rows)
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize(
     "length, field, value, wrong_suffix",
     [

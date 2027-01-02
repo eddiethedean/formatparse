@@ -15,6 +15,7 @@ pub mod findall_engine;
 pub mod findall_iter;
 pub mod format_parser;
 pub mod format_parser_pymethods;
+mod input;
 mod match_only;
 pub mod matching;
 mod multi;

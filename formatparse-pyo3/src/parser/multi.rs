@@ -1,6 +1,6 @@
 //! Ordered whole-string dispatch. A set match only nominates a parser.
 use super::format_parser::Converters;
-use super::format_parser_pymethods::validate_input;
+use super::input::validate_input;
 use super::FormatParser;
 use crate::pattern_cache::uses_time_locale;
 use crate::ParseResult;

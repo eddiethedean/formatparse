@@ -346,6 +346,7 @@ pub struct FormatParser {
     #[allow(dead_code)]
     pub(crate) name_mapping: std::collections::HashMap<String, String>, // Map normalized -> original
     pub(super) function_pattern: Option<Arc<FunctionPattern>>,
+    pub(super) input_validation: super::input::InputValidation,
     pub(crate) stored_extra_types: Option<HashMap<String, Py<PyAny>>>, // Store extra_types for use during conversion
     pub(crate) allows_empty_default_string_match: bool, // True iff parse("") can use empty-field fast path (issue #16)
 }
@@ -717,6 +718,7 @@ impl FormatParser {
             }),
             name_mapping,
             function_pattern: None,
+            input_validation: Default::default(),
             stored_extra_types: None,
             allows_empty_default_string_match,
         })
@@ -1045,6 +1047,7 @@ impl Clone for FormatParser {
             fields: Arc::clone(&self.fields),
             name_mapping: self.name_mapping.clone(),
             function_pattern: self.function_pattern.clone(),
+            input_validation: Default::default(),
             stored_extra_types: self.stored_extra_types.as_ref().map(|m| {
                 m.iter()
                     .map(|(k, v)| (k.clone(), v.clone_ref(py)))
