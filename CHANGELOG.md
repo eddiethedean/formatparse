@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject invalid validation modes even when validators are empty or the input does not match (#135).
+
 - Accept scientific notation with an integer mantissa, such as `1e5` and `-2e+3`, in `e` and `E` fields (#312).
 - Raise `RuntimeError` (with the original `StopIteration` as its cause and the capture context) when a converter raises `StopIteration` during `findall_iter`, instead of ending the loop as if the text were exhausted (#316).
 - **Breaking:** `extra_types` (and `with_pattern` converters) now match the exact presentation code of a field. A converter registered under `d` no longer changes `x`, `X`, `o`, `b` or `i` fields, and `e`/`g` converters no longer apply to `E`/`G` fields. Register the exact code you want to override, for example `{"i": ...}`, `{"E": ...}` or `{"G": ...}` (#318).

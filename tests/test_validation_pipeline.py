@@ -323,3 +323,8 @@ def test_non_empty_str_rejects_non_string():
     r = parse("{n:d}", "1")
     with pytest.raises(ValidationError, match="expected non-empty string"):
         apply_validators(r, {"n": non_empty_str})
+
+
+def test_pipeline_rejects_invalid_mode_on_no_match():
+    with pytest.raises(ValueError, match="invalid validation_mode: 'typo'"):
+        ValidationPipeline().apply(None, mode="typo")  # type: ignore[arg-type]
