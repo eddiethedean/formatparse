@@ -9,14 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Match hex, octal and binary digits in zero-padded `x`, `X`, `o` and `b` fields, such as `{x:04x}` on `00ff`. Digits outside the base no longer match, so `{x:04b}` on `0021` returns `None` instead of raising `ValueError` (#169).
+- Validate binary, octal and hexadecimal field widths in their own base, including signs and prefixes (#191).
+
+- Reject invalid validation modes even when validators are empty or the input does not match (#135).
+
+- Accept scientific notation with an integer mantissa, such as `1e5` and `-2e+3`, in `e` and `E` fields (#312).
+- Raise `RuntimeError` (with the original `StopIteration` as its cause and the capture context) when a converter raises `StopIteration` during `findall_iter`, instead of ending the loop as if the text were exhausted (#316).
+- **Breaking:** `extra_types` (and `with_pattern` converters) now match the exact presentation code of a field. A converter registered under `d` no longer changes `x`, `X`, `o`, `b` or `i` fields, and `e`/`g` converters no longer apply to `E`/`G` fields. Register the exact code you want to override, for example `{"i": ...}`, `{"E": ...}` or `{"G": ...}` (#318).
+- Convert positive scientific-notation numbers written with a space sign, such as `{: e}` on `" 4.2e+01"`, instead of raising `ValueError` (#323).
+- Stop integer formats with zero width or precision (such as `{x:2.0d}`, `{x:00.2d}`, and `{x:2.0x}`) from matching empty text, lone signs, or non-numeric letters while preserving the maximum digit count on zero-padded specs like `{x:00.2d}`. A zero precision with a non-zero-padded width, such as `{x:2.0d}`, now accepts any number of digits (#326).
+- Make `findall()` results accept index objects like a list does: a negative `__index__` value selects the right item with one call, oversized integers raise `IndexError`, and errors from `__index__` propagate (#327).
+- Keep field boundaries when a width-only string is followed by a float with a width, such as `{:1} {:5.1f}`. The string no longer absorbs the float's padding, and patterns without a padded float parse as before (#311).
+- Follow Python slice semantics for negative `pos` and `endpos` in `search`. Before, both were treated as 0, so `search(..., pos=-3)` now searches the last three characters (#226).
+- Accept comma-grouped numbers in `d`, `f` and `F` fields when the format spec has the `,` flag, such as `{:,d}` and `{:,.2f}`. Grouped values now parse and scan to the right number instead of failing or splitting (#310).
+- Read non-ASCII decimal digits (for example Arabic-Indic or fullwidth) in `f`, `e`, `E`, `g`, `G`, `%` and `n` fields instead of raising `ValueError` (#325).
 - Preserve plain integers beyond the signed 64-bit range in `g` and `G` fields. For example, `9223372036854775809` now returns the exact Python `int` (#212).
+- Parse signed decimal integers with leading padding, such as `{x:8d}` on `   -1234` and `{x:+8d}` on `   +1234`. Scan spans for these signed values now include the leading padding, as they already did for unsigned values (#307).
 - Preserve the minus sign when parsing or searching for numbers with the `+` flag, such as `{amount:+d}` (#167).
 - Match all digits of ungrouped numbers when scanning with `n` fields. For example, `findall("{count:n}", "1234")` now returns a single match for `1234` (#168, #305).
 - Treat lists like tuples in positional `BidirectionalPattern.format()` and `validate()`, including parsed `fixed` values (#136).
 - Keep numbered fields in capture order when formatting parsed results, including conversions, sparse indices and repeated indices. Tuples and lists still use the field numbers as indices (#213).
+- Reject width and precision values above 1000 even when the value overflows a machine-sized integer (#188).
+- Reject incompatible values for explicit string, scientific, general-number and percentage fields in bidirectional validation; untyped fields and strftime formats keep their previous behavior (#192).
 
 ### Changed
 
+- Avoid scanning long leading text for simple full matches such as `{message} END` and `{message} {id:d}` (#301).
+- Skip the regex capture scan when parsing a whole input with one plain string field such as `{message}`, keeping spans in character offsets (#303).
 - **Breaking change** — A required field can no longer double as a dictionary parent. Patterns such as `{a} {a[b]}` now raise `ValueError` at compile time in either order, even when the parent is a nested pattern or uses a converter that returns a dictionary. Give each capture its own key. For example, replace `{person:{id:d}}|{person[name]}` with `{person[details]:{id:d}}|{person[name]}` (#174).
 - `search`, `findall`, `findall_iter` and `count_matches` now raise `ValueError` for an optional dictionary parent such as `{a?}/{a[b]}`. Whole-string matching still works when the parent is omitted (#174).
 - Compiled parsers match long ASCII literals around a single integer or repeated character class faster, including when the suffix or field fails to match (#291).

@@ -47,7 +47,8 @@ pub struct FieldSpec {
     pub sign: Option<char>,      // '+', '-', ' '
     pub fill: Option<char>,
     pub zero_pad: bool,
-    pub strftime_format: Option<String>, // For strftime-style patterns
+    pub grouping: bool,                   // ',' thousands separator
+    pub strftime_format: Option<String>,  // For strftime-style patterns
     pub original_type_char: Option<char>, // Original type character (e.g., 'b', 'o', 'x' for binary/octal/hex)
     /// When ``field_type`` is ``Nested``: inner pattern text (e.g. ``"{inner:d}"``).
     pub nested_subpattern: Option<String>,
@@ -70,6 +71,7 @@ impl Default for FieldSpec {
             sign: None,
             fill: None,
             zero_pad: false,
+            grouping: false,
             strftime_format: None,
             original_type_char: None,
             nested_subpattern: None,
@@ -180,6 +182,7 @@ mod tests {
             sign: Some('+'),
             fill: Some('x'),
             zero_pad: true,
+            grouping: true,
             strftime_format: Some("%Y-%m-%d".to_string()),
             original_type_char: Some('d'),
             nested_subpattern: None,

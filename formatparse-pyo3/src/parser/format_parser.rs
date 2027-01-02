@@ -55,7 +55,44 @@ pub(crate) struct CompiledFields {
     prefix_len: usize,
     suffix_len: usize,
     field_filter: Option<Box<FieldFilter>>,
+    direct_string: bool,
+    leading_text: Option<LeadingText>,
     literal_field: Option<Box<LiteralField>>,
+}
+
+enum LeadingText {
+    Literal(usize),
+    Integer,
+}
+
+// Find a short terminal decimal and its full whitespace separator. Other
+// integer spellings, non-ASCII boundaries and ambiguous signs use the regex.
+fn leading_integer_ranges(input: &str) -> Option<[std::ops::Range<usize>; 2]> {
+    const MAX_TAIL: usize = 128;
+    let bytes = input.as_bytes();
+    let limit = bytes.len().saturating_sub(MAX_TAIL);
+    let mut start = bytes.len();
+    while start > limit && bytes[start - 1].is_ascii_digit() {
+        start -= 1;
+    }
+    if start == bytes.len() || start == limit {
+        return None;
+    }
+    if matches!(bytes[start - 1], b'+' | b'-') {
+        start -= 1;
+    }
+    let mut separator = start;
+    while separator > limit && matches!(bytes[separator - 1], b' ' | b'\t'..=b'\r') {
+        separator -= 1;
+    }
+    if separator == start || separator == limit {
+        return None;
+    }
+    let preceding = bytes[separator - 1];
+    if !preceding.is_ascii() || matches!(preceding, b'+' | b'-') {
+        return None;
+    }
+    Some([0..separator, start..bytes.len()])
 }
 
 const MAX_LITERAL_CHECK: usize = 32;
@@ -554,6 +591,16 @@ impl FormatParser {
                 .strip_prefix('(')
                 .and_then(|s| s.strip_suffix(')'))
                 .is_some_and(|body| !body.contains(['(', ')']));
+        // A lone plain DOTALL .+? capture spans every nonempty input. Require
+        // the exact full regex so literals, assertions and custom types cannot
+        // enter this layout. Empty inputs continue through the usual path.
+        let direct_string = optional.is_none()
+            && field_count == 1
+            && field_specs[0].is_default_unconstrained_string()
+            && match normalized_names[0].as_deref() {
+                Some(name) => regex_str_with_anchors == format!("^(?P<{name}>.+?)$"),
+                None => regex_str_with_anchors == "^(.+?)$",
+            };
         // Bound the extra work on hits. Stop at escaped braces and leave
         // flexible whitespace, Unicode literals and optional layouts to the regex.
         let (mut prefix_len, mut suffix_len) = (0, 0);
@@ -571,6 +618,49 @@ impl FormatParser {
                 }
             }
         }
+        // The exact generated grammar proves that a leading plain string
+        // has no context-dependent checks or extra capture groups.
+        let leading_text = if optional.is_none()
+            && !has_brackets
+            && checks.is_empty()
+            && field_specs
+                .first()
+                .is_some_and(FieldSpec::is_default_unconstrained_string)
+        {
+            let group = |i: usize, body: &str| match normalized_names[i].as_deref() {
+                Some(name) => format!("(?P<{name}>{body})"),
+                None => format!("({body})"),
+            };
+            if field_count == 1
+                && suffix_len != 0
+                && regex_str_with_anchors
+                    == format!(
+                        "^{}{}$",
+                        group(0, ".*?"),
+                        regex::escape(&source.format[source.format.len() - suffix_len..])
+                    )
+            {
+                Some(LeadingText::Literal(suffix_len))
+            } else if field_count == 2
+                && matches!(field_specs[1].field_type, FieldType::Integer)
+                && matches!(field_specs[1].original_type_char, Some('d' | 'i'))
+                && regex_str_with_anchors
+                    == format!(
+                        r"^{}\s+{}$",
+                        group(0, ".+?"),
+                        group(
+                            1,
+                            r"[+-]?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|[ \t]*[0-9]+)"
+                        )
+                    )
+            {
+                Some(LeadingText::Integer)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let field_filter = if (prefix_len != 0 || suffix_len != 0 || whole_input)
             && optional.is_none()
             && field_count == 1
@@ -621,6 +711,8 @@ impl FormatParser {
                 prefix_len: prefix_len.min(MAX_LITERAL_CHECK),
                 suffix_len: suffix_len.min(MAX_LITERAL_CHECK),
                 field_filter,
+                direct_string,
+                leading_text,
                 literal_field,
             }),
             name_mapping,
@@ -789,6 +881,25 @@ impl FormatParser {
         if self.matches_empty_defaults(string) {
             return Ok(Some(LayoutMatch::Direct(0..0)));
         }
+        if self.fields.direct_string && !string.is_empty() {
+            return Ok(Some(LayoutMatch::Direct(0..string.len())));
+        }
+        match &self.fields.leading_text {
+            Some(LeadingText::Literal(suffix)) => {
+                let sensitive = case_sensitive || self.regex_case_insensitive.is_none();
+                if let LiteralMatch::Field(range) =
+                    check_literals(self.pattern.as_bytes(), string, 0, *suffix, sensitive)
+                {
+                    return Ok(Some(LayoutMatch::Direct(range)));
+                }
+            }
+            Some(LeadingText::Integer) => {
+                if let Some(ranges) = leading_integer_ranges(string) {
+                    return Ok(Some(LayoutMatch::DirectPair(ranges)));
+                }
+            }
+            None => {}
+        }
         // This layout already reflects the current pattern and any per-call
         // overrides. The original parser's filter may no longer apply.
         if let Some(field) = &self.fields.literal_field {
@@ -947,6 +1058,42 @@ impl Clone for FormatParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sole_plain_string_uses_the_entire_input() {
+        let compile = |format: &str| {
+            let source = ComposedPattern {
+                format: format.into(),
+                ..Default::default()
+            };
+            FormatParser::from_source(Arc::new(source), Default::default()).unwrap()
+        };
+        let row = "雪".repeat(4096);
+        for pattern in ["{}", "{message}"] {
+            let parser = compile(pattern);
+            for sensitive in [false, true] {
+                assert!(matches!(
+                    parser.capture_layout(&row, sensitive).unwrap(),
+                    Some(LayoutMatch::Direct(range)) if range == (0..row.len())
+                ));
+            }
+        }
+        for pattern in ["prefix{v}", "{v}suffix", "{v:.2}", "{v:3}", "{v:d}"] {
+            let parser = compile(pattern);
+            assert!(parser.capture_layout("雪", false).unwrap().is_none());
+        }
+        assert!(matches!(
+            compile("{v?}").capture_layout(&row, false).unwrap(),
+            Some(LayoutMatch::Regex(_))
+        ));
+        let source = ComposedPattern {
+            format: "{v:Token}".into(),
+            custom_patterns: HashMap::from([("Token".into(), r"\d+".into())]),
+            ..Default::default()
+        };
+        let parser = FormatParser::from_source(Arc::new(source), Default::default()).unwrap();
+        assert!(parser.capture_layout("雪", false).unwrap().is_none());
+    }
 
     #[test]
     fn unicode_in_the_field_does_not_hide_literal_misses() {

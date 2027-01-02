@@ -301,6 +301,9 @@ impl OptionalFields {
             if !self.contains(name) {
                 let empty = match matched {
                     LayoutMatch::Direct(range) => range.is_empty(),
+                    LayoutMatch::DirectPair(ranges) => {
+                        ranges.get(i).is_some_and(|range| range.is_empty())
+                    }
                     LayoutMatch::Regex(captures) => {
                         fields.capture(captures, i).is_some_and(|cap| {
                             if parser.capture_remainder && i + 1 == fields.field_count {
