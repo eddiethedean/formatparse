@@ -194,9 +194,11 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     let mut has_time = false;
     let mut has_date = false;
     let mut has_year = false;
+    let mut has_ordinal = false;
     while let Some(ch) = codes.next() {
         if ch == '%' {
             let Some(code) = codes.next() else { break };
+            has_ordinal |= code == 'j';
             match code {
                 'H' | 'I' | 'M' | 'S' | 'f' | 'p' | 'z' | 'X' => has_time = true,
                 'Y' | 'y' | 'G' | 'x' => {
@@ -231,11 +233,14 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
     };
 
     let strptime = datetime_class.getattr("strptime")?;
-    let dt = match strptime.call1((value, format_str)) {
+    let unique;
+    let mut args = (value, format_str);
+    let dt = match strptime.call1(args) {
         Ok(dt) => dt,
         Err(err) if err.to_string().contains("redefinition of group name") => {
-            let (text, fmt) = unique_directives(&datetime_class, value, format_str)?;
-            strptime.call1((text, fmt))?
+            unique = unique_directives(&datetime_class, value, format_str)?;
+            args = (&unique.0, &unique.1);
+            strptime.call1(args)?
         }
         Err(err)
             if has_date
@@ -248,6 +253,20 @@ pub fn parse_strftime_datetime(py: Python, value: &str, format_str: &str) -> PyR
         }
         Err(err) => return Err(err),
     };
+    // Only January 1 can be a rolled-over day 366. time.strptime keeps the
+    // original ordinal in tm_yday and splits compact fields exactly as
+    // datetime.strptime did, including platform-specific directives like %k.
+    if has_ordinal
+        && dt.getattr("month")?.extract::<u8>()? == 1
+        && dt.getattr("day")?.extract::<u8>()? == 1
+    {
+        let parsed = py.import("time")?.call_method1("strptime", args)?;
+        if parsed.getattr("tm_yday")?.extract::<u16>()? == 366 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Day 366 is only valid in a leap year",
+            ));
+        }
+    }
     match (has_date, has_time) {
         (false, true) => dt.call_method0("timetz")?.into_py_any(py),
         (true, false) => dt.call_method0("date")?.into_py_any(py),

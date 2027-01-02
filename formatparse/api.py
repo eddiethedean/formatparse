@@ -162,7 +162,9 @@ def parse(
     named or positional fields from it. The pattern syntax is based on Python's
     format() function syntax. General numeric fields (``g`` and ``G``) return an
     exact Python ``int`` for plain integers and a ``float`` for numbers with a
-    decimal point or exponent, infinity and NaN.
+    decimal point or exponent, infinity and NaN. For ordinal dates, ``%j`` must
+    fall within the supplied year (or the current year if omitted). For example,
+    ``parse("{dt:%Y/%j}", "2023/366")`` raises ``ValueError``.
 
     :param pattern: Format specification pattern (e.g., ``"{name}: {age:d}"``)
     :type pattern: str
